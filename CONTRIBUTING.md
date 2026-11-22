@@ -43,6 +43,8 @@ Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript �
 
 桌面模型回归启动一个本机 HTTP 服务，检查两轮请求中的模型 ID、消息内容、新对话隔离以及断线后的调用次数。QQ 与 Gmail 使用测试凭据。Windows 原生测试覆盖 DPAPI、OAuth 回调校验和单次邮件预览的 MIME 请求。真实账号授权、手机收发和线上模型质量单独验收。
 
+Windows 安装器的升级回归使用两个发行版。构建旧版后先备份 `target/release/nsis/x64` 和 `target/release/lunima-desktop.exe`，再构建新版。运行 `./apps/desktop/tests/upgrade.ps1 -PreviousSource <旧版NSIS目录> -PreviousBinary <旧版exe>`。脚本用独立的安装标识和临时目录走普通交互升级，核对旧卸载器的执行标记、程序版本、原安装路径、对话、草稿、主题及连接凭据。`-Screenshots <目录>` 可保存实际安装窗口。
+
 在仓库根目录运行以下命令，按顺序检查格式、Clippy 和 Cargo 测试，任何一项失败都会返回错误。
 
 ```powershell

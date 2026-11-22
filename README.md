@@ -67,6 +67,8 @@ runtime.handle().wake_follow_ups();
 
 ### 打开桌面版
 
+Windows 用户可直接打开新版 `Lunima_*_x64-setup.exe`。首次安装可选择目录。检测到已安装的旧版时，点「更新」即可在原目录替换程序，继续使用之前的对话、草稿和加密连接配置。同版本安装包提供「修复」。
+
 Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、Node.js（本机验证为 20.19.6）和 WebView2 Runtime。在仓库根目录运行：
 
 ```powershell
