@@ -37,6 +37,8 @@ PR 描述写明触发条件、用户可见的结果，以及实际运行的检�
 
 ## 运行检查
 
+Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `frontend/package-lock.json` 锁定。首次在 `frontend/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
+
 在仓库根目录运行以下命令，按顺序检查格式、Clippy 和 Cargo 测试，任何一项失败都会返回错误。
 
 ```powershell

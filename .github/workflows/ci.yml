@@ -28,4 +28,4 @@ jobs:
       - name: Install Rust with rustfmt and Clippy
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --component clippy
       - name: Check formatting, lint and behavior
-        run: ./scripts/check.ps1
+        run: ./scripts/check.ps1 -Desktop:($IsWindows)

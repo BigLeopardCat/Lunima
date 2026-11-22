@@ -1,2 +1,5 @@
 /target/
 /.lunima/
+/frontend/dist/
+/frontend/node_modules/
+/desktop/gen/
