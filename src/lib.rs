@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 mod control;
 pub use control::{Control, ControlReceipt};
+mod delivery;
+pub use delivery::{Delivery, DeliveryRequest};
 mod recovery;
 pub use recovery::Reconciliation;
 
@@ -17,7 +19,7 @@ pub struct Grant {
     pub resource: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
     pub tool: String,
     pub resource: String,
@@ -42,6 +44,25 @@ pub struct Snapshot {
     pub cursor: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_receipts: Vec<PendingReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answer>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Answer {
+    pub version: i64,
+    pub question: String,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: String,
+    pub goal: String,
+    pub state: String,
+    pub version: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,6 +84,7 @@ pub struct Event {
 pub enum Decision {
     Act(Action),
     Complete(String),
+    RequestDelivery(DeliveryRequest),
 }
 
 pub trait Model {
@@ -111,7 +133,15 @@ impl Kernel {
                 command TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
                 request TEXT NOT NULL, receipt TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS receipt_reviews (
-                operation TEXT PRIMARY KEY REFERENCES actions(operation), evidence TEXT NOT NULL);",
+                operation TEXT PRIMARY KEY REFERENCES actions(operation), evidence TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS deliveries (
+                id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL,
+                artifact TEXT NOT NULL, action TEXT NOT NULL, purpose TEXT NOT NULL, required INTEGER NOT NULL,
+                state TEXT NOT NULL, actor TEXT, executor TEXT REFERENCES tasks(id), UNIQUE(task,version));
+             CREATE INDEX IF NOT EXISTS deliveries_executor ON deliveries(executor);
+             CREATE TABLE IF NOT EXISTS delivery_requirements (
+                task TEXT NOT NULL REFERENCES tasks(id),version INTEGER NOT NULL,
+                tool TEXT NOT NULL,resource TEXT NOT NULL,PRIMARY KEY(task,version));",
         )?;
         Ok(Self { db })
     }
@@ -127,6 +157,17 @@ impl Kernel {
         goal: &str,
         grants: &[Grant],
         pause_before: Option<&str>,
+    ) -> Result<String> {
+        self.submit_scoped(command, goal, grants, pause_before, None)
+    }
+
+    pub fn submit_scoped(
+        &mut self,
+        command: &str,
+        goal: &str,
+        grants: &[Grant],
+        pause_before: Option<&str>,
+        required_delivery: Option<&Grant>,
     ) -> Result<String> {
         if command.trim().is_empty() || goal.trim().is_empty() {
             return Err("command and goal must not be empty".into());
@@ -144,7 +185,10 @@ impl Kernel {
             )
             .optional()?;
         if let Some((id, original, original_tool)) = previous {
-            if original != submission || original_tool.as_deref() != pause_before {
+            if original != submission
+                || original_tool.as_deref() != pause_before
+                || delivery::requirement(&tx, &id, 1)?.as_ref() != required_delivery
+            {
                 return Err("command ID conflict: original submission preserved".into());
             }
             return Ok(id);
@@ -168,8 +212,32 @@ impl Kernel {
             )?;
         }
         event(&tx, &id, "accepted", goal)?;
+        delivery::set_requirement(&tx, &id, 1, required_delivery)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    pub fn change_cursor(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT COALESCE(MAX(rowid),0) FROM events", [], |row| {
+                row.get(0)
+            })?)
+    }
+
+    pub fn list(&self) -> Result<Vec<TaskSummary>> {
+        let mut query = self
+            .db
+            .prepare("SELECT id,goal,state,version FROM tasks ORDER BY rowid DESC")?;
+        let rows = query.query_map([], |row| {
+            Ok(TaskSummary {
+                id: row.get(0)?,
+                goal: row.get(1)?,
+                state: row.get(2)?,
+                version: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn snapshot(&mut self, id: &str) -> Result<Snapshot> {
@@ -189,6 +257,8 @@ impl Kernel {
                     problem: r.get(6)?,
                     cursor: 0,
                     pending_receipts: Vec::new(),
+                    delivery: None,
+                    answers: Vec::new(),
                 })
             },
         )?;
@@ -213,6 +283,21 @@ impl Kernel {
                     evidence: row.get(3)?,
                 });
             }
+        }
+        task.delivery = delivery::get(&tx, id, task.version)?;
+        {
+            let mut query = tx.prepare("SELECT json_extract(detail,'$.version'),
+                json_extract(detail,'$.change.RecordAnswer.question'),json_extract(detail,'$.change.RecordAnswer.text')
+                FROM events WHERE task=?1 AND kind='answered' ORDER BY sequence")?;
+            task.answers = query
+                .query_map([id], |r| {
+                    Ok(Answer {
+                        version: r.get(0)?,
+                        question: r.get(1)?,
+                        text: r.get(2)?,
+                    })
+                })?
+                .collect::<std::result::Result<_, _>>()?;
         }
         task.cursor = tx.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM events WHERE task=?1",
@@ -285,6 +370,11 @@ impl Kernel {
                 Reconciliation::SafeToRetry => {}
             }
             (pending.action.clone(), Some(pending.operation.as_str()))
+        } else if let Some(delivery) = task.delivery.as_ref().filter(|d| d.authorizes(&task.id)) {
+            if let Some(output) = &delivery.result {
+                return self.complete(&task, output);
+            }
+            (delivery.action.clone(), None)
         } else {
             let proposal: Option<String> = self
                 .db
@@ -302,6 +392,7 @@ impl Kernel {
             match decision {
                 Decision::Complete(artifact) => return self.complete(&task, &artifact),
                 Decision::Act(action) => (action, None),
+                Decision::RequestDelivery(request) => return self.request_delivery(&task, request),
             }
         };
         let Some(operation) = self.dispatch(&task, &action, retry)? else {
@@ -360,13 +451,19 @@ impl Kernel {
             return Ok(None);
         }
         let grants: Vec<Grant> = serde_json::from_str(&json)?;
-        if !grants
-            .iter()
-            .any(|g| g.tool == action.tool && g.resource == action.resource)
+        let delivery = delivery::get(&tx, &task.id, version)?
+            .filter(|d| d.authorizes(&task.id) && d.action == *action && d.result.is_none());
+        if delivery.is_none()
+            && !grants
+                .iter()
+                .any(|g| g.tool == action.tool && g.resource == action.resource)
         {
             return Err("action outside host grant".into());
         }
         if let Some(operation) = retry {
+            if delivery.as_ref().is_some_and(|d| d.id != operation) {
+                return Err("delivery operation does not match the approved request".into());
+            }
             tx.commit()?;
             return Ok(Some(operation.to_owned()));
         }
@@ -390,7 +487,7 @@ impl Kernel {
             tx.commit()?;
             return Ok(None);
         }
-        let operation = Uuid::new_v4().to_string();
+        let operation = delivery.map_or_else(|| Uuid::new_v4().to_string(), |d| d.id);
         tx.execute(
             "INSERT INTO actions(operation,task,version,action) VALUES(?1,?2,?3,?4)",
             params![operation, task.id, version, proposal],
@@ -412,6 +509,12 @@ impl Kernel {
             return Err("completion requires an observed tool receipt".into());
         }
         let tx = self.db.transaction()?;
+        if delivery::requirement(&tx, &task.id, task.version)?.is_some()
+            && !delivery::get(&tx, &task.id, task.version)?
+                .is_some_and(|d| d.authorizes(&task.id) && d.result.as_deref() == Some(artifact))
+        {
+            return Err("completion requires the approved delivery receipt".into());
+        }
         if tx.execute(
             "UPDATE tasks SET state='completed',artifact=?2 WHERE id=?1 AND version=?3
                        AND state IN ('accepted','running')",
@@ -431,4 +534,6 @@ fn event(db: &Connection, task: &str, kind: &str, detail: &str) -> Result<()> {
     Ok(())
 }
 
+pub mod executor;
+pub mod local;
 pub mod sample;

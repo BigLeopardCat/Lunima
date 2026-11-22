@@ -1,5 +1,7 @@
 //! The document-comparison sample owns all domain language and fixture data.
-use crate::{Action, Decision, Grant, Host, Model, Reconciliation, Result, Snapshot};
+use crate::{
+    Action, Decision, DeliveryRequest, Grant, Host, Model, Reconciliation, Result, Snapshot,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -10,6 +12,10 @@ use std::{
 pub const GOAL: &str =
     "比较甲、乙的费用和离线可用性，每条判断注明来源，在当前工作区给我一份私有草稿";
 pub const OFFLINE_GOAL: &str = "去掉费用，只比较离线可用性，保留出处";
+pub const PRIVATE_GOAL: &str = "比较甲乙的费用和离线能力，给我一份私稿。";
+pub const SHARE_GOAL: &str = "比较甲乙的费用和离线能力，把结果放进本机共享目录。";
+pub const OFFLINE_PRIVATE_GOAL: &str = "只比较甲乙的离线能力，给我一份私稿。";
+pub const OFFLINE_QUESTION: &str = "为什么乙的日常离线能力待确认？";
 const A: &str = include_str!("../examples/materials/A.md");
 const B: &str = include_str!("../examples/materials/B.md");
 
@@ -44,13 +50,26 @@ impl Document {
     }
 }
 
+pub fn explain_offline(task: &Snapshot) -> Result<String> {
+    let read = task
+        .observations
+        .iter()
+        .find(|o| o.action.tool == "document.read" && o.action.resource == "B")
+        .ok_or("这份委托还没有读取乙方案。")?;
+    let document: Document = serde_json::from_str(&read.output)?;
+    if document.content != B {
+        return Err("材料已变化，固定模型无法给出原来的判断。".into());
+    }
+    Ok("乙方案「登录」一节只写了“首次登录需要联网”。它没有说明登录成功后断网还能否编辑，所以日常离线能力仍待确认。".into())
+}
+
 pub struct FixedModel;
 
 impl Model for FixedModel {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
         let include_prices = match task.goal.as_str() {
-            GOAL => true,
-            OFFLINE_GOAL => false,
+            GOAL | PRIVATE_GOAL | SHARE_GOAL => true,
+            OFFLINE_GOAL | OFFLINE_PRIVATE_GOAL => false,
             _ => return Err("fixed model has no response for this goal".into()),
         };
         for resource in ["A", "B"] {
@@ -71,6 +90,20 @@ impl Model for FixedModel {
             .iter()
             .find(|o| o.action.tool == "draft.save")
         {
+            if matches!(
+                task.goal.as_str(),
+                PRIVATE_GOAL | SHARE_GOAL | OFFLINE_PRIVATE_GOAL
+            ) {
+                return Ok(Decision::RequestDelivery(DeliveryRequest {
+                    artifact: saved.output.clone(),
+                    action: Action {
+                        tool: "draft.share".into(),
+                        resource: "shared".into(),
+                        input: saved.action.input.clone(),
+                    },
+                    purpose: "将这份比较稿的完整副本交付到本机工作区的共享目录。".into(),
+                }));
+            }
             return Ok(Decision::Complete(saved.output.clone()));
         }
         let document = |resource: &str| -> Result<Document> {
@@ -97,7 +130,7 @@ impl Model for FixedModel {
 | --- | --- | --- |
 ",
             if include_prices {
-                GOAL
+                &task.goal
             } else {
                 "只比较甲、乙的离线可用性，保留出处。"
             },
@@ -136,6 +169,8 @@ pub struct SampleHost {
 pub enum SampleFault {
     /// Publish after-save.json and wait before returning the tool result.
     PauseAfterSave,
+    /// Pause after the shared copy lands but before its receipt reaches SQLite.
+    PauseAfterShare,
     /// Simulate a draft service which times out during receipt lookup.
     ReceiptTimeout,
 }
@@ -213,13 +248,45 @@ impl SampleHost {
     }
 
     fn verify(&self, id: uuid::Uuid, action: &Action) -> Result<Option<String>> {
-        let path = self.draft(id);
-        match fs::read_to_string(&path) {
-            Ok(text) if text == action.input => Ok(Some(display_path(&path))),
-            Ok(_) => Err("draft content conflicts with recorded action".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+        verify_file(&self.draft(id), action)
+    }
+
+    fn shared_file(&self, operation: &str) -> Result<PathBuf> {
+        let id = uuid::Uuid::parse_str(operation)?;
+        let dir = self.root.join("shared");
+        if dir.try_exists()? && dir.canonicalize()? != dir {
+            return Err("shared directory is outside the host scope".into());
         }
+        Ok(dir.join(format!("{id}.md")))
+    }
+
+    /// Read only a known sample artifact observed on this particular commission.
+    pub fn read_artifact(&self, task: &Snapshot, shared: bool) -> Result<String> {
+        let (folder, path) = if shared {
+            (
+                "shared",
+                task.delivery.as_ref().and_then(|d| d.result.as_deref()),
+            )
+        } else {
+            (
+                "drafts",
+                task.observations
+                    .iter()
+                    .find(|o| o.action.tool == "draft.save")
+                    .map(|o| o.output.as_str())
+                    .or_else(|| task.delivery.as_ref().map(|d| d.artifact.as_str())),
+            )
+        };
+        let path = Path::new(path.ok_or("no matching artifact receipt")?);
+        let file = path.canonicalize()?;
+        if file.parent() != Some(self.root.join(folder).as_path())
+            || file.extension().and_then(|s| s.to_str()) != Some("md")
+            || uuid::Uuid::parse_str(file.file_stem().and_then(|s| s.to_str()).unwrap_or(""))
+                .is_err()
+        {
+            return Err("artifact outside the host scope".into());
+        }
+        Ok(fs::read_to_string(file)?)
     }
 
     fn save(&self, operation: uuid::Uuid, action: &Action) -> Result<String> {
@@ -237,15 +304,33 @@ impl SampleHost {
         if self.append_only {
             publish(&self.receipt(operation), id.to_string().as_bytes())?;
         }
-        if self.fault == Some(SampleFault::PauseAfterSave) {
-            let marker = self.root.join("after-save.json");
-            let signal = serde_json::json!({"operation": operation.to_string()});
+        self.pause_after(
+            operation.to_string().as_str(),
+            SampleFault::PauseAfterSave,
+            "after-save.json",
+        )?;
+        Ok(display_path(&path))
+    }
+
+    fn pause_after(&self, operation: &str, fault: SampleFault, marker: &str) -> Result<()> {
+        if self.fault == Some(fault) {
+            let marker = self.root.join(marker);
+            let signal = serde_json::json!({"operation": operation});
             publish(&marker, &serde_json::to_vec(&signal)?)?;
             while marker.try_exists()? {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
-        Ok(display_path(&path))
+        Ok(())
+    }
+}
+
+fn verify_file(path: &Path, action: &Action) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) if text == action.input => Ok(Some(display_path(path))),
+        Ok(_) => Err("draft content conflicts with recorded action".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -271,12 +356,29 @@ impl Host for SampleHost {
                 })?)
             }
             ("draft.save", "private") => self.save(uuid::Uuid::parse_str(operation)?, action),
+            ("draft.share", "shared") => {
+                let path = self.shared_file(operation)?;
+                if let Some(existing) = verify_file(&path, action)? {
+                    return Ok(existing);
+                }
+                fs::create_dir_all(self.root.join("shared"))?;
+                publish(&path, action.input.as_bytes())?;
+                self.pause_after(operation, SampleFault::PauseAfterShare, "after-share.json")?;
+                Ok(display_path(&path))
+            }
             _ => Err("sample host denied tool or resource".into()),
         }
     }
 
     fn reconcile(&self, operation: &str, action: &Action) -> Result<Reconciliation> {
         match (action.tool.as_str(), action.resource.as_str()) {
+            ("draft.share", "shared") => {
+                let path = self.shared_file(operation)?;
+                Ok(match verify_file(&path, action)? {
+                    Some(receipt) => Reconciliation::Applied(receipt),
+                    None => Reconciliation::SafeToRetry,
+                })
+            }
             ("document.read", "A" | "B") if action.input.is_empty() => {
                 Ok(Reconciliation::SafeToRetry)
             }

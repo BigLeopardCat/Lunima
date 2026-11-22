@@ -10,6 +10,18 @@ pub enum Control {
     Cancel,
     /// Release the optional pre-dispatch checkpoint for this task.
     Release,
+    ReviseDelivery {
+        goal: String,
+        required: Option<crate::Grant>,
+    },
+    Decide {
+        request: String,
+        allow: bool,
+    },
+    RecordAnswer {
+        question: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,14 +81,26 @@ impl Kernel {
         }
         let active = matches!(state.as_str(), "accepted" | "running" | "waiting");
         let kind = match &change {
-            Control::Revise { goal } => {
+            Control::Revise { goal } | Control::ReviseDelivery { goal, .. } => {
                 if !active {
                     return Err(format!("cannot revise a {state} task").into());
                 }
                 if goal.trim().is_empty() {
                     return Err("goal must not be empty".into());
                 }
+                if crate::delivery::invalidate(&tx, task, version)? && state == "waiting" {
+                    state = "running".into();
+                    tx.execute(
+                        "UPDATE tasks SET state='running',problem=NULL WHERE id=?1",
+                        [task],
+                    )?;
+                }
+                let required = match &change {
+                    Control::ReviseDelivery { required, .. } => required.clone(),
+                    _ => crate::delivery::requirement(&tx, task, version)?,
+                };
                 version += 1;
+                crate::delivery::set_requirement(&tx, task, version, required.as_ref())?;
                 // Prior operations and their receipts stay in the history. The
                 // new version starts with no observations eligible for delivery.
                 tx.execute("UPDATE tasks SET version=?2,goal=?3,observations='[]',artifact=NULL WHERE id=?1",
@@ -88,6 +112,7 @@ impl Kernel {
                     return Err(format!("cannot cancel a {state} task").into());
                 }
                 state = "cancelled".into();
+                crate::delivery::invalidate(&tx, task, version)?;
                 tx.execute(
                     "UPDATE tasks SET state=?2,problem=NULL WHERE id=?1",
                     params![task, state],
@@ -115,6 +140,15 @@ impl Kernel {
                 }
                 "released"
             }
+            Control::Decide { request, allow } => {
+                state = crate::delivery::decide(&tx, task, version, request, *allow)?;
+                if *allow {
+                    "delivery_approved"
+                } else {
+                    "delivery_declined"
+                }
+            }
+            Control::RecordAnswer { .. } => "answered",
         };
         let detail = serde_json::json!({
             "command_id": command_id, "expected_version": expected_version,
