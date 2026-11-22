@@ -184,6 +184,19 @@ fn pg_params(args: &[Value]) -> Vec<(&(dyn postgres::types::ToSql + Sync), postg
 }
 
 impl Db {
+    /// All sessions delivering a timer use the storage clock, including remote PG hosts.
+    pub(crate) fn unix_time_ms(&self) -> Result<i64> {
+        let sql = match self {
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite(_) => "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            #[cfg(feature = "postgres-store")]
+            Self::Postgres(_) => {
+                "SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint"
+            }
+        };
+        self.one(sql, params![], |row| row.get(0))
+    }
+
     pub(crate) fn scheduler_lock(&self, database: &Database) -> Result<OwnerLock> {
         match self {
             #[cfg(feature = "sqlite")]

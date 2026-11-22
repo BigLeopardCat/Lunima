@@ -53,3 +53,11 @@ CREATE TABLE IF NOT EXISTS input_requests (
 
 CREATE INDEX IF NOT EXISTS input_requests_version ON input_requests(task,version);
 CREATE UNIQUE INDEX IF NOT EXISTS input_requests_pending ON input_requests(task) WHERE state='pending';
+
+CREATE TABLE IF NOT EXISTS follow_ups (
+    event_key TEXT PRIMARY KEY NOT NULL, due_at_ms BIGINT NOT NULL,
+    goal TEXT NOT NULL, grants TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('scheduled','cancelled','fired')),
+    task TEXT UNIQUE REFERENCES tasks(id),
+    CHECK ((state='fired' AND task IS NOT NULL) OR (state<>'fired' AND task IS NULL)));
+CREATE INDEX IF NOT EXISTS follow_ups_due ON follow_ups(due_at_ms) WHERE state='scheduled';

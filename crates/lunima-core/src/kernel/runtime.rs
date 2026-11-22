@@ -6,10 +6,16 @@ use super::{
 use crate::{Host, Model, Result};
 use std::{
     collections::HashSet,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+// Also discover commits made by a host that has no in-process scheduler handle.
+const RESCAN_INTERVAL: Duration = Duration::from_secs(2);
 
 struct Queue {
     // This connection also holds the PostgreSQL session lock. Losing it stops admission.
@@ -46,6 +52,7 @@ impl Queue {
 struct Inner {
     queue: Mutex<Queue>,
     ready: Condvar,
+    timer_changed: SyncSender<()>,
 }
 struct Review<'a> {
     scheduler: &'a Scheduler,
@@ -61,10 +68,47 @@ impl Drop for Review<'_> {
 #[derive(Clone)]
 pub struct Scheduler(Arc<Inner>);
 impl Scheduler {
+    /// Prompt a worker to discover newly runnable tasks.
     pub fn wake(&self) {
         // Pair the notification with the claim/wait transition to avoid lost wakeups.
         let _guard = self.0.queue.lock().unwrap();
         self.0.ready.notify_one();
+    }
+
+    /// Prompt the timer to reload its earliest deadline after scheduling or revocation.
+    pub fn wake_follow_ups(&self) {
+        let _ = self.0.timer_changed.try_send(());
+    }
+
+    fn stop(&self, failure: Option<String>) {
+        let mut queue = self.0.queue.lock().unwrap();
+        if let Some(error) = failure {
+            queue.failure.get_or_insert(error);
+        }
+        queue.stopped = true;
+        self.0.ready.notify_all();
+        self.wake_follow_ups();
+    }
+
+    fn run_follow_ups(&self, mut session: Kernel, changed: Receiver<()>) -> Result<()> {
+        loop {
+            if self.0.queue.lock().unwrap().stopped {
+                return Ok(());
+            }
+            let delay = match session.next_follow_up()? {
+                Some((key, remaining)) if remaining.is_zero() => {
+                    session.fire_follow_up(&key)?;
+                    self.wake();
+                    continue;
+                }
+                Some((_, remaining)) => remaining.min(RESCAN_INTERVAL),
+                None => RESCAN_INTERVAL,
+            };
+            // A buffered notification survives the interval between the DB read and this wait.
+            if changed.recv_timeout(delay) == Err(RecvTimeoutError::Disconnected) {
+                return Ok(());
+            }
+        }
     }
     pub fn health(&self) -> Result<()> {
         let q = self.0.queue.lock().unwrap();
@@ -119,12 +163,7 @@ impl Scheduler {
                         self.0.ready.notify_one();
                         break id;
                     }
-                    q = self
-                        .0
-                        .ready
-                        .wait_timeout(q, Duration::from_secs(2))
-                        .unwrap()
-                        .0;
+                    q = self.0.ready.wait_timeout(q, RESCAN_INTERVAL).unwrap().0;
                 }
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -143,7 +182,7 @@ impl Scheduler {
 }
 pub struct Runtime {
     scheduler: Scheduler,
-    workers: Vec<JoinHandle<()>>,
+    threads: Vec<JoinHandle<()>>,
 }
 impl Runtime {
     pub fn start<M: Model + Send + Sync + 'static, H: Host + Send + Sync + 'static>(
@@ -158,6 +197,7 @@ impl Runtime {
         let mut owner = Kernel::session(database)?;
         let lock = owner.db.scheduler_lock(database)?;
         owner.db.migrate()?;
+        let (timer_changed, changes) = mpsc::sync_channel(1);
         let scheduler = Scheduler(Arc::new(Inner {
             queue: Mutex::new(Queue {
                 owner: Some((owner, lock)),
@@ -168,42 +208,48 @@ impl Runtime {
                 failure: None,
             }),
             ready: Condvar::new(),
+            timer_changed,
         }));
         let mut runtime = Self {
             scheduler,
-            workers: Vec::new(),
+            threads: Vec::new(),
         };
+        let timer_session = Kernel::session(database)?;
+        runtime.spawn("lunima-follow-ups".into(), move |runner| {
+            runner.run_follow_ups(timer_session, changes)
+        })?;
         for i in 0..slots {
             let session = Kernel::session(database)?;
-            let (runner, m, h) = (runtime.handle(), model.clone(), host.clone());
-            runtime.workers.push(
-                thread::Builder::new()
-                    .name(format!("lunima-worker-{i}"))
-                    .spawn(move || {
-                        if let Err(e) = runner.run(session, &*m, &*h) {
-                            let mut q = runner.0.queue.lock().unwrap();
-                            q.failure = Some(e.to_string());
-                            q.stopped = true;
-                            runner.0.ready.notify_all();
-                        }
-                    })?,
-            );
+            let (m, h) = (model.clone(), host.clone());
+            runtime.spawn(format!("lunima-worker-{i}"), move |runner| {
+                runner.run(session, &*m, &*h)
+            })?;
         }
         Ok(runtime)
     }
     pub fn handle(&self) -> Scheduler {
         self.scheduler.clone()
     }
+    fn spawn(
+        &mut self,
+        name: String,
+        run: impl FnOnce(&Scheduler) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let scheduler = self.handle();
+        self.threads
+            .push(thread::Builder::new().name(name).spawn(move || {
+                if let Err(error) = run(&scheduler) {
+                    scheduler.stop(Some(error.to_string()));
+                }
+            })?);
+        Ok(())
+    }
 }
 impl Drop for Runtime {
     fn drop(&mut self) {
-        {
-            let mut q = self.scheduler.0.queue.lock().unwrap();
-            q.stopped = true;
-            self.scheduler.0.ready.notify_all();
-        }
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
+        self.scheduler.stop(None);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
         }
         let queue = self.scheduler.0.queue.lock().unwrap();
         let mut idle = self

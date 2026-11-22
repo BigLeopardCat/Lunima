@@ -11,13 +11,14 @@ use uuid::Uuid;
 mod context;
 mod control;
 mod delivery;
+mod follow_up;
 mod input;
 mod recovery;
 mod runtime;
 mod storage;
 pub use runtime::{Runtime, Scheduler};
 pub use storage::Database;
-use storage::{Db, StorageError, params};
+use storage::{Db, StorageError, Transaction, params};
 
 impl Event {
     fn from_row(row: &storage::Row) -> Result<Self> {
@@ -106,14 +107,9 @@ impl Kernel {
         context: Option<&TaskContext>,
         options: TaskOptions<'_>,
     ) -> Result<String> {
-        let TaskOptions {
-            pause_before,
-            required_delivery,
-        } = options;
         if command.trim().is_empty() || goal.trim().is_empty() {
             return Err("command and goal must not be empty".into());
         }
-        let submission = serde_json::to_string(&(goal, grants))?;
         let tx = self.db.write(None, Some(command))?;
         let previous: Option<(String, String, Option<String>)> = tx.optional(
             "SELECT t.id,t.submission,c.tool FROM tasks t LEFT JOIN checkpoints c ON c.task=t.id
@@ -122,10 +118,10 @@ impl Kernel {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         if let Some((id, original, original_tool)) = previous {
-            if original != submission
+            if original != serde_json::to_string(&(goal, grants))?
                 || context::get(&tx, &id)?.as_ref() != context
-                || original_tool.as_deref() != pause_before
-                || delivery::requirement(&tx, &id, 1)?.as_ref() != required_delivery
+                || original_tool.as_deref() != options.pause_before
+                || delivery::requirement(&tx, &id, 1)?.as_ref() != options.required_delivery
             {
                 return Err(CommandError::Conflict(
                     "command ID conflict: original submission preserved".into(),
@@ -137,23 +133,7 @@ impl Kernel {
         if tx.exists("SELECT 1 FROM controls WHERE command=?1", params![command])? {
             return Err(CommandError::Conflict("command ID conflict".into()).into());
         }
-        let id = Uuid::new_v4().to_string();
-        tx.execute("INSERT INTO tasks(id,command,submission,goal,grants,state) VALUES(?1,?2,?3,?4,?5,'accepted')",
-            params![id, command, submission, goal, serde_json::to_string(grants)?])?;
-        if let Some(c) = context {
-            tx.execute("INSERT INTO task_context(task,tenant,subject,conversation,agent) VALUES(?1,?2,?3,?4,?5)",params![id,c.tenant,c.subject,c.conversation,c.agent])?;
-        }
-        if let Some(tool) = pause_before {
-            if !grants.iter().any(|grant| grant.tool == tool) {
-                return Err("checkpoint tool must be in the task grant".into());
-            }
-            tx.execute(
-                "INSERT INTO checkpoints(task,tool) VALUES(?1,?2)",
-                params![id, tool],
-            )?;
-        }
-        event(&tx, &id, "accepted", goal)?;
-        delivery::set_requirement(&tx, &id, 1, required_delivery)?;
+        let id = insert_task(&tx, command, goal, grants, context, options)?;
         tx.commit()?;
         Ok(id)
     }
@@ -477,6 +457,40 @@ impl Kernel {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn insert_task(
+    tx: &Transaction<'_>,
+    command: &str,
+    goal: &str,
+    grants: &[Grant],
+    context: Option<&TaskContext>,
+    options: TaskOptions<'_>,
+) -> Result<String> {
+    let id = Uuid::new_v4().to_string();
+    let submission = serde_json::to_string(&(goal, grants))?;
+    tx.execute(
+        "INSERT INTO tasks(id,command,submission,goal,grants,state) VALUES(?1,?2,?3,?4,?5,'accepted')",
+        params![id, command, submission, goal, serde_json::to_string(grants)?],
+    )?;
+    if let Some(ctx) = context {
+        tx.execute(
+            "INSERT INTO task_context(task,tenant,subject,conversation,agent) VALUES(?1,?2,?3,?4,?5)",
+            params![id, ctx.tenant, ctx.subject, ctx.conversation, ctx.agent],
+        )?;
+    }
+    if let Some(tool) = options.pause_before {
+        if !grants.iter().any(|grant| grant.tool == tool) {
+            return Err("checkpoint tool must be in the task grant".into());
+        }
+        tx.execute(
+            "INSERT INTO checkpoints(task,tool) VALUES(?1,?2)",
+            params![id, tool],
+        )?;
+    }
+    event(tx, &id, "accepted", goal)?;
+    delivery::set_requirement(tx, &id, 1, options.required_delivery)?;
+    Ok(id)
 }
 
 fn event(db: &Db, task: &str, kind: &str, detail: &str) -> Result<()> {

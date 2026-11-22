@@ -1,0 +1,193 @@
+use super::{
+    Kernel, event, insert_task,
+    storage::{Db, Row, params},
+};
+use crate::{CommandError, FollowUp, FollowUpState, Grant, Result, TaskContext, TaskOptions};
+use std::time::Duration;
+use uuid::Uuid;
+
+// A fixed tuple encoding keeps the persisted identity unambiguous, even when a host
+// uses punctuation inside an ID or TaskContext gains unrelated fields in the future.
+fn event_key(ctx: &TaskContext, source: &str, event_id: &str) -> Result<String> {
+    let parts = [
+        ctx.tenant.as_str(),
+        &ctx.subject,
+        &ctx.conversation,
+        &ctx.agent,
+        source,
+        event_id,
+    ];
+    // The context will also be inserted into SQL TEXT columns when the timer fires.
+    if parts
+        .iter()
+        .any(|part| part.trim().is_empty() || part.contains('\0'))
+    {
+        return Err("follow-up identity components must be nonempty text without NUL".into());
+    }
+    Ok(serde_json::to_string(&parts)?)
+}
+
+fn state(row: &Row) -> Result<FollowUpState> {
+    match row.get::<String>(0)?.as_str() {
+        "scheduled" => Ok(FollowUpState::Scheduled),
+        "cancelled" => Ok(FollowUpState::Cancelled),
+        "fired" => Ok(FollowUpState::Fired { task: row.get(1)? }),
+        _ => Err("invalid stored follow-up state".into()),
+    }
+}
+
+struct Stored {
+    state: FollowUpState,
+    due_at_ms: i64,
+    goal: String,
+    grants: Vec<Grant>,
+}
+
+fn load(db: &Db, key: &str) -> Result<Option<Stored>> {
+    db.optional(
+        "SELECT state,task,due_at_ms,goal,grants FROM follow_ups WHERE event_key=?1",
+        params![key],
+        |row| {
+            Ok(Stored {
+                state: state(row)?,
+                due_at_ms: row.get(2)?,
+                goal: row.get(3)?,
+                grants: serde_json::from_str(&row.get::<String>(4)?)?,
+            })
+        },
+    )
+}
+
+fn receipt(db: &Db, key: &str) -> Result<FollowUpState> {
+    db.one(
+        "SELECT state,task FROM follow_ups WHERE event_key=?1",
+        params![key],
+        state,
+    )
+}
+
+impl Kernel {
+    /// Persist a one-shot trigger in its authenticated context without creating a task yet.
+    /// Replaying the same definition returns its current receipt, including cancellation.
+    pub fn schedule_follow_up(
+        &mut self,
+        ctx: &TaskContext,
+        follow_up: &FollowUp,
+    ) -> Result<FollowUpState> {
+        let key = event_key(ctx, &follow_up.source, &follow_up.event_id)?;
+        if follow_up.goal.trim().is_empty() {
+            return Err("follow-up goal must not be empty".into());
+        }
+        let tx = self.db.write(None, Some(&key))?;
+        if let Some(previous) = load(&tx, &key)? {
+            if previous.due_at_ms != follow_up.due_at_ms
+                || previous.goal != follow_up.goal
+                || previous.grants != follow_up.grants
+            {
+                return Err(CommandError::Conflict(
+                    "event ID conflict: original follow-up preserved".into(),
+                )
+                .into());
+            }
+            return Ok(previous.state);
+        }
+        tx.execute(
+            "INSERT INTO follow_ups(event_key,due_at_ms,goal,grants,state)
+             VALUES(?1,?2,?3,?4,'scheduled')",
+            params![
+                key,
+                follow_up.due_at_ms,
+                follow_up.goal,
+                serde_json::to_string(&follow_up.grants)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(FollowUpState::Scheduled)
+    }
+
+    pub fn follow_up_status(
+        &self,
+        ctx: &TaskContext,
+        source: &str,
+        event_id: &str,
+    ) -> Result<FollowUpState> {
+        receipt(&self.db, &event_key(ctx, source, event_id)?)
+    }
+
+    /// Revoke a pending occurrence. When firing won the race, return the original task.
+    pub fn cancel_follow_up(
+        &mut self,
+        ctx: &TaskContext,
+        source: &str,
+        event_id: &str,
+    ) -> Result<FollowUpState> {
+        let key = event_key(ctx, source, event_id)?;
+        let tx = self.db.write(None, Some(&key))?;
+        tx.execute(
+            "UPDATE follow_ups SET state='cancelled' WHERE event_key=?1 AND state='scheduled'",
+            params![key],
+        )?;
+        let result = receipt(&tx, &key)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// Deliver an occurrence by its stable identity. Early deliveries leave it scheduled.
+    /// The runtime uses the same transaction for live deadlines and restart catch-up.
+    pub fn deliver_follow_up(
+        &mut self,
+        ctx: &TaskContext,
+        source: &str,
+        event_id: &str,
+    ) -> Result<FollowUpState> {
+        self.fire_follow_up(&event_key(ctx, source, event_id)?)
+    }
+
+    pub(super) fn fire_follow_up(&mut self, key: &str) -> Result<FollowUpState> {
+        let tx = self.db.write(None, Some(key))?;
+        let pending = load(&tx, key)?.ok_or(CommandError::NotFound)?;
+        if pending.state != FollowUpState::Scheduled || pending.due_at_ms > tx.unix_time_ms()? {
+            return Ok(pending.state);
+        }
+        let [tenant, subject, conversation, agent, source, event_id]: [String; 6] =
+            serde_json::from_str(key)?;
+        let ctx = TaskContext {
+            tenant,
+            subject,
+            conversation,
+            agent,
+        };
+        let command = format!("follow-up/{}", Uuid::new_v4());
+        let task = insert_task(
+            &tx,
+            &command,
+            &pending.goal,
+            &pending.grants,
+            Some(&ctx),
+            TaskOptions::default(),
+        )?;
+        tx.execute(
+            "UPDATE follow_ups SET state='fired',task=?2 WHERE event_key=?1",
+            params![key, task],
+        )?;
+        let cause = serde_json::json!({
+            "source": source, "event_id": event_id, "due_at_ms": pending.due_at_ms,
+        });
+        event(&tx, &task, "follow_up_fired", &cause.to_string())?;
+        tx.commit()?;
+        Ok(FollowUpState::Fired { task })
+    }
+
+    pub(super) fn next_follow_up(&self) -> Result<Option<(String, Duration)>> {
+        let next = self.db.optional(
+            "SELECT event_key,due_at_ms FROM follow_ups WHERE state='scheduled' ORDER BY due_at_ms LIMIT 1",
+            params![],
+            |row| Ok((row.get::<String>(0)?, row.get::<i64>(1)?)),
+        )?;
+        next.map(|(key, due_at_ms)| {
+            let remaining = due_at_ms.saturating_sub(self.db.unix_time_ms()?).max(0);
+            Ok((key, Duration::from_millis(remaining as u64)))
+        })
+        .transpose()
+    }
+}

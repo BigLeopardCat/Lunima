@@ -39,6 +39,25 @@ pub struct Grant {
     pub resource: String,
 }
 
+/// One host-authorized occurrence. Retries reuse its source, event ID and definition.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FollowUp {
+    pub source: String,
+    pub event_id: String,
+    /// Absolute deadline in Unix milliseconds (UTC).
+    pub due_at_ms: i64,
+    pub goal: String,
+    pub grants: Vec<Grant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FollowUpState {
+    Scheduled,
+    Cancelled,
+    Fired { task: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
     pub tool: String,

@@ -45,6 +45,26 @@ cargo run --locked -p lunima-core --example embedded --features postgres-store
 
 输出依次是第一张工单的问题、第二张的 `support` 和第一张收到退款说明后的 `billing`。宿主用已认证的会话、任务编号、目标版本和问题编号提交回复。当前接口是同步 Rust API，异步服务器应从阻塞工作线程调用，模型和工具等待期间释放数据库事务。[执行与存储约定](docs/adr/0001-local-runtime.md)
 
+#### 一次性跟进
+
+网站或桌面宿主可以把一次获准的跟进交给 Core。下例中的 `context` 来自已认证会话，`due_at_ms` 是宿主根据用户约定换算的 UTC 时间，`event_id` 在重试时复用。到期时运行时会在原会话创建任务，执行器停机期间错过的时间会在重启后补上。[触发与撤销约定](docs/task-lifecycle.md#一次性跟进)
+
+```rust
+use lunima_core::{FollowUp, Grant};
+
+let follow_up = FollowUp {
+    source: "interview-reminder".into(),
+    event_id,
+    due_at_ms,
+    goal: "Check public roles for the interview follow-up".into(),
+    grants: vec![Grant { tool: "jobs.read".into(), resource: "public-listings".into() }],
+};
+kernel.schedule_follow_up(&context, &follow_up)?;
+runtime.handle().wake_follow_ups();
+```
+
+撤销时传入同一会话、来源和事件编号调用 `cancel_follow_up`。用 `follow_up_status` 可以区分等待到期、已撤销和已触发，已触发的回执附原任务编号。SQLite 和 PostgreSQL 的验收会终止真实执行器进程，等到期后再启动另一个进程，并核对任务和工具调用次数。[验收用例](crates/lunima-core/tests/follow_ups.rs)
+
 ### 打开桌面版
 
 Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、Node.js（本机验证为 20.19.6）和 WebView2 Runtime。在仓库根目录运行：

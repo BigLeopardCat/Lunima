@@ -34,7 +34,7 @@ def main():
         try:
             env = {**os.environ, "LUNIMA_TEST_DATABASE_URL": f"postgres://lunima_test:{password}@127.0.0.1:{port}/postgres?sslmode=disable"}
             subprocess.run(["cargo", "test", "--locked", "-p", "lunima-core", "--no-default-features", "--features", "postgres-store",
-                            "--test", "parallel", "--", "--ignored"], check=True, env=env, cwd=root)
+                            "--test", "parallel", "--test", "follow_ups", "--", "--ignored"], check=True, env=env, cwd=root)
             env["DATABASE_URL"] = env["LUNIMA_TEST_DATABASE_URL"]
             subprocess.run(["cargo", "run", "--locked", "-p", "lunima-core", "--example", "embedded", "--no-default-features",
                             "--features", "postgres-store"], check=True, env=env, cwd=root)
