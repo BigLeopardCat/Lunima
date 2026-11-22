@@ -1,8 +1,8 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fs2::FileExt;
 use lunima::{
-    Control, Kernel, Result,
-    sample::{self, FixedModel, SampleHost},
+    Control, Host, Kernel, Result,
+    sample::{self, FixedModel, SampleFault, SampleHost},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,7 +25,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Keep this process running; clients may disconnect freely.
-    Serve,
+    Serve {
+        /// Use a non-idempotent sample draft service in a fresh workspace.
+        #[arg(long)]
+        sample_append_only: bool,
+        /// Inject a sample-host fault for this executor process.
+        #[arg(long, value_enum)]
+        sample_fault: Option<SampleFault>,
+    },
     #[command(flatten)]
     Client(ClientCommand),
 }
@@ -77,6 +84,12 @@ enum ClientCommand {
     Cancel(TaskControl),
     /// Release a held pre-write checkpoint.
     Release(TaskControl),
+    /// Ask the host to verify an original operation by its ID.
+    Recheck {
+        task: String,
+        #[arg(long)]
+        operation: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,7 +118,10 @@ fn main() {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let command = match cli.command {
-        Command::Serve => return serve(&cli.workspace),
+        Command::Serve {
+            sample_append_only,
+            sample_fault,
+        } => return serve(&cli.workspace, sample_append_only, sample_fault),
         Command::Client(command) => command,
     };
     let endpoint: Endpoint = serde_json::from_slice(
@@ -134,7 +150,7 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn serve(root: &Path) -> Result<()> {
+fn serve(root: &Path, append_only: bool, fault: Option<SampleFault>) -> Result<()> {
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -143,7 +159,7 @@ fn serve(root: &Path) -> Result<()> {
         .open(root.join("executor.lock"))?;
     lock.try_lock_exclusive()
         .map_err(|_| "workspace already has an executor")?;
-    let host = SampleHost::initialize(root)?;
+    let host = SampleHost::with_options(root, append_only, fault)?;
     let mut kernel = Kernel::open(&root.join("state.sqlite"))?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     listener.set_nonblocking(true)?;
@@ -168,7 +184,7 @@ fn serve(root: &Path) -> Result<()> {
                 stream.set_nonblocking(false)?;
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-                let result = handle(&mut stream, &endpoint.token, &mut kernel);
+                let result = handle(&mut stream, &endpoint.token, &mut kernel, &host);
                 let response = match result {
                     Ok(value) => Response {
                         result: Some(value),
@@ -191,7 +207,12 @@ fn serve(root: &Path) -> Result<()> {
     }
 }
 
-fn handle(stream: &mut TcpStream, token: &str, kernel: &mut Kernel) -> Result<serde_json::Value> {
+fn handle(
+    stream: &mut TcpStream,
+    token: &str,
+    kernel: &mut Kernel,
+    host: &impl Host,
+) -> Result<serde_json::Value> {
     let mut line = String::new();
     BufReader::new(stream)
         .take(1_048_576)
@@ -214,6 +235,11 @@ fn handle(stream: &mut TcpStream, token: &str, kernel: &mut Kernel) -> Result<se
             return Ok(serde_json::json!({ "task": task }));
         }
         ClientCommand::Show { task } => return Ok(serde_json::to_value(kernel.snapshot(&task)?)?),
+        ClientCommand::Recheck { task, operation } => {
+            return Ok(serde_json::to_value(
+                kernel.recheck(&task, &operation, host)?,
+            )?);
+        }
         ClientCommand::Events { task, after } => {
             kernel.snapshot(&task)?;
             return Ok(serde_json::to_value(kernel.events(&task, after)?)?);

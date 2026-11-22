@@ -10,6 +10,10 @@ use std::{
 pub struct Server(Child);
 impl Server {
     pub fn start(root: &Path) -> Result<Self> {
+        Self::with_args(root, &[])
+    }
+
+    pub fn with_args(root: &Path, arguments: &[&str]) -> Result<Self> {
         let endpoint = root.join("endpoint.json");
         let previous = fs::read(&endpoint).ok();
         let mut server = Self(
@@ -17,6 +21,7 @@ impl Server {
                 .arg("--workspace")
                 .arg(root)
                 .arg("serve")
+                .args(arguments)
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit())
                 .spawn()?,

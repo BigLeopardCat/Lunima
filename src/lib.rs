@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 mod control;
 pub use control::{Control, ControlReceipt};
+mod recovery;
+pub use recovery::Reconciliation;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -47,6 +49,8 @@ pub struct PendingReceipt {
     pub operation: String,
     pub version: i64,
     pub action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,10 +69,17 @@ pub trait Model {
     fn next(&self, task: &Snapshot) -> Result<Decision>;
 }
 
-/// A host must reconcile retries by operation ID; this prototype only supports
-/// hosts for which re-executing the identical operation is safe.
 pub trait Host {
+    /// An indeterminate timeout may be returned as an io::ErrorKind::TimedOut.
     fn execute(&self, operation: &str, action: &Action) -> Result<String>;
+
+    /// Inspect the original operation without running it. Only explicitly safe
+    /// operations may be executed again after a lost result.
+    fn reconcile(&self, _operation: &str, _action: &Action) -> Result<Reconciliation> {
+        Ok(Reconciliation::Unknown(
+            "host cannot verify the result or guarantee a safe retry".into(),
+        ))
+    }
 }
 
 pub struct Kernel {
@@ -98,7 +109,9 @@ impl Kernel {
                 proposed_version INTEGER, proposal TEXT, released INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS controls (
                 command TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
-                request TEXT NOT NULL, receipt TEXT NOT NULL);",
+                request TEXT NOT NULL, receipt TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS receipt_reviews (
+                operation TEXT PRIMARY KEY REFERENCES actions(operation), evidence TEXT NOT NULL);",
         )?;
         Ok(Self { db })
     }
@@ -186,8 +199,9 @@ impl Kernel {
         task.observations = serde_json::from_str(&observations)?;
         {
             let mut query = tx.prepare(
-                "SELECT operation,version,action FROM actions
-                WHERE task=?1 AND output IS NULL ORDER BY rowid",
+                "SELECT a.operation,a.version,a.action,r.evidence FROM actions a
+                 LEFT JOIN receipt_reviews r ON r.operation=a.operation
+                 WHERE a.task=?1 AND a.output IS NULL ORDER BY a.rowid",
             )?;
             let mut rows = query.query([id])?;
             while let Some(row) = rows.next()? {
@@ -196,6 +210,7 @@ impl Kernel {
                     operation: row.get(0)?,
                     version: row.get(1)?,
                     action: serde_json::from_str(&json)?,
+                    evidence: row.get(3)?,
                 });
             }
         }
@@ -235,6 +250,11 @@ impl Kernel {
         let task = self.snapshot(&id)?;
         let version = task.version;
         if let Err(error) = self.advance(task, model, host) {
+            // A storage failure after tool execution must leave the durable
+            // dispatch recoverable when the executor is restarted.
+            if error.downcast_ref::<rusqlite::Error>().is_some() {
+                return Err(error);
+            }
             let tx = self.db.transaction()?;
             if tx.execute(
                 "UPDATE tasks SET state='failed',problem=?2 WHERE id=?1 AND version=?3
@@ -249,12 +269,21 @@ impl Kernel {
         Ok(true)
     }
 
-    fn advance(&mut self, mut task: Snapshot, model: &impl Model, host: &impl Host) -> Result<()> {
+    fn advance(&mut self, task: Snapshot, model: &impl Model, host: &impl Host) -> Result<()> {
         let pending = task
             .pending_receipts
             .iter()
             .find(|p| p.version == task.version);
         let (action, retry) = if let Some(pending) = pending {
+            match Self::lookup(host, &pending.operation, &pending.action) {
+                Reconciliation::Applied(output) => {
+                    return self.record_output(&task.id, pending, &output, true);
+                }
+                Reconciliation::Unknown(reason) => {
+                    return self.hold_for_review(&task.id, pending, &reason);
+                }
+                Reconciliation::SafeToRetry => {}
+            }
             (pending.action.clone(), Some(pending.operation.as_str()))
         } else {
             let proposal: Option<String> = self
@@ -280,33 +309,37 @@ impl Kernel {
         };
         // Outside the transaction. A crash leaves the original operation ID
         // available for reconciliation. A revised goal cannot reuse its output.
-        let output = host.execute(&operation, &action)?;
-        task.observations.push(Observation {
+        let pending = PendingReceipt {
+            operation,
+            version: task.version,
             action,
-            output: output.clone(),
-        });
-        let tx = self.db.transaction()?;
-        tx.execute(
-            "UPDATE actions SET output=?2 WHERE operation=?1",
-            params![operation, output],
-        )?;
-        tx.execute(
-            "UPDATE tasks SET observations=?2 WHERE id=?1 AND version=?3
-                    AND state IN ('accepted','running')",
-            params![
-                task.id,
-                serde_json::to_string(&task.observations)?,
-                task.version
-            ],
-        )?;
-        event(
-            &tx,
-            &task.id,
-            "observed",
-            &serde_json::to_string(&(operation, output))?,
-        )?;
-        tx.commit()?;
-        Ok(())
+            evidence: None,
+        };
+        match host.execute(&pending.operation, &pending.action) {
+            Ok(output) => self.record_output(&task.id, &pending, &output, false),
+            Err(error) => match Self::lookup(host, &pending.operation, &pending.action) {
+                Reconciliation::Applied(output) => {
+                    self.record_output(&task.id, &pending, &output, true)
+                }
+                Reconciliation::Unknown(reason) => {
+                    self.hold_for_review(&task.id, &pending, &format!("{error}: {reason}"))
+                }
+                Reconciliation::SafeToRetry
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut) =>
+                {
+                    self.hold_for_review(
+                        &task.id,
+                        &pending,
+                        &format!("{error}; recheck before retrying"),
+                    )
+                }
+                Reconciliation::SafeToRetry => {
+                    Err(format!("{} failed: {error}", pending.action.tool).into())
+                }
+            },
+        }
     }
 
     fn dispatch(
