@@ -38,14 +38,20 @@ export function Conversation({ task, actions, busy }: { task: Snapshot; actions:
   const hasEvidence = read.some(o => o.action.resource === 'B')
   const pending = task.pending_receipts?.filter(p => p.evidence) ?? []
   const checkpoint = task.state === 'waiting' && task.problem?.startsWith('paused before')
+  const awaitingInput = task.input_requests?.some(r => r.state === 'pending')
+  const receivedInput = task.input_requests?.some(r => r.state === 'answered')
   return <div className="conversation">
     <div className="user-message"><span className="msg-label">你 · 委托 v{task.version}</span><p className="bubble">{task.goal}</p></div>
+    {task.input_requests?.filter(r => r.state !== 'pending').map(r => <div className="exchange" key={r.id}>
+      <div className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>灵越</span><p>{r.question}</p></div>
+      {r.reply !== null && <div className="user-message"><span className="msg-label">你 · 补充</span><p className="bubble">{r.reply}</p></div>}
+    </div>)}
     <section className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>灵越</span>
-      {saved ? <><p>比较稿已经整理好了。甲的离线编辑有明确依据，乙的日常离线能力仍待确认。</p>
+      {saved ? <><p>{receivedInput ? '比较稿已经整理好了。材料原文和你补充的情况已分别标明。' : '比较稿已经整理好了。甲的离线编辑有明确依据，乙的日常离线能力仍待确认。'}</p>
         <div className="card file-card"><span className="file-icon"><FileText size={20}/></span><div><h3>甲、乙方案比较草稿</h3><small>Markdown · 私有草稿</small></div>
           <button onClick={() => actions.read(false)}>打开草稿</button></div></>
         : <p>{task.problem ?? (task.state === 'running' || task.state === 'accepted' ? '正在处理这项委托。' : labels[task.state])}</p>}
-      {(task.state === 'accepted' || task.state === 'running') && <div className="card-actions">
+      {(task.state === 'accepted' || task.state === 'running' || awaitingInput) && <div className="card-actions">
         {task.pending_receipts?.map(p => <small key={p.operation}>{p.action.tool} · {p.action.resource}</small>)}
         <button className="quiet" onClick={actions.cancel} disabled={busy}>取消委托</button></div>}
       {read.length > 0 && <div className="sources"><span>依据</span>{read.map(o => <button key={o.action.resource}
@@ -61,7 +67,7 @@ export function Conversation({ task, actions, busy }: { task: Snapshot; actions:
       <div className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>灵越</span>
         <p>{answer.text}</p>{answer.version === task.version && hasEvidence && <button className="link" onClick={() => actions.evidence('B')}>来源 · 乙方案 / 登录</button>}</div>
     </div>)}
-    {hasEvidence && !task.answers?.some(a => a.version === task.version) &&
+    {hasEvidence && !awaitingInput && !receivedInput && !task.answers?.some(a => a.version === task.version) &&
       <button className="suggest-followup" onClick={actions.explain} disabled={busy}>{question} ↗</button>}
   </div>
 }

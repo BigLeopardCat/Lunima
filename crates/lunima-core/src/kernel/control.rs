@@ -1,4 +1,4 @@
-use super::{Kernel, delivery, event, storage::params};
+use super::{Kernel, delivery, event, input, storage::params};
 use crate::{Control, ControlReceipt, Result};
 
 impl Kernel {
@@ -61,7 +61,10 @@ impl Kernel {
                 if goal.trim().is_empty() {
                     return Err("goal must not be empty".into());
                 }
-                if delivery::invalidate(&tx, task, version)? && state == "waiting" {
+                let withdrew_question = input::withdraw(&tx, task, version)?;
+                if (delivery::invalidate(&tx, task, version)? || withdrew_question)
+                    && state == "waiting"
+                {
                     state = "running".into();
                     tx.execute(
                         "UPDATE tasks SET state='running',problem=NULL WHERE id=?1",
@@ -89,6 +92,7 @@ impl Kernel {
                 }
                 state = "cancelled".into();
                 delivery::invalidate(&tx, task, version)?;
+                input::withdraw(&tx, task, version)?;
                 tx.execute(
                     "UPDATE tasks SET state=?2,problem=NULL WHERE id=?1",
                     params![task, state],
@@ -125,6 +129,17 @@ impl Kernel {
                 }
             }
             Control::RecordAnswer { .. } => "answered",
+            Control::Reply { request, text } => {
+                if state != "waiting" {
+                    return Err(crate::CommandError::Conflict(
+                        "task is not waiting for input".into(),
+                    )
+                    .into());
+                }
+                input::reply(&tx, task, version, request, text)?;
+                state = "running".into();
+                "input_replied"
+            }
         };
         let detail = serde_json::json!({
             "command_id": command_id, "expected_version": expected_version,

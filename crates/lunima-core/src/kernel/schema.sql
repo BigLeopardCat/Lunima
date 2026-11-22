@@ -43,3 +43,12 @@ CREATE INDEX IF NOT EXISTS actions_pending ON actions(task,version) WHERE output
 CREATE TABLE IF NOT EXISTS task_context (
     task TEXT PRIMARY KEY REFERENCES tasks(id), tenant TEXT NOT NULL, subject TEXT NOT NULL,
     conversation TEXT NOT NULL, agent TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS input_requests (
+    /* insertion order */
+    id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL,
+    question TEXT NOT NULL, reply TEXT,
+    state TEXT NOT NULL CHECK (state IN ('pending','answered','withdrawn')));
+
+CREATE INDEX IF NOT EXISTS input_requests_version ON input_requests(task,version);
+CREATE UNIQUE INDEX IF NOT EXISTS input_requests_pending ON input_requests(task) WHERE state='pending';

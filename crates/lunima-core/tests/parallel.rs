@@ -297,6 +297,154 @@ fn scoped_deliveries_stay_with_the_owner() -> Result<()> {
     deliveries(&db)
 }
 
+struct AskForInput;
+impl Model for AskForInput {
+    fn next(&self, task: &Snapshot) -> Result<Decision> {
+        if let Some(result) = task.observations.last() {
+            return Ok(Decision::Complete(result.output.clone()));
+        }
+        let value = match task.input_requests.last().and_then(|r| r.reply.as_ref()) {
+            Some(text) => text,
+            None if task.goal == "ready" => &task.goal,
+            None => {
+                return Ok(Decision::RequestInput(format!(
+                    "Details for {}?",
+                    task.goal
+                )));
+            }
+        };
+        Ok(Decision::Act(Action {
+            tool: "echo".into(),
+            resource: "fixture".into(),
+            input: value.clone(),
+        }))
+    }
+}
+
+fn input_contract(db: &Database) -> Result<()> {
+    let start = || Runtime::start(db, Arc::new(AskForInput), Arc::new(Documents), 1);
+    let runtime = start()?;
+    let mut k = Kernel::session(db)?;
+    let first = TaskContext {
+        tenant: "support".into(),
+        subject: "customer".into(),
+        agent: "triage".into(),
+        conversation: uuid::Uuid::new_v4().to_string(),
+    };
+    let second = TaskContext {
+        conversation: uuid::Uuid::new_v4().to_string(),
+        ..first.clone()
+    };
+    let grants = [Grant {
+        tool: "echo".into(),
+        resource: "fixture".into(),
+    }];
+    let a = k.submit_in_context(&first, "open", "order A", &grants)?;
+    let b = k.submit_in_context(&second, "open", "order B", &grants)?;
+    runtime.handle().wake();
+    let qa = wait(&mut k, &a, "waiting")?.input_requests.remove(0);
+    let qb = wait(&mut k, &b, "waiting")?.input_requests.remove(0);
+    assert_ne!(qa.id, qb.id);
+    assert_eq!(qa.question, "Details for order A?");
+    drop(runtime);
+    let runtime = start()?;
+    assert_eq!(
+        k.snapshot_in_context(&first, &a)?.input_requests[0].id,
+        qa.id
+    );
+    let ready = k.submit_in_context(&second, "independent", "ready", &grants)?;
+    runtime.handle().wake();
+    assert_eq!(
+        wait(&mut k, &ready, "completed")?.artifact.as_deref(),
+        Some("fixture/ready")
+    );
+
+    let reply = |request: &str, text: &str| Control::Reply {
+        request: request.into(),
+        text: text.into(),
+    };
+    // An authenticated session cannot read or answer a question owned by the other conversation.
+    assert!(k.snapshot_in_context(&second, &a).is_err());
+    assert!(
+        k.control_in_context(&second, &a, "reply", 1, reply(&qa.id, "other"))
+            .is_err()
+    );
+    assert!(
+        k.control_in_context(&first, &a, "reply", 1, reply(&qb.id, "wrong question"))
+            .is_err()
+    );
+    assert!(
+        k.control_in_context(&first, &a, "reply", 1, reply(&qa.id, "  "))
+            .is_err()
+    );
+    let (receipt, replay) = race(db, |session| {
+        session.control_in_context(&second, &b, "reply", 1, reply(&qb.id, "B only"))
+    })?;
+    assert_eq!(receipt, replay);
+    runtime.handle().wake();
+    let finished = wait(&mut k, &b, "completed")?;
+    assert_eq!(finished.artifact.as_deref(), Some("fixture/B only"));
+    assert_eq!(finished.input_requests.len(), 1);
+    assert_eq!(finished.input_requests[0].reply.as_deref(), Some("B only"));
+    assert_eq!(
+        k.events(&b, 0)?
+            .iter()
+            .filter(|e| e.kind == "input_replied")
+            .count(),
+        1
+    );
+    assert!(
+        k.control_in_context(&second, &b, "reply", 1, reply(&qb.id, "changed"))
+            .is_err()
+    );
+    let still_waiting = k.snapshot_in_context(&first, &a)?;
+    assert_eq!(still_waiting.state, "waiting");
+    assert!(
+        still_waiting.observations.is_empty() && still_waiting.input_requests[0].reply.is_none()
+    );
+
+    // Replacing the goal closes its question. Even a client using the latest version
+    // cannot apply that old question's reply to the replacement.
+    k.control_in_context(
+        &first,
+        &a,
+        "revise",
+        1,
+        Control::Revise {
+            goal: "amended order A".into(),
+        },
+    )?;
+    runtime.handle().wake();
+    let revised = wait(&mut k, &a, "waiting")?;
+    assert_eq!(revised.version, 2);
+    assert_eq!(revised.input_requests.len(), 1);
+    let current = &revised.input_requests[0];
+    assert_ne!(current.id, qa.id);
+    for version in [1, 2] {
+        assert!(
+            k.control_in_context(&first, &a, "late", version, reply(&qa.id, "out of date"))
+                .is_err()
+        );
+    }
+    k.control_in_context(&first, &a, "stop", 2, Control::Cancel)?;
+    assert!(
+        k.control_in_context(&first, &a, "late", 2, reply(&current.id, "too late"))
+            .is_err()
+    );
+    let cancelled = k.snapshot_in_context(&first, &a)?;
+    assert_eq!(cancelled.state, "cancelled");
+    assert_eq!(cancelled.input_requests[0].state, "withdrawn");
+    assert!(cancelled.artifact.is_none());
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn input_waits_survive_restart_and_only_a_matching_reply_resumes_work() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    input_contract(&Database::sqlite(dir.path().join("tasks.db")))
+}
+
 #[cfg(feature = "postgres-store")]
 #[test]
 #[ignore = "requires a dedicated PostgreSQL test database"]
@@ -306,5 +454,6 @@ fn postgres_worker_and_delivery_contracts() -> Result<()> {
         bounded(&db, slots)?;
     }
     concurrent_commands(&db)?;
-    deliveries(&db)
+    deliveries(&db)?;
+    input_contract(&db)
 }

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 
-export type Goal = 'Private' | 'OfflinePrivate' | 'Share' | 'SlowComparison' | 'SlowOffline'
+export type Goal = 'Private' | 'OfflinePrivate' | 'Share' | 'SlowComparison' | 'SlowOffline' | 'VerifyOffline'
 export type TaskState = 'accepted' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'failed'
 export interface Summary { id: string; goal: string; state: TaskState; version: number }
 interface Action { tool: string; resource: string; input: string }
@@ -13,6 +13,7 @@ export interface Snapshot extends Summary {
   observations: { action: Action; output: string }[]
   pending_receipts?: { operation: string; action: Action; evidence?: string }[]
   answers?: { question: string; text: string; version: number }[]
+  input_requests?: { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }[]
 }
 export interface Workspace {
   workspace: string
@@ -25,6 +26,7 @@ export type Command =
   | { Show: { task: string } }
   | { Submit: { command_id: string; goal: Goal } }
   | { ReadDraft: { task: string; shared: boolean } }
+  | { Reply: { target: Target; request: string; text: string } }
   | { Decide: { target: Target; request: string; choice: 'Approve' | 'Decline' } }
   | { Revise: { target: Target; goal: Goal | 'Full' } } | { Cancel: Target } | { Release: Target }
   | { Recheck: { task: string; operation: string } } | { Explain: Target }
@@ -41,6 +43,7 @@ export function source(task: Snapshot, name: string): { path: string; content: s
 }
 
 export function title(goal: string) {
+  if (goal.includes('先向我核实乙方案')) return '乙方案 · 离线核实'
   if (goal.startsWith('慢速复核')) return goal.includes('只比较') ? '慢速复核 · 离线能力' : '慢速复核 · 两份方案'
   if (goal.startsWith('将这份比较稿')) return '分享比较稿'
   if (goal.includes('只比较')) return '甲乙方案 · 离线能力'

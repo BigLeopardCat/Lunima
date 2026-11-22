@@ -14,6 +14,7 @@ const normalize = (value: string) => value.trim().replace(/[，。！？、？\s
 export default function App() {
   const work = useWorkspace()
   const task = work.selected
+  const openInput = task?.state === 'waiting' ? task.input_requests?.find(r => r.state === 'pending') : undefined
   const [rail, setRail] = useState(() => window.innerWidth >= 720)
   const [searching, setSearching] = useState(false)
   const [notice, setNotice] = useState('')
@@ -64,6 +65,10 @@ export default function App() {
   }
   async function send(text: string) {
     if (!text.trim() || !work.info || busy) return false
+    if (openInput) {
+      return mutate(key('reply/' + openInput.id + '/' + text),
+        id => ({ Reply: { target: target(id), request: openInput.id, text } }))
+    }
     if (task && normalize(text) === normalize(question)) return mutate(key('explain'), id => ({ Explain: target(id) }))
     const template = work.info.templates.find(t => [t.prompt, t.title].some(s => normalize(s) === normalize(text)))
     if (!template) {
@@ -124,20 +129,20 @@ export default function App() {
         <nav aria-label="最近对话">{work.tasks.length === 0 ? <small className="no-history">还没有委托</small> : work.tasks.map(t =>
           <button key={t.id} className={'history' + (work.id === t.id ? ' selected' : '')} aria-current={work.id === t.id ? 'page' : undefined}
             onClick={() => choose(t.id)} disabled={busy}><MessageSquare size={15}/><span>{title(t.goal)}</span>
-              {t.state === 'waiting' && <i className="waiting-dot" title="等你决定"/>}</button>)}</nav>
+              {t.state === 'waiting' && <i className="waiting-dot" title="等待回应"/>}</button>)}</nav>
         <div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
           本地执行器<span>{work.connection}</span></div>
       </aside></>}
     <main><header className="top"><span className="crumb">对话</span><ChevronRight size={13}/>
       <h1>{task ? title(task.goal) : work.id ? '读取委托中' : '新对话'}</h1>
-      {task && <span className={'task-state state-' + task.state}>{labels[task.state]}</span>}</header>
+      {task && <span className={'task-state state-' + task.state}>{openInput ? '等你补充' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
         {task ? <Conversation task={task} actions={actions} busy={busy}/> : !work.id && <section className="welcome">
           <i className="moon welcome-moon"/><h2>从一份比较稿开始</h2>
           <p>我可以帮你读甲、乙两份本地材料，比较费用和离线能力，并留下每条判断的出处。</p>
           <div className="welcome-files"><span><FileText size={14}/>甲方案.md</span><span><FileText size={14}/>乙方案.md</span></div></section>}</div>
-      <Composer key={work.id ?? 'new'} templates={work.info?.templates ?? []} busy={busy} notice={notice} problem={work.problem}
-        inConversation={Boolean(task)} onSend={send} clearNotice={() => setNotice('')}/>
+      <Composer key={openInput?.id ?? work.id ?? 'new'} templates={work.info?.templates ?? []} busy={busy || Boolean(work.id && !task)}
+        notice={notice} problem={work.problem} awaitingReply={Boolean(openInput)} inConversation={Boolean(task)} onSend={send} clearNotice={() => setNotice('')}/>
     </main></div>
     {searching && <ConversationSearch tasks={work.tasks} choose={choose} close={() => setSearching(false)}/>}
     {doc && <Suspense fallback={<div className="loading" role="status">正在打开文档…</div>}>

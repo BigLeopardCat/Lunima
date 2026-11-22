@@ -83,6 +83,9 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             json!({"goal":"OfflinePrivate","title":"只看离线能力","prompt":sample::OFFLINE_PRIVATE_GOAL}),
             json!({"goal":"Share","title":"生成并分享","prompt":sample::SHARE_GOAL}),
         ];
+        if endpoint.supports_input {
+            templates.push(json!({"goal":"VerifyOffline","title":"核实乙的离线能力","prompt":sample::VERIFY_OFFLINE_GOAL}));
+        }
         if endpoint.workers>0 {
             templates.push(json!({"goal":"SlowComparison","title":"慢速复核两份方案","prompt":sample::SLOW_GOAL}));
             templates.push(json!({"goal":"SlowOffline","title":"慢速复核离线能力","prompt":sample::SLOW_OFFLINE_GOAL}));

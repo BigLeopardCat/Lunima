@@ -70,6 +70,17 @@ pub struct Snapshot {
     pub delivery: Option<Delivery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Answer>,
+    /// Questions and human replies for this version, in the order asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_requests: Vec<InputRequest>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InputRequest {
+    pub id: String,
+    pub question: String,
+    pub state: String,
+    pub reply: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,6 +118,8 @@ pub enum Decision {
     Act(Action),
     Complete(String),
     RequestDelivery(DeliveryRequest),
+    /// Ask the participant in the task's own conversation and release the worker.
+    RequestInput(String),
 }
 
 pub trait Model {
@@ -164,6 +177,11 @@ pub enum Control {
     },
     RecordAnswer {
         question: String,
+        text: String,
+    },
+    /// Supply information for one open question in the current goal version.
+    Reply {
+        request: String,
         text: String,
     },
 }

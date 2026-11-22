@@ -31,6 +31,7 @@ pub enum Comparison {
     OfflinePrivate,
     SlowComparison,
     SlowOffline,
+    VerifyOffline,
 }
 
 impl Comparison {
@@ -44,6 +45,7 @@ impl Comparison {
         match self {
             Self::SlowComparison => sample::SLOW_GOAL,
             Self::SlowOffline => sample::SLOW_OFFLINE_GOAL,
+            Self::VerifyOffline => sample::VERIFY_OFFLINE_GOAL,
             Self::Full => sample::GOAL,
             Self::OfflineOnly => sample::OFFLINE_GOAL,
             Self::Private => sample::PRIVATE_GOAL,
@@ -75,6 +77,14 @@ pub enum ClientCommand {
     },
     List,
     Explain(TaskControl),
+    /// Answer a pending question in this task.
+    Reply {
+        #[command(flatten)]
+        target: TaskControl,
+        #[arg(long)]
+        request: String,
+        text: String,
+    },
     Ping,
     Refresh {
         #[arg(long)]
@@ -136,6 +146,8 @@ pub struct Endpoint {
     pub pid: u32,
     #[serde(default)]
     pub workers: usize,
+    #[serde(default)]
+    pub supports_input: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Request {

@@ -40,6 +40,7 @@ pub fn serve_with_workers(
     let endpoint = Endpoint {
         pid: std::process::id(),
         workers,
+        supports_input: true,
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
     };
@@ -133,6 +134,11 @@ fn handle(
             return Ok(serde_json::json!({ "task": task }));
         }
         ClientCommand::Ping => return Ok(serde_json::json!(true)),
+        ClientCommand::Reply {
+            target,
+            request,
+            text,
+        } => (target, Control::Reply { request, text }),
         ClientCommand::Explain(target) => {
             let text = sample::explain_offline(&kernel.snapshot(&target.task)?)?;
             (

@@ -18,6 +18,9 @@ pub const SHARE_GOAL: &str = "比较甲乙的费用和离线能力，把结果�
 pub const OFFLINE_PRIVATE_GOAL: &str = "只比较甲乙的离线能力，给我一份私稿。";
 pub const SLOW_GOAL: &str = "慢速复核甲乙的费用和离线能力，给我一份私稿。";
 pub const SLOW_OFFLINE_GOAL: &str = "慢速复核甲乙材料，只比较离线能力，给我一份私稿。";
+pub const VERIFY_OFFLINE_GOAL: &str = "比较甲乙的离线能力，先向我核实乙方案，再给我一份私稿。";
+const VERIFY_OFFLINE_QUESTION: &str =
+    "乙的材料只写了首次登录需要联网。登录成功后断网，你实际试过哪些操作，结果怎样？";
 pub const OFFLINE_QUESTION: &str = "为什么乙的日常离线能力待确认？";
 const A: &str = include_str!("../materials/A.md");
 const B: &str = include_str!("../materials/B.md");
@@ -63,6 +66,13 @@ pub fn explain_offline(task: &Snapshot) -> Result<String> {
     if document.content != B {
         return Err("材料已变化，固定模型无法给出原来的判断。".into());
     }
+    if task
+        .input_requests
+        .iter()
+        .any(|r| r.question == VERIFY_OFFLINE_QUESTION && r.reply.is_some())
+    {
+        return Ok("首次登录需要联网来自乙方案「登录」一节。登录后断网的体验来自你在这项委托中的回复，草稿在「用户补充」中单独引用。".into());
+    }
     Ok("乙方案「登录」一节只写了“首次登录需要联网”。它没有说明登录成功后断网还能否编辑，所以日常离线能力仍待确认。".into())
 }
 
@@ -72,7 +82,7 @@ impl Model for FixedModel {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
         let include_prices = match task.goal.as_str() {
             GOAL | PRIVATE_GOAL | SHARE_GOAL | SLOW_GOAL => true,
-            OFFLINE_GOAL | OFFLINE_PRIVATE_GOAL | SLOW_OFFLINE_GOAL => false,
+            OFFLINE_GOAL | OFFLINE_PRIVATE_GOAL | SLOW_OFFLINE_GOAL | VERIFY_OFFLINE_GOAL => false,
             _ => return Err("fixed model has no response for this goal".into()),
         };
         for resource in ["A", "B"] {
@@ -128,6 +138,19 @@ impl Model for FixedModel {
         if a.content != A || b.content != B {
             return Err("fixture changed: fixed response has no matching evidence".into());
         }
+        let reply = if task.goal == VERIFY_OFFLINE_GOAL {
+            let Some(text) = task
+                .input_requests
+                .iter()
+                .find(|request| request.question == VERIFY_OFFLINE_QUESTION)
+                .and_then(|request| request.reply.as_deref())
+            else {
+                return Ok(Decision::RequestInput(VERIFY_OFFLINE_QUESTION.into()));
+            };
+            Some(text)
+        } else {
+            None
+        };
         let a_link = a.link_from_draft()?;
         let b_link = b.link_from_draft()?;
         let mut body = format!(
@@ -149,7 +172,12 @@ impl Model for FixedModel {
                 "| 费用 | 每席每月 30 元。来源：A#price | 每席每月 50 元。来源：B#price |\n",
             );
         }
-        body.push_str(&format!("| 离线可用性 | 断网后可编辑，重新联网后同步。来源：A#offline | 首次登录需要联网。来源：B#login。日常离线能力仍待确认，材料没有说明。 |
+        let b_offline = if reply.is_some() {
+            "材料未说明日常离线能力。用户在这项委托中的回复见下文。"
+        } else {
+            "日常离线能力仍待确认，材料没有说明。"
+        };
+        body.push_str(&format!("| 离线可用性 | 断网后可编辑，重新联网后同步。来源：A#offline | 首次登录需要联网。来源：B#login。{b_offline} |
 
 ## 来源
 
@@ -159,7 +187,17 @@ impl Model for FixedModel {
         if include_prices {
             body.push_str(&format!("- [A#price · 甲方案 › 费用]({a_link}#费用)\n- [B#price · 乙方案 › 费用]({b_link}#费用)\n"));
         }
-        body.push_str("\n本稿由固定模型根据本次读取的两份样例材料生成。\n");
+        if let Some(text) = reply {
+            body.push_str("\n## 用户补充\n\n");
+            // Quote the participant verbatim as plain text in the Markdown draft.
+            for line in text.lines() {
+                body.push_str("    ");
+                body.push_str(line);
+                body.push('\n');
+            }
+        } else {
+            body.push_str("\n本稿由固定模型根据本次读取的两份样例材料生成。\n");
+        }
         Ok(Decision::Act(Action {
             tool: "draft.save".into(),
             resource: "private".into(),

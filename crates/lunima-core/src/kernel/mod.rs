@@ -11,6 +11,7 @@ use uuid::Uuid;
 mod context;
 mod control;
 mod delivery;
+mod input;
 mod recovery;
 mod runtime;
 mod storage;
@@ -202,6 +203,7 @@ impl Kernel {
                     pending_receipts: Vec::new(),
                     delivery: None,
                     answers: Vec::new(),
+                    input_requests: Vec::new(),
                 })
             },
         )?;
@@ -221,6 +223,7 @@ impl Kernel {
             },
         )?;
         task.delivery = delivery::get(&tx, id, task.version)?;
+        task.input_requests = input::list(&tx, id, task.version)?;
         task.answers = tx.all(
             "SELECT detail FROM events WHERE task=?1 AND kind='answered' ORDER BY sequence",
             params![id],
@@ -333,6 +336,7 @@ impl Kernel {
                 Decision::Complete(artifact) => return self.complete(&task, &artifact),
                 Decision::Act(action) => (action, None),
                 Decision::RequestDelivery(request) => return self.request_delivery(&task, request),
+                Decision::RequestInput(question) => return self.request_input(&task, &question),
             }
         };
         let Some(operation) = self.dispatch(&task, &action, retry)? else {

@@ -136,6 +136,7 @@ fn resume_after_review(tx: &Transaction<'_>, id: &str) -> Result<()> {
         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=?1 AND d.version=tasks.version
                         AND d.required=1 AND d.state IN ('pending','declined'))
         AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM input_requests WHERE task=?1 AND state='pending')
         AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1)", params![id])?;
     Ok(())
 }
