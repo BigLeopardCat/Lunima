@@ -50,6 +50,15 @@ impl std::error::Error for Rejected {}
 
 pub trait ChatProvider: Send + Sync {
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String>;
+
+    fn complete_in_conversation(
+        &self,
+        _conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+    ) -> Result<String> {
+        self.complete(selection, messages)
+    }
 }
 
 pub fn context(conversation: &str) -> Result<TaskContext> {
@@ -166,7 +175,9 @@ impl Host for LocalTools {
             content: action.input.clone(),
         });
         let response = match self.provider.as_ref() {
-            Some(provider) => provider.complete(&selection, &messages),
+            Some(provider) => {
+                provider.complete_in_conversation(&ctx.conversation, &selection, &messages)
+            }
             None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
         };
         let (ok, text) = match response {

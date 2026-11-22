@@ -15,7 +15,7 @@ export type MailDraft = { to: string; subject: string; body: string }
 export type MailPreview = MailDraft & { id: string; from: string }
 
 type Command =
-  | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] }
+  | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] | null }
   | { action: 'remove_model' | 'discover_models'; id: string }
   | { action: 'status' | 'verify_qq' | 'authorize_gmail' | 'inbox' }
   | { action: 'save_qq'; app_id: string; secret: string }

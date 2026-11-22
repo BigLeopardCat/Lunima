@@ -71,7 +71,7 @@ pub enum Action {
         name: String,
         base_url: String,
         api_key: Option<String>,
-        models: Vec<String>,
+        models: Option<Vec<String>>,
     },
     RemoveModel {
         id: String,

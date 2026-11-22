@@ -75,7 +75,7 @@ pub(super) fn save(
     name: &str,
     base: &str,
     key: Option<String>,
-    models: Vec<String>,
+    models: Option<Vec<String>>,
 ) -> Result<()> {
     let name = name.trim();
     if name.is_empty() || name.len() > 120 {
@@ -108,11 +108,21 @@ pub(super) fn save(
     {
         return Err("请输入有效的 API Key。本机服务可留空。".into());
     }
-    let profile = Profile {
+    let mut profile = Profile {
         name: name.into(),
         base_url,
         key,
-        models: model_list(models)?,
+        models: Vec::new(),
+    };
+    profile.models = match models {
+        Some(ids) => model_list(ids)?,
+        None => {
+            let ids = fetch_models(&profile, &super::http()?)?;
+            if ids.is_empty() {
+                return Err("服务未返回可用模型，可选择手动填写。".into());
+            }
+            ids
+        }
     };
     if let Some((revision, _)) = previous {
         vault.update(&storage, &revision, &profile)?;
@@ -138,9 +148,44 @@ impl Profile {
         http: &Client,
         method: reqwest::Method,
         path: &str,
+        conversation: Option<&str>,
     ) -> Result<RequestBuilder> {
-        let url = Url::parse(&self.base_url)?.join(path)?;
-        let call = http.request(method, url);
+        let mut base = Url::parse(&self.base_url)?;
+        if base
+            .path()
+            .trim_end_matches('/')
+            .ends_with("/chat/completions")
+        {
+            base.path_segments_mut()
+                .map_err(|_| "无效的 API 路径。")?
+                .pop_if_empty()
+                .pop()
+                .pop()
+                .push("");
+        }
+        let go = base.origin().ascii_serialization() == "https://opencode.ai"
+            && matches!(
+                base.path().trim_end_matches('/'),
+                "/zen/go"
+                    | "/zen/go/v1"
+                    | "/inference/go"
+                    | "/inference/go/v1"
+                    | "/inference/go/openai/v1"
+            );
+        if go {
+            base.set_path(if path == "models" {
+                "/inference/go/v1/"
+            } else {
+                "/inference/go/openai/v1/"
+            });
+        }
+        let mut call = http.request(method, base.join(path)?).header(
+            reqwest::header::USER_AGENT,
+            concat!("Lunima/", env!("CARGO_PKG_VERSION")),
+        );
+        if go && let Some(id) = conversation {
+            call = call.header("x-opencode-session", id);
+        }
         Ok(if self.key.is_empty() {
             call
         } else {
@@ -160,8 +205,12 @@ fn json_body(response: Response) -> Result<Value> {
 
 pub(super) fn discover(vault: &Vault, http: &Client, id: &str) -> Result<Value> {
     let (_, p) = vault.get::<Profile>(&storage_key(id)?)?;
+    Ok(json!({"models":fetch_models(&p, http)?}))
+}
+
+fn fetch_models(p: &Profile, http: &Client) -> Result<Vec<String>> {
     let response = p
-        .request(http, reqwest::Method::GET, "models")?
+        .request(http, reqwest::Method::GET, "models", None)?
         .send()
         .map_err(|e| e.without_url())?;
     if !response.status().is_success() {
@@ -178,7 +227,7 @@ pub(super) fn discover(vault: &Vault, http: &Client, id: &str) -> Result<Value> 
         .iter()
         .filter_map(|m| m["id"].as_str().map(str::to_owned))
         .collect();
-    Ok(json!({"models":model_list(items)?}))
+    model_list(items)
 }
 
 pub(crate) struct Provider {
@@ -202,6 +251,15 @@ impl Provider {
 
 impl ChatProvider for Provider {
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String> {
+        self.complete_in_conversation(&Uuid::new_v4().to_string(), selection, messages)
+    }
+
+    fn complete_in_conversation(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+    ) -> Result<String> {
         let profile = Vault::open(&self.root)?
             .get::<Profile>(&storage_key(&selection.profile)?)
             .map_err(|_| Rejected("此模型服务已移除或无法读取。".into()))?
@@ -210,7 +268,12 @@ impl ChatProvider for Provider {
             return Err(Rejected("该模型已从服务配置中移除。".into()).into());
         }
         let response = profile
-            .request(&self.http, reqwest::Method::POST, "chat/completions")?
+            .request(
+                &self.http,
+                reqwest::Method::POST,
+                "chat/completions",
+                Some(conversation),
+            )?
             .json(&json!({"model":selection.model,"messages":messages,"stream":false}))
             .send()
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
@@ -222,10 +285,27 @@ impl ChatProvider for Provider {
             })?;
         let status = response.status();
         if !status.is_success() {
-            let reason = format!(
-                "模型服务返回 HTTP {}，请检查服务配置及额度。",
-                status.as_u16()
-            );
+            let mut reason = format!("模型服务返回 HTTP {}", status.as_u16());
+            if let Ok(body) = json_body(response)
+                && let Some(message) = body["error"]["message"]
+                    .as_str()
+                    .or(body["message"].as_str())
+                    .or(body["error"].as_str())
+            {
+                let mut detail = message.to_owned();
+                if !profile.key.is_empty() {
+                    detail = detail.replace(&profile.key, "[已隐藏]");
+                }
+                let detail: String = detail
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(320)
+                    .collect();
+                if !detail.trim().is_empty() {
+                    reason.push_str(" · ");
+                    reason.push_str(detail.trim());
+                }
+            }
             return if status.is_client_error() || status.is_redirection() {
                 Err(Rejected(reason).into())
             } else {
@@ -248,6 +328,57 @@ impl ChatProvider for Provider {
 mod tests {
     use super::*;
     #[test]
+    fn go_routes_discovery_and_chat_and_scopes_the_session_header() -> Result<()> {
+        let http = Client::new();
+        let mut p = Profile {
+            name: "Go".into(),
+            key: String::new(),
+            models: vec![],
+            base_url: String::new(),
+        };
+        for base in [
+            "https://opencode.ai/zen/go/v1/",
+            "https://opencode.ai/inference/go/openai/v1/chat/completions/",
+        ] {
+            p.base_url = base.into();
+            let chat = p
+                .request(
+                    &http,
+                    reqwest::Method::POST,
+                    "chat/completions",
+                    Some("room"),
+                )?
+                .build()?;
+            assert_eq!(
+                chat.url().as_str(),
+                "https://opencode.ai/inference/go/openai/v1/chat/completions"
+            );
+            assert_eq!(chat.headers()["x-opencode-session"], "room");
+            assert_eq!(
+                p.request(&http, reqwest::Method::GET, "models", None)?
+                    .build()?
+                    .url()
+                    .path(),
+                "/inference/go/v1/models"
+            );
+        }
+        p.base_url = "https://example.org/custom/chat/completions/".into();
+        let other = p
+            .request(
+                &http,
+                reqwest::Method::POST,
+                "chat/completions",
+                Some("room"),
+            )?
+            .build()?;
+        assert_eq!(
+            other.url().as_str(),
+            "https://example.org/custom/chat/completions"
+        );
+        assert!(!other.headers().contains_key("x-opencode-session"));
+        Ok(())
+    }
+    #[test]
     fn editing_a_profile_keeps_its_credential_bound_to_one_endpoint() -> Result<()> {
         let root = tempfile::tempdir()?;
         let vault = Vault::open(root.path())?;
@@ -265,7 +396,7 @@ mod tests {
             "First",
             "https://api.example.org/v1",
             Some("key-one".into()),
-            model.clone(),
+            Some(model.clone()),
         )?;
         let id = vault.model_ids()?.remove(0);
         assert!(
@@ -275,7 +406,7 @@ mod tests {
                 "First",
                 "https://other.example.org/v1",
                 None,
-                model.clone()
+                Some(model.clone())
             )
             .is_err()
         );
@@ -285,10 +416,17 @@ mod tests {
             "Renamed",
             "https://api.example.org/v1/",
             None,
-            model.clone(),
+            Some(model.clone()),
         )?;
         assert_eq!(vault.get::<Profile>(&storage_key(&id)?)?.1.key, "key-one");
-        save(&vault, None, "Local", "http://[::1]:8080/v1", None, model)?;
+        save(
+            &vault,
+            None,
+            "Local",
+            "http://[::1]:8080/v1",
+            None,
+            Some(model),
+        )?;
         assert_eq!(summaries(&vault)?.len(), 2);
         assert!(!serde_json::to_string(&summaries(&vault)?)?.contains("key-one"));
         Ok(())
