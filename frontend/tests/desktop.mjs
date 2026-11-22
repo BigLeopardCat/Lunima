@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -139,6 +139,55 @@ try {
   await page.locator('.task-state').filter({ hasText: '已完成' }).waitFor()
   assert.equal(await button('核对分享内容').count(), 0)
   assert.equal((await readdir(path.join(workspace, 'shared'))).length, 1)
+  const timingDir = path.join(workspace, 'tool-timings')
+  async function timings(predicate) {
+    const until = performance.now() + 15000
+    while (performance.now() < until) {
+      const files = await readdir(timingDir).catch(error => { if (error.code === 'ENOENT') return []; throw error })
+      const rows = await Promise.all(files.filter(f => f.endsWith('.json')).map(async f => JSON.parse(await readFile(path.join(timingDir, f), 'utf8'))))
+      if (predicate(rows)) return rows
+      await sleep(25)
+    }
+    throw Error('Timed out waiting for tool timing records in ' + timingDir)
+  }
+
+  const before = await readdir(path.join(workspace, 'drafts'))
+  await button('新对话').click()
+  await button('慢速复核两份方案').click()
+  await button('发送消息').click()
+  const [first] = await timings(rows => rows.length === 1 && rows[0].end_us === null)
+  await button('新对话').click()
+  await button('慢速复核离线能力').click()
+  await button('发送消息').click()
+  const active = await timings(rows => rows.length === 2 && rows.every(r => r.end_us === null))
+  assert.equal(active[0].run, active[1].run)
+  assert.notEqual(active[0].task, active[1].task)
+  await button('慢速复核 · 两份方案').click()
+  const cancelStart = performance.now()
+  await button('取消委托').click()
+  await page.locator('.task-state').filter({ hasText: '已取消' }).waitFor()
+  const cancelMs = Math.round(performance.now() - cancelStart)
+  await timings(rows => rows.length === 2 && rows.every(r => r.end_us === null))
+  await shot(page, 'cancelled-during-overlap')
+  await button('慢速复核 · 离线能力').click()
+  await button('打开草稿').click()
+  const delivered = await page.getByRole('dialog').innerText()
+  assert.match(delivered, /首次登录需要联网/)
+  assert.doesNotMatch(delivered, /每席每月/)
+  await button('关闭文档').click()
+  const traces = await timings(rows => rows.length === 2 && rows.every(r => r.end_us !== null))
+  const overlapMs = (Math.min(...traces.map(r => r.end_us)) - Math.max(...traces.map(r => r.start_us))) / 1000
+  assert.ok(overlapMs > 0)
+  const drafts = (await readdir(path.join(workspace, 'drafts'))).filter(f => !before.includes(f))
+  assert.equal(drafts.length, 1)
+  const events = await page.evaluate(task => window.__TAURI_INTERNALS__.invoke('request', { command: { Events: {task, after:0} } }), first.task)
+  assert.deepEqual(events.map(e => e.kind), ['accepted','dispatched','cancelled','observed'])
+  await button('慢速复核 · 两份方案').click()
+  await page.locator('.task-state').filter({ hasText: '已取消' }).waitFor()
+  assert.equal(await button('打开草稿').count(), 0)
+  const parallel = { workspace, traces, overlapMs, cancelMs, cancelledTask: first.task, cancelledEvents: events.map(e => e.kind), drafts }
+  if (process.env.LUNIMA_PARALLEL_REPORT) await writeFile(process.env.LUNIMA_PARALLEL_REPORT, JSON.stringify(parallel, null, 2))
+  console.log(JSON.stringify(parallel))
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 620, deviceScaleFactor: 1, mobile: false })
   if (await button('收起侧栏').isVisible()) await button('收起侧栏').press('Enter')

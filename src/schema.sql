@@ -1,0 +1,45 @@
+CREATE TABLE IF NOT EXISTS tasks (
+    /* insertion order */
+    id TEXT PRIMARY KEY, command TEXT UNIQUE NOT NULL,
+    submission TEXT NOT NULL, goal TEXT NOT NULL, grants TEXT NOT NULL,
+    version BIGINT NOT NULL DEFAULT 1, state TEXT NOT NULL,
+    observations TEXT NOT NULL DEFAULT '[]', artifact TEXT, problem TEXT);
+
+CREATE TABLE IF NOT EXISTS events (
+    task TEXT NOT NULL REFERENCES tasks(id), sequence BIGINT NOT NULL,
+    kind TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(task,sequence));
+
+CREATE TABLE IF NOT EXISTS actions (
+    /* insertion order */
+    operation TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
+    version BIGINT NOT NULL, action TEXT NOT NULL, output TEXT);
+
+CREATE TABLE IF NOT EXISTS checkpoints (
+    task TEXT PRIMARY KEY REFERENCES tasks(id), tool TEXT NOT NULL,
+    proposed_version BIGINT, proposal TEXT, released BIGINT NOT NULL DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS controls (
+    command TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
+    request TEXT NOT NULL, receipt TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS receipt_reviews (
+    operation TEXT PRIMARY KEY REFERENCES actions(operation), evidence TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS deliveries (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL,
+    artifact TEXT NOT NULL, action TEXT NOT NULL, purpose TEXT NOT NULL, required BIGINT NOT NULL,
+    state TEXT NOT NULL, actor TEXT, executor TEXT REFERENCES tasks(id), UNIQUE(task,version));
+
+CREATE INDEX IF NOT EXISTS deliveries_executor ON deliveries(executor);
+
+CREATE TABLE IF NOT EXISTS delivery_requirements (
+    task TEXT NOT NULL REFERENCES tasks(id),version BIGINT NOT NULL,
+    tool TEXT NOT NULL,resource TEXT NOT NULL,PRIMARY KEY(task,version));
+
+CREATE INDEX IF NOT EXISTS tasks_ready_state ON tasks(state) WHERE state IN ('accepted','running');
+
+CREATE INDEX IF NOT EXISTS actions_pending ON actions(task,version) WHERE output IS NULL;
+
+CREATE TABLE IF NOT EXISTS task_context (
+    task TEXT PRIMARY KEY REFERENCES tasks(id), tenant TEXT NOT NULL, subject TEXT NOT NULL,
+    conversation TEXT NOT NULL, agent TEXT NOT NULL);

@@ -1,6 +1,6 @@
 //! Single-owner local executor used by the CLI and the independent desktop worker.
 use crate::{
-    Control, Kernel, Result,
+    Control, Database, Kernel, Result, Runtime, Scheduler,
     local::{Choice, ClientCommand, Endpoint, Request, Response},
     sample::{self, FixedModel, SampleFault, SampleHost},
 };
@@ -10,10 +10,19 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
 pub fn serve(root: &Path, append_only: bool, fault: Option<SampleFault>) -> Result<()> {
+    serve_with_workers(root, append_only, fault, 2)
+}
+pub fn serve_with_workers(
+    root: &Path,
+    append_only: bool,
+    fault: Option<SampleFault>,
+    workers: usize,
+) -> Result<()> {
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -22,12 +31,15 @@ pub fn serve(root: &Path, append_only: bool, fault: Option<SampleFault>) -> Resu
         .open(root.join("executor.lock"))?;
     lock.try_lock_exclusive()
         .map_err(|_| "workspace already has an executor")?;
-    let host = SampleHost::with_options(root, append_only, fault)?;
-    let mut kernel = Kernel::open(&root.join("state.sqlite"))?;
+    let host = Arc::new(SampleHost::with_options(root, append_only, fault)?);
+    let database = Database::sqlite(root.join("state.sqlite"));
+    let runtime = Runtime::start(&database, Arc::new(FixedModel), host.clone(), workers)?;
+    let scheduler = runtime.handle();
+    let mut kernel = Kernel::session(&database)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    listener.set_nonblocking(true)?;
     let endpoint = Endpoint {
         pid: std::process::id(),
+        workers,
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
     };
@@ -43,12 +55,9 @@ pub fn serve(root: &Path, append_only: bool, fault: Option<SampleFault>) -> Resu
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
-                // Accepted sockets inherit the listener's nonblocking mode on Windows.
-                // Read one complete protocol line under the per-client timeout.
-                stream.set_nonblocking(false)?;
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-                let result = handle(&mut stream, &endpoint.token, &mut kernel, &host);
+                let result = handle(&mut stream, &endpoint.token, &mut kernel, &host, &scheduler);
                 let response = match result {
                     Ok(value) => Response {
                         result: Some(value),
@@ -63,15 +72,7 @@ pub fn serve(root: &Path, append_only: bool, fault: Option<SampleFault>) -> Resu
                 let _ = serde_json::to_writer(&mut stream, &response);
                 let _ = stream.write_all(b"\n");
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(e.into()),
-        }
-        let runnable = kernel.tick(&FixedModel, &host)?;
-        // With no work, accept sleeps until the next local client. Active tasks
-        // keep the listener nonblocking so they advance after a window closes.
-        listener.set_nonblocking(runnable)?;
-        if runnable {
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -81,6 +82,7 @@ fn handle(
     token: &str,
     kernel: &mut Kernel,
     host: &SampleHost,
+    scheduler: &Scheduler,
 ) -> Result<serde_json::Value> {
     let mut line = String::new();
     BufReader::new(stream)
@@ -96,6 +98,7 @@ fn handle(
             pause_before_write,
             goal,
         } => {
+            scheduler.health()?;
             let task = kernel.submit_scoped(
                 &command_id,
                 goal.goal(),
@@ -103,6 +106,7 @@ fn handle(
                 pause_before_write.then_some("draft.save"),
                 goal.required_delivery().as_ref(),
             )?;
+            scheduler.wake();
             return Ok(serde_json::json!({ "task": task }));
         }
         ClientCommand::Ping => return Ok(serde_json::json!(true)),
@@ -148,7 +152,7 @@ fn handle(
         ClientCommand::Show { task } => return Ok(serde_json::to_value(kernel.snapshot(&task)?)?),
         ClientCommand::Recheck { task, operation } => {
             return Ok(serde_json::to_value(
-                kernel.recheck(&task, &operation, host)?,
+                scheduler.recheck(kernel, &task, &operation, host)?,
             )?);
         }
         ClientCommand::Events { task, after } => {
@@ -173,10 +177,7 @@ fn handle(
         ClientCommand::Cancel(target) => (target, Control::Cancel),
         ClientCommand::Release(target) => (target, Control::Release),
     };
-    Ok(serde_json::to_value(kernel.control(
-        &target.task,
-        &target.command_id,
-        target.version,
-        change,
-    )?)?)
+    let receipt = kernel.control(&target.task, &target.command_id, target.version, change)?;
+    scheduler.wake();
+    Ok(serde_json::to_value(receipt)?)
 }

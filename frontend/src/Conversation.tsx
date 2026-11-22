@@ -45,6 +45,9 @@ export function Conversation({ task, actions, busy }: { task: Snapshot; actions:
         <div className="card file-card"><span className="file-icon"><FileText size={20}/></span><div><h3>甲、乙方案比较草稿</h3><small>Markdown · 私有草稿</small></div>
           <button onClick={() => actions.read(false)}>打开草稿</button></div></>
         : <p>{task.problem ?? (task.state === 'running' || task.state === 'accepted' ? '正在处理这项委托。' : labels[task.state])}</p>}
+      {(task.state === 'accepted' || task.state === 'running') && <div className="card-actions">
+        {task.pending_receipts?.map(p => <small key={p.operation}>{p.action.tool} · {p.action.resource}</small>)}
+        <button className="quiet" onClick={actions.cancel} disabled={busy}>取消委托</button></div>}
       {read.length > 0 && <div className="sources"><span>依据</span>{read.map(o => <button key={o.action.resource}
         onClick={() => actions.evidence(o.action.resource)}>{o.action.resource === 'A' ? '甲方案' : '乙方案'} ↗</button>)}</div>}
       {task.delivery && <DeliveryCard proposal={task.delivery} task={task} actions={actions} busy={busy}/>}

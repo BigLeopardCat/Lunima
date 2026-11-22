@@ -1,5 +1,5 @@
-use crate::{Action, Host, Kernel, Observation, PendingReceipt, Result, Snapshot, event};
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::storage::{Transaction, params};
+use crate::{Host, Kernel, Observation, PendingReceipt, Result, Snapshot, ToolCall, event};
 
 pub enum Reconciliation {
     /// The host verified this output against the original operation and inputs.
@@ -11,10 +11,15 @@ pub enum Reconciliation {
 }
 
 impl Kernel {
-    pub(super) fn lookup(host: &impl Host, operation: &str, action: &Action) -> Reconciliation {
-        host.reconcile(operation, action).unwrap_or_else(|error| {
-            Reconciliation::Unknown(format!("receipt lookup failed: {error}"))
-        })
+    pub(super) fn lookup(
+        host: &impl Host,
+        task: &Snapshot,
+        pending: &PendingReceipt,
+    ) -> Reconciliation {
+        host.reconcile_for(&ToolCall::new(task, pending), &pending.action)
+            .unwrap_or_else(|error| {
+                Reconciliation::Unknown(format!("receipt lookup failed: {error}"))
+            })
     }
 
     /// Inspect an operation for the local operator. Only the scheduler can
@@ -26,26 +31,21 @@ impl Kernel {
             .iter()
             .find(|p| p.operation == operation)
         else {
-            if self
-                .db
-                .prepare(
-                    "SELECT 1 FROM actions WHERE task=?1 AND operation=?2 AND output IS NOT NULL",
-                )?
-                .exists(params![id, operation])?
-            {
+            if self.db.exists(
+                "SELECT 1 FROM actions WHERE task=?1 AND operation=?2 AND output IS NOT NULL",
+                params![id, operation],
+            )? {
                 return Ok(task);
             }
             return Err("no such operation for this task".into());
         };
-        match Self::lookup(host, operation, &pending.action) {
+        match Self::lookup(host, &task, pending) {
             Reconciliation::Applied(output) => self.record_output(id, pending, &output, true)?,
             Reconciliation::Unknown(reason) => self.hold_for_review(id, pending, &reason)?,
             Reconciliation::SafeToRetry
                 if pending.version == task.version && task.state == "waiting" =>
             {
-                let tx = self
-                    .db
-                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let tx = self.db.write(Some(id), None)?;
                 if tx.execute(
                     "DELETE FROM receipt_reviews WHERE operation=?1 AND EXISTS
                     (SELECT 1 FROM tasks WHERE id=?2 AND state='waiting' AND version=?3)",
@@ -68,14 +68,12 @@ impl Kernel {
         pending: &PendingReceipt,
         reason: &str,
     ) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.write(Some(id), None)?;
         let changed = tx.execute(
             "INSERT INTO receipt_reviews(operation,evidence)
              SELECT operation,?2 FROM actions WHERE task=?3 AND operation=?1 AND output IS NULL
              ON CONFLICT(operation) DO UPDATE SET evidence=excluded.evidence
-             WHERE evidence<>excluded.evidence",
+             WHERE receipt_reviews.evidence<>excluded.evidence",
             params![pending.operation, reason, id],
         )?;
         if changed == 1 {
@@ -102,23 +100,21 @@ impl Kernel {
         output: &str,
         recovered: bool,
     ) -> Result<()> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.write(Some(id), None)?;
         if tx.execute("UPDATE actions SET output=?2 WHERE operation=?1 AND task=?3 AND version=?4 AND output IS NULL",
             params![pending.operation, output, id, pending.version])? == 0 {
             return Ok(());
         }
         if tx.execute(
             "DELETE FROM receipt_reviews WHERE operation=?1",
-            [&pending.operation],
+            params![&pending.operation],
         )? == 1
         {
             resume_after_review(&tx, id)?;
         }
-        let current: Option<String> = tx.query_row(
+        let current: Option<String> = tx.optional(
             "SELECT observations FROM tasks WHERE id=?1 AND version=?2 AND state IN ('accepted','running')",
-            params![id, pending.version], |r| r.get(0)).optional()?;
+            params![id, pending.version], |r| r.get(0))?;
         if let Some(json) = current {
             let mut observations: Vec<Observation> = serde_json::from_str(&json)?;
             observations.push(Observation {
@@ -149,6 +145,6 @@ fn resume_after_review(tx: &Transaction<'_>, id: &str) -> Result<()> {
         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=?1 AND d.version=tasks.version
                         AND d.required=1 AND d.state IN ('pending','declined'))
         AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1)", [id])?;
+        AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1)", params![id])?;
     Ok(())
 }

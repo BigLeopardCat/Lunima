@@ -1,5 +1,5 @@
+use crate::storage::{Db, Transaction, params};
 use crate::{Action, Grant, Kernel, Result, Snapshot, event};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -10,23 +10,21 @@ pub struct DeliveryRequest {
     pub purpose: String,
 }
 
-pub(super) fn requirement(db: &Connection, task: &str, version: i64) -> Result<Option<Grant>> {
-    Ok(db
-        .query_row(
-            "SELECT tool,resource FROM delivery_requirements WHERE task=?1 AND version=?2",
-            params![task, version],
-            |r| {
-                Ok(Grant {
-                    tool: r.get(0)?,
-                    resource: r.get(1)?,
-                })
-            },
-        )
-        .optional()?)
+pub(super) fn requirement(db: &Db, task: &str, version: i64) -> Result<Option<Grant>> {
+    db.optional(
+        "SELECT tool,resource FROM delivery_requirements WHERE task=?1 AND version=?2",
+        params![task, version],
+        |r| {
+            Ok(Grant {
+                tool: r.get(0)?,
+                resource: r.get(1)?,
+            })
+        },
+    )
 }
 
 pub(super) fn set_requirement(
-    db: &Connection,
+    db: &Db,
     task: &str,
     version: i64,
     required: Option<&Grant>,
@@ -60,22 +58,16 @@ impl Delivery {
     }
 }
 
-pub(super) fn get(db: &Connection, task: &str, version: i64) -> Result<Option<Delivery>> {
-    let mut query = db.prepare(
+pub(super) fn get(db: &Db, task: &str, version: i64) -> Result<Option<Delivery>> {
+    db.optional(
         "SELECT d.id,d.task,d.version,d.artifact,d.action,d.purpose,d.required,d.state,d.executor,a.output
          FROM deliveries d LEFT JOIN actions a ON a.operation=d.id
-         WHERE (d.task=?1 AND d.version=?2) OR (d.executor=?1 AND d.task<>?1 AND ?2=1)",
-    )?;
-    let mut rows = query.query(params![task, version])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    Ok(Some(Delivery {
+         WHERE (d.task=?1 AND d.version=?2) OR (d.executor=?1 AND d.task<>?1 AND ?2=1)",params![task,version], |row| Ok(Delivery {
         id: row.get(0)?,
         task: row.get(1)?,
         version: row.get(2)?,
         artifact: row.get(3)?,
-        action: serde_json::from_str(&row.get::<_, String>(4)?)?,
+        action: serde_json::from_str(&row.get::<String>(4)?)?,
         purpose: row.get(5)?,
         required: row.get(6)?,
         state: row.get(7)?,
@@ -100,9 +92,7 @@ impl Kernel {
         if request.purpose.trim().is_empty() || request.action.resource.trim().is_empty() {
             return Err("delivery requires a purpose and destination".into());
         }
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.db.write(Some(&task.id), None)?;
         let required = requirement(&tx, &task.id, task.version)?;
         if required
             .as_ref()
@@ -158,8 +148,9 @@ pub(super) fn decide(
     let proposal = get(tx, task, version)?
         .filter(|d| d.id == id && d.task == task && d.state == "pending")
         .ok_or("no matching pending delivery request")?;
-    let state: String =
-        tx.query_row("SELECT state FROM tasks WHERE id=?1", [task], |r| r.get(0))?;
+    let state: String = tx.one("SELECT state FROM tasks WHERE id=?1", params![task], |r| {
+        r.get(0)
+    })?;
     let expected = if proposal.required {
         "waiting"
     } else {
@@ -174,7 +165,7 @@ pub(super) fn decide(
         owner_state = "running".into();
         tx.execute(
             "UPDATE tasks SET state='running',problem=NULL WHERE id=?1",
-            [task],
+            params![task],
         )?;
         executor = Some(task.to_owned());
     } else if allow {
@@ -188,17 +179,18 @@ pub(super) fn decide(
                     VALUES(?1,?2,?3,?4,'[]','accepted')",
             params![child, command, submission, proposal.purpose],
         )?;
+        tx.execute("INSERT INTO task_context(task,tenant,subject,conversation,agent) SELECT ?1,tenant,subject,conversation,agent FROM task_context WHERE task=?2",params![child,task])?;
         event(tx, &child, "accepted", &proposal.purpose)?;
         event(tx, &child, "delivery_parent", task)?;
         executor = Some(child);
     } else if proposal.required {
         tx.execute(
             "UPDATE tasks SET problem='已保留私稿。请修改交付要求，或取消这项委托。' WHERE id=?1",
-            [task],
+            params![task],
         )?;
     }
     tx.execute(
-        "UPDATE deliveries SET state=?2,actor='workspace-owner',executor=?3 WHERE id=?1",
+        "UPDATE deliveries SET state=?2,actor=COALESCE((SELECT subject FROM task_context WHERE task=deliveries.task),'workspace-owner'),executor=?3 WHERE id=?1",
         params![id, if allow { "approved" } else { "declined" }, executor],
     )?;
     Ok(owner_state)
@@ -209,7 +201,7 @@ pub(super) fn invalidate(tx: &Transaction<'_>, task: &str, version: i64) -> Resu
     if let Some(d) = old {
         tx.execute(
             "UPDATE deliveries SET state='withdrawn' WHERE id=?1",
-            [&d.id],
+            params![&d.id],
         )?;
         return Ok(d.required && matches!(d.state.as_str(), "pending" | "declined"));
     }

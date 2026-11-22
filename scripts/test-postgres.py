@@ -1,0 +1,46 @@
+"""Start an isolated, password-protected test cluster and run the kernel storage and scheduling checks."""
+import argparse
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, required=True, help="PostgreSQL directory containing initdb and pg_ctl")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    binaries = args.bin.resolve(strict=True)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def pg(executable, *arguments):
+        subprocess.run([str(binaries / executable), *map(str, arguments)], check=True, creationflags=flags)
+
+    pg("postgres", "--version")
+    with tempfile.TemporaryDirectory(prefix="lunima-pg-test-") as directory:
+        base = Path(directory)
+        data, password_file = base / "data", base / "password"
+        password = secrets.token_hex(24)
+        password_file.write_text(password, encoding="ascii")
+        pg("initdb", "-D", data, "-U", "lunima_test", "-A", "scram-sha-256", "--locale=C", "-E", "UTF8", "--pwfile", password_file)
+        password_file.unlink()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        pg("pg_ctl", "-D", data, "-l", base / "postgres.log", "-o", f"-h 127.0.0.1 -p {port}", "-w", "start")
+        try:
+            env = {**os.environ, "LUNIMA_TEST_DATABASE_URL": f"postgres://lunima_test:{password}@127.0.0.1:{port}/postgres?sslmode=disable"}
+            subprocess.run(["cargo", "test", "--locked", "-p", "lunima", "--no-default-features", "--features", "postgres-store",
+                            "--test", "parallel", "--", "--ignored"], check=True, env=env, cwd=root)
+            env["DATABASE_URL"] = env["LUNIMA_TEST_DATABASE_URL"]
+            subprocess.run(["cargo", "run", "--locked", "--example", "embedded", "--no-default-features",
+                            "--features", "postgres-store"], check=True, env=env, cwd=root)
+        finally:
+            pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+
+
+if __name__ == "__main__":
+    main()

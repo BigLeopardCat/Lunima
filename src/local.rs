@@ -28,6 +28,8 @@ pub enum Comparison {
     Private,
     Share,
     OfflinePrivate,
+    SlowComparison,
+    SlowOffline,
 }
 
 impl Comparison {
@@ -39,6 +41,8 @@ impl Comparison {
     }
     pub fn goal(&self) -> &'static str {
         match self {
+            Self::SlowComparison => sample::SLOW_GOAL,
+            Self::SlowOffline => sample::SLOW_OFFLINE_GOAL,
             Self::Full => sample::GOAL,
             Self::OfflineOnly => sample::OFFLINE_GOAL,
             Self::Private => sample::PRIVATE_GOAL,
@@ -129,6 +133,8 @@ pub struct Endpoint {
     pub token: String,
     #[serde(default)]
     pub pid: u32,
+    #[serde(default)]
+    pub workers: usize,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Request {

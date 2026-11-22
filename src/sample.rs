@@ -15,6 +15,8 @@ pub const OFFLINE_GOAL: &str = "去掉费用，只比较离线可用性，保留
 pub const PRIVATE_GOAL: &str = "比较甲乙的费用和离线能力，给我一份私稿。";
 pub const SHARE_GOAL: &str = "比较甲乙的费用和离线能力，把结果放进本机共享目录。";
 pub const OFFLINE_PRIVATE_GOAL: &str = "只比较甲乙的离线能力，给我一份私稿。";
+pub const SLOW_GOAL: &str = "慢速复核甲乙的费用和离线能力，给我一份私稿。";
+pub const SLOW_OFFLINE_GOAL: &str = "慢速复核甲乙材料，只比较离线能力，给我一份私稿。";
 pub const OFFLINE_QUESTION: &str = "为什么乙的日常离线能力待确认？";
 const A: &str = include_str!("../examples/materials/A.md");
 const B: &str = include_str!("../examples/materials/B.md");
@@ -68,8 +70,8 @@ pub struct FixedModel;
 impl Model for FixedModel {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
         let include_prices = match task.goal.as_str() {
-            GOAL | PRIVATE_GOAL | SHARE_GOAL => true,
-            OFFLINE_GOAL | OFFLINE_PRIVATE_GOAL => false,
+            GOAL | PRIVATE_GOAL | SHARE_GOAL | SLOW_GOAL => true,
+            OFFLINE_GOAL | OFFLINE_PRIVATE_GOAL | SLOW_OFFLINE_GOAL => false,
             _ => return Err("fixed model has no response for this goal".into()),
         };
         for resource in ["A", "B"] {
@@ -81,7 +83,13 @@ impl Model for FixedModel {
                 return Ok(Decision::Act(Action {
                     tool: "document.read".into(),
                     resource: resource.into(),
-                    input: String::new(),
+                    input: if resource == "A"
+                        && matches!(task.goal.as_str(), SLOW_GOAL | SLOW_OFFLINE_GOAL)
+                    {
+                        "slow-read".into()
+                    } else {
+                        String::new()
+                    },
                 }));
             }
         }
@@ -161,6 +169,8 @@ impl Model for FixedModel {
 
 pub struct SampleHost {
     root: PathBuf,
+    started: std::time::Instant,
+    run: uuid::Uuid,
     append_only: bool,
     fault: Option<SampleFault>,
 }
@@ -232,6 +242,8 @@ impl SampleHost {
         }
         Ok(Self {
             root: root.canonicalize()?,
+            started: std::time::Instant::now(),
+            run: uuid::Uuid::new_v4(),
             append_only,
             fault,
         })
@@ -345,10 +357,37 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 impl Host for SampleHost {
+    fn execute_for(&self, call: &crate::ToolCall<'_>, action: &Action) -> Result<String> {
+        if action.tool != "document.read" || action.input != "slow-read" || action.resource != "A" {
+            return self.execute(call.operation, action);
+        }
+        let dir = self.root.join("tool-timings");
+        fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{}.json", uuid::Uuid::parse_str(call.operation)?));
+        let start = self.started.elapsed().as_micros() as u64;
+        let trace = |end: Option<u64>| {
+            publish(
+                &file,
+                &serde_json::to_vec(&serde_json::json!({
+                    "run":self.run.to_string(),"task":call.task,"operation":call.operation,"tool":action.tool,
+                    "start_us":start,"end_us":end
+                }))?,
+            )
+        };
+        trace(None)?;
+        // A repeatable stand-in for a slow document service, followed by the real file read.
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        let result = self.execute(call.operation, action);
+        trace(Some(self.started.elapsed().as_micros() as u64))?;
+        result
+    }
     fn execute(&self, operation: &str, action: &Action) -> Result<String> {
         // The host enforces its own scope independently of the kernel grant.
         match (action.tool.as_str(), action.resource.as_str()) {
-            ("document.read", resource @ ("A" | "B")) if action.input.is_empty() => {
+            ("document.read", resource @ ("A" | "B"))
+                if action.input.is_empty()
+                    || (action.resource == "A" && action.input == "slow-read") =>
+            {
                 let path = self.root.join("materials").join(format!("{resource}.md"));
                 Ok(serde_json::to_string(&Document {
                     path: display_path(&path),
@@ -379,7 +418,10 @@ impl Host for SampleHost {
                     None => Reconciliation::SafeToRetry,
                 })
             }
-            ("document.read", "A" | "B") if action.input.is_empty() => {
+            ("document.read", "A" | "B")
+                if action.input.is_empty()
+                    || (action.resource == "A" && action.input == "slow-read") =>
+            {
                 Ok(Reconciliation::SafeToRetry)
             }
             ("draft.save", "private") => {

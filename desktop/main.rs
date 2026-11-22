@@ -76,13 +76,17 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = startup.lock().map_err(|e| e.to_string())?;
         ensure_executor(&root).map_err(|e| e.to_string())?;
-        Ok(
-            json!({ "workspace": sample::display_path(&root), "templates": [
-            {"goal":"Private","title":"比较两份方案","prompt":sample::PRIVATE_GOAL},
-            {"goal":"OfflinePrivate","title":"只看离线能力","prompt":sample::OFFLINE_PRIVATE_GOAL},
-            {"goal":"Share","title":"生成并分享","prompt":sample::SHARE_GOAL}
-        ] }),
-        )
+        let endpoint:local::Endpoint=serde_json::from_slice(&fs::read(root.join("endpoint.json")).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        let mut templates=vec![
+            json!({"goal":"Private","title":"比较两份方案","prompt":sample::PRIVATE_GOAL}),
+            json!({"goal":"OfflinePrivate","title":"只看离线能力","prompt":sample::OFFLINE_PRIVATE_GOAL}),
+            json!({"goal":"Share","title":"生成并分享","prompt":sample::SHARE_GOAL}),
+        ];
+        if endpoint.workers>0 {
+            templates.push(json!({"goal":"SlowComparison","title":"慢速复核两份方案","prompt":sample::SLOW_GOAL}));
+            templates.push(json!({"goal":"SlowOffline","title":"慢速复核离线能力","prompt":sample::SLOW_OFFLINE_GOAL}));
+        }
+        Ok(json!({"workspace":sample::display_path(&root),"templates":templates}))
     })
     .await
     .map_err(|e| e.to_string())?

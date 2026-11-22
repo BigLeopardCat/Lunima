@@ -1,6 +1,13 @@
 //! Persistent task execution. Domain-specific decisions belong to the model/host.
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+mod storage;
+pub use storage::Database;
+use storage::{Db, StorageError, params};
+mod context;
+mod runtime;
+pub use context::TaskContext;
+pub use runtime::{Runtime, Scheduler};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "sqlite")]
 use std::path::Path;
 use uuid::Uuid;
 
@@ -11,6 +18,20 @@ pub use delivery::{Delivery, DeliveryRequest};
 mod recovery;
 pub use recovery::Reconciliation;
 
+#[derive(Debug)]
+pub enum CommandError {
+    NotFound,
+    Conflict(String),
+}
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("record not found"),
+            Self::Conflict(reason) => f.write_str(reason),
+        }
+    }
+}
+impl std::error::Error for CommandError {}
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -34,6 +55,8 @@ pub struct Observation {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TaskContext>,
     pub id: String,
     pub goal: String,
     pub version: i64,
@@ -81,6 +104,16 @@ pub struct Event {
     pub detail: String,
 }
 
+impl Event {
+    fn from_row(row: &storage::Row) -> Result<Self> {
+        Ok(Self {
+            sequence: row.get(0)?,
+            kind: row.get(1)?,
+            detail: row.get(2)?,
+        })
+    }
+}
+
 pub enum Decision {
     Act(Action),
     Complete(String),
@@ -91,9 +124,34 @@ pub trait Model {
     fn next(&self, task: &Snapshot) -> Result<Decision>;
 }
 
+/// Stable identity supplied to the host when executing or reconciling an action.
+pub struct ToolCall<'a> {
+    pub operation: &'a str,
+    pub task: &'a str,
+    pub version: i64,
+    pub context: Option<&'a TaskContext>,
+}
+impl<'a> ToolCall<'a> {
+    fn new(task: &'a Snapshot, pending: &'a PendingReceipt) -> Self {
+        Self {
+            operation: &pending.operation,
+            task: &task.id,
+            version: pending.version,
+            context: task.context.as_ref(),
+        }
+    }
+}
+
 pub trait Host {
     /// An indeterminate timeout may be returned as an io::ErrorKind::TimedOut.
     fn execute(&self, operation: &str, action: &Action) -> Result<String>;
+
+    fn execute_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<String> {
+        self.execute(call.operation, action)
+    }
+    fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
+        self.reconcile(call.operation, action)
+    }
 
     /// Inspect the original operation without running it. Only explicitly safe
     /// operations may be executed again after a lost result.
@@ -104,46 +162,32 @@ pub trait Host {
     }
 }
 
+#[derive(Default)]
+pub struct TaskOptions<'a> {
+    pub pause_before: Option<&'a str>,
+    pub required_delivery: Option<&'a Grant>,
+}
 pub struct Kernel {
-    db: Connection,
+    db: Db,
 }
 
 impl Kernel {
+    #[cfg(feature = "sqlite")]
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_secs(5))?;
-        db.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA foreign_keys=ON;
-             CREATE TABLE IF NOT EXISTS tasks (
-                id TEXT PRIMARY KEY, command TEXT UNIQUE NOT NULL,
-                submission TEXT NOT NULL, goal TEXT NOT NULL, grants TEXT NOT NULL,
-                version INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL,
-                observations TEXT NOT NULL DEFAULT '[]', artifact TEXT, problem TEXT);
-             CREATE TABLE IF NOT EXISTS events (
-                task TEXT NOT NULL REFERENCES tasks(id), sequence INTEGER NOT NULL,
-                kind TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(task,sequence));
-             CREATE TABLE IF NOT EXISTS actions (
-                operation TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
-                version INTEGER NOT NULL, action TEXT NOT NULL, output TEXT);
-             CREATE TABLE IF NOT EXISTS checkpoints (
-                task TEXT PRIMARY KEY REFERENCES tasks(id), tool TEXT NOT NULL,
-                proposed_version INTEGER, proposal TEXT, released INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE IF NOT EXISTS controls (
-                command TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
-                request TEXT NOT NULL, receipt TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS receipt_reviews (
-                operation TEXT PRIMARY KEY REFERENCES actions(operation), evidence TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS deliveries (
-                id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version INTEGER NOT NULL,
-                artifact TEXT NOT NULL, action TEXT NOT NULL, purpose TEXT NOT NULL, required INTEGER NOT NULL,
-                state TEXT NOT NULL, actor TEXT, executor TEXT REFERENCES tasks(id), UNIQUE(task,version));
-             CREATE INDEX IF NOT EXISTS deliveries_executor ON deliveries(executor);
-             CREATE TABLE IF NOT EXISTS delivery_requirements (
-                task TEXT NOT NULL REFERENCES tasks(id),version INTEGER NOT NULL,
-                tool TEXT NOT NULL,resource TEXT NOT NULL,PRIMARY KEY(task,version));",
-        )?;
-        Ok(Self { db })
+        Self::open_database(&Database::sqlite(path))
+    }
+
+    pub fn open_database(database: &Database) -> Result<Self> {
+        let mut session = Self::session(database)?;
+        session.db.migrate()?;
+        Ok(session)
+    }
+
+    /// Open an independent connection to an initialized database.
+    pub fn session(database: &Database) -> Result<Self> {
+        Ok(Self {
+            db: database.connect()?,
+        })
     }
 
     pub fn submit(&mut self, command: &str, goal: &str, grants: &[Grant]) -> Result<String> {
@@ -169,39 +213,63 @@ impl Kernel {
         pause_before: Option<&str>,
         required_delivery: Option<&Grant>,
     ) -> Result<String> {
+        self.submit_task(
+            command,
+            goal,
+            grants,
+            None,
+            TaskOptions {
+                pause_before,
+                required_delivery,
+            },
+        )
+    }
+
+    fn submit_task(
+        &mut self,
+        command: &str,
+        goal: &str,
+        grants: &[Grant],
+        context: Option<&TaskContext>,
+        options: TaskOptions<'_>,
+    ) -> Result<String> {
+        let TaskOptions {
+            pause_before,
+            required_delivery,
+        } = options;
         if command.trim().is_empty() || goal.trim().is_empty() {
             return Err("command and goal must not be empty".into());
         }
         let submission = serde_json::to_string(&(goal, grants))?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous: Option<(String, String, Option<String>)> = tx
-            .query_row(
-                "SELECT t.id,t.submission,c.tool FROM tasks t LEFT JOIN checkpoints c ON c.task=t.id
+        let tx = self.db.write(None, Some(command))?;
+        let previous: Option<(String, String, Option<String>)> = tx.optional(
+            "SELECT t.id,t.submission,c.tool FROM tasks t LEFT JOIN checkpoints c ON c.task=t.id
                  WHERE t.command=?1",
-                [command],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
+            params![command],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         if let Some((id, original, original_tool)) = previous {
             if original != submission
+                || context::get(&tx, &id)?.as_ref() != context
                 || original_tool.as_deref() != pause_before
                 || delivery::requirement(&tx, &id, 1)?.as_ref() != required_delivery
             {
-                return Err("command ID conflict: original submission preserved".into());
+                return Err(CommandError::Conflict(
+                    "command ID conflict: original submission preserved".into(),
+                )
+                .into());
             }
             return Ok(id);
         }
-        if tx
-            .prepare("SELECT 1 FROM controls WHERE command=?1")?
-            .exists([command])?
-        {
-            return Err("command ID conflict".into());
+        if tx.exists("SELECT 1 FROM controls WHERE command=?1", params![command])? {
+            return Err(CommandError::Conflict("command ID conflict".into()).into());
         }
         let id = Uuid::new_v4().to_string();
         tx.execute("INSERT INTO tasks(id,command,submission,goal,grants,state) VALUES(?1,?2,?3,?4,?5,'accepted')",
             params![id, command, submission, goal, serde_json::to_string(grants)?])?;
+        if let Some(c) = context {
+            tx.execute("INSERT INTO task_context(task,tenant,subject,conversation,agent) VALUES(?1,?2,?3,?4,?5)",params![id,c.tenant,c.subject,c.conversation,c.agent])?;
+        }
         if let Some(tool) = pause_before {
             if !grants.iter().any(|grant| grant.tool == tool) {
                 return Err("checkpoint tool must be in the task grant".into());
@@ -218,43 +286,46 @@ impl Kernel {
     }
 
     pub fn change_cursor(&self) -> Result<i64> {
-        Ok(self
-            .db
-            .query_row("SELECT COALESCE(MAX(rowid),0) FROM events", [], |row| {
-                row.get(0)
-            })?)
+        let sql = match &self.db {
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(_) => "SELECT COALESCE(MAX(rowid),0) FROM events",
+            // Independent PostgreSQL transactions may commit out of identity order.
+            #[cfg(feature = "postgres-store")]
+            Db::Postgres(_) => "SELECT COUNT(*) FROM events",
+        };
+        self.db.one(sql, params![], |r| r.get(0))
     }
 
     pub fn list(&self) -> Result<Vec<TaskSummary>> {
-        let mut query = self
-            .db
-            .prepare("SELECT id,goal,state,version FROM tasks ORDER BY rowid DESC")?;
-        let rows = query.query_map([], |row| {
-            Ok(TaskSummary {
-                id: row.get(0)?,
-                goal: row.get(1)?,
-                state: row.get(2)?,
-                version: row.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        self.db.all(
+            "SELECT id,goal,state,version FROM tasks ORDER BY rowid DESC",
+            params![],
+            |r| {
+                Ok(TaskSummary {
+                    id: r.get(0)?,
+                    goal: r.get(1)?,
+                    state: r.get(2)?,
+                    version: r.get(3)?,
+                })
+            },
+        )
     }
 
     pub fn snapshot(&mut self, id: &str) -> Result<Snapshot> {
-        // One read transaction keeps the event cursor aligned with the snapshot.
-        let tx = self.db.transaction()?;
-        let mut task = tx.query_row(
+        let tx = self.db.read()?;
+        let mut task = tx.one(
             "SELECT id,goal,version,state,observations,artifact,problem FROM tasks WHERE id=?1",
-            [id],
+            params![id],
             |r| {
                 Ok(Snapshot {
                     id: r.get(0)?,
                     goal: r.get(1)?,
                     version: r.get(2)?,
                     state: r.get(3)?,
-                    observations: Vec::new(),
+                    observations: serde_json::from_str(&r.get::<String>(4)?)?,
                     artifact: r.get(5)?,
                     problem: r.get(6)?,
+                    context: None,
                     cursor: 0,
                     pending_receipts: Vec::new(),
                     delivery: None,
@@ -262,46 +333,45 @@ impl Kernel {
                 })
             },
         )?;
-        let observations: String =
-            tx.query_row("SELECT observations FROM tasks WHERE id=?1", [id], |r| {
-                r.get(0)
-            })?;
-        task.observations = serde_json::from_str(&observations)?;
-        {
-            let mut query = tx.prepare(
-                "SELECT a.operation,a.version,a.action,r.evidence FROM actions a
-                 LEFT JOIN receipt_reviews r ON r.operation=a.operation
-                 WHERE a.task=?1 AND a.output IS NULL ORDER BY a.rowid",
-            )?;
-            let mut rows = query.query([id])?;
-            while let Some(row) = rows.next()? {
-                let json: String = row.get(2)?;
-                task.pending_receipts.push(PendingReceipt {
-                    operation: row.get(0)?,
-                    version: row.get(1)?,
-                    action: serde_json::from_str(&json)?,
-                    evidence: row.get(3)?,
-                });
-            }
-        }
+        task.context = context::get(&tx, id)?;
+        task.pending_receipts = tx.all(
+            "SELECT a.operation,a.version,a.action,r.evidence FROM actions a
+            LEFT JOIN receipt_reviews r ON r.operation=a.operation
+            WHERE a.task=?1 AND a.output IS NULL ORDER BY a.rowid",
+            params![id],
+            |r| {
+                Ok(PendingReceipt {
+                    operation: r.get(0)?,
+                    version: r.get(1)?,
+                    action: serde_json::from_str(&r.get::<String>(2)?)?,
+                    evidence: r.get(3)?,
+                })
+            },
+        )?;
         task.delivery = delivery::get(&tx, id, task.version)?;
-        {
-            let mut query = tx.prepare("SELECT json_extract(detail,'$.version'),
-                json_extract(detail,'$.change.RecordAnswer.question'),json_extract(detail,'$.change.RecordAnswer.text')
-                FROM events WHERE task=?1 AND kind='answered' ORDER BY sequence")?;
-            task.answers = query
-                .query_map([id], |r| {
-                    Ok(Answer {
-                        version: r.get(0)?,
-                        question: r.get(1)?,
-                        text: r.get(2)?,
-                    })
-                })?
-                .collect::<std::result::Result<_, _>>()?;
-        }
-        task.cursor = tx.query_row(
+        task.answers = tx.all(
+            "SELECT detail FROM events WHERE task=?1 AND kind='answered' ORDER BY sequence",
+            params![id],
+            |r| {
+                #[derive(Deserialize)]
+                struct AnswerEvent {
+                    version: i64,
+                    change: Control,
+                }
+                let e: AnswerEvent = serde_json::from_str(&r.get::<String>(0)?)?;
+                match e.change {
+                    Control::RecordAnswer { question, text } => Ok(Answer {
+                        version: e.version,
+                        question,
+                        text,
+                    }),
+                    _ => Err("invalid answer event".into()),
+                }
+            },
+        )?;
+        task.cursor = tx.one(
             "SELECT COALESCE(MAX(sequence),0) FROM events WHERE task=?1",
-            [id],
+            params![id],
             |r| r.get(0),
         )?;
         tx.commit()?;
@@ -309,49 +379,50 @@ impl Kernel {
     }
 
     pub fn events(&self, id: &str, after: i64) -> Result<Vec<Event>> {
-        let mut query = self.db.prepare("SELECT sequence,kind,detail FROM events WHERE task=?1 AND sequence>?2 ORDER BY sequence")?;
-        let rows = query.query_map(params![id, after], |r| {
-            Ok(Event {
-                sequence: r.get(0)?,
-                kind: r.get(1)?,
-                detail: r.get(2)?,
-            })
-        })?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+        self.db.all(
+            "SELECT sequence,kind,detail FROM events WHERE task=?1 AND sequence>?2 ORDER BY sequence",
+            params![id,after],Event::from_row,
+        )
     }
 
+    /// Advance a manually driven, single-owner kernel by one step. Use Runtime for concurrent hosting.
     pub fn tick(&mut self, model: &impl Model, host: &impl Host) -> Result<bool> {
-        let id: Option<String> = self
-            .db
-            .query_row(
-                "SELECT id FROM tasks WHERE state IN ('accepted','running') ORDER BY rowid LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let id: Option<String> = self.db.optional(
+            "SELECT id FROM tasks WHERE state IN ('accepted','running') ORDER BY rowid LIMIT 1",
+            params![],
+            |r| r.get(0),
+        )?;
         let Some(id) = id else {
             return Ok(false);
         };
-        let task = self.snapshot(&id)?;
+        self.step(&id, model, host)?;
+        Ok(true)
+    }
+
+    fn step(&mut self, id: &str, model: &impl Model, host: &impl Host) -> Result<()> {
+        let task = self.snapshot(id)?;
+        if !matches!(task.state.as_str(), "accepted" | "running") {
+            return Ok(());
+        }
         let version = task.version;
         if let Err(error) = self.advance(task, model, host) {
             // A storage failure after tool execution must leave the durable
             // dispatch recoverable when the executor is restarted.
-            if error.downcast_ref::<rusqlite::Error>().is_some() {
+            if error.downcast_ref::<StorageError>().is_some() {
                 return Err(error);
             }
-            let tx = self.db.transaction()?;
+            let tx = self.db.write(Some(id), None)?;
             if tx.execute(
                 "UPDATE tasks SET state='failed',problem=?2 WHERE id=?1 AND version=?3
                  AND state IN ('accepted','running')",
                 params![id, error.to_string(), version],
             )? == 1
             {
-                event(&tx, &id, "failed", &error.to_string())?;
+                event(&tx, id, "failed", &error.to_string())?;
             }
             tx.commit()?;
         }
-        Ok(true)
+        Ok(())
     }
 
     fn advance(&mut self, task: Snapshot, model: &impl Model, host: &impl Host) -> Result<()> {
@@ -360,7 +431,7 @@ impl Kernel {
             .iter()
             .find(|p| p.version == task.version);
         let (action, retry) = if let Some(pending) = pending {
-            match Self::lookup(host, &pending.operation, &pending.action) {
+            match Self::lookup(host, &task, pending) {
                 Reconciliation::Applied(output) => {
                     return self.record_output(&task.id, pending, &output, true);
                 }
@@ -376,15 +447,12 @@ impl Kernel {
             }
             (delivery.action.clone(), None)
         } else {
-            let proposal: Option<String> = self
-                .db
-                .query_row(
-                    "SELECT proposal FROM checkpoints WHERE task=?1 AND released=1
+            let proposal: Option<String> = self.db.optional(
+                "SELECT proposal FROM checkpoints WHERE task=?1 AND released=1
                  AND proposed_version=?2 AND proposal IS NOT NULL",
-                    params![task.id, task.version],
-                    |r| r.get(0),
-                )
-                .optional()?;
+                params![task.id, task.version],
+                |r| r.get(0),
+            )?;
             let decision = match proposal {
                 Some(json) => Decision::Act(serde_json::from_str(&json)?),
                 None => model.next(&task)?,
@@ -406,9 +474,9 @@ impl Kernel {
             action,
             evidence: None,
         };
-        match host.execute(&pending.operation, &pending.action) {
+        match host.execute_for(&ToolCall::new(&task, &pending), &pending.action) {
             Ok(output) => self.record_output(&task.id, &pending, &output, false),
-            Err(error) => match Self::lookup(host, &pending.operation, &pending.action) {
+            Err(error) => match Self::lookup(host, &task, &pending) {
                 Reconciliation::Applied(output) => {
                     self.record_output(&task.id, &pending, &output, true)
                 }
@@ -439,12 +507,10 @@ impl Kernel {
         action: &Action,
         retry: Option<&str>,
     ) -> Result<Option<String>> {
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (version, state, json): (i64, String, String) = tx.query_row(
+        let tx = self.db.write(Some(&task.id), None)?;
+        let (version, state, json): (i64, String, String) = tx.one(
             "SELECT version,state,grants FROM tasks WHERE id=?1",
-            [&task.id],
+            params![&task.id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         if version != task.version || !matches!(state.as_str(), "accepted" | "running") {
@@ -492,8 +558,11 @@ impl Kernel {
             "INSERT INTO actions(operation,task,version,action) VALUES(?1,?2,?3,?4)",
             params![operation, task.id, version, proposal],
         )?;
-        tx.execute("UPDATE checkpoints SET proposal=NULL WHERE task=?1 AND released=1 AND proposal IS NOT NULL", [&task.id])?;
-        tx.execute("UPDATE tasks SET state='running' WHERE id=?1", [&task.id])?;
+        tx.execute("UPDATE checkpoints SET proposal=NULL WHERE task=?1 AND released=1 AND proposal IS NOT NULL", params![&task.id])?;
+        tx.execute(
+            "UPDATE tasks SET state='running' WHERE id=?1",
+            params![&task.id],
+        )?;
         event(
             &tx,
             &task.id,
@@ -508,7 +577,7 @@ impl Kernel {
         if !task.observations.iter().any(|o| o.output == artifact) {
             return Err("completion requires an observed tool receipt".into());
         }
-        let tx = self.db.transaction()?;
+        let tx = self.db.write(Some(&task.id), None)?;
         if delivery::requirement(&tx, &task.id, task.version)?.is_some()
             && !delivery::get(&tx, &task.id, task.version)?
                 .is_some_and(|d| d.authorizes(&task.id) && d.result.as_deref() == Some(artifact))
@@ -528,12 +597,15 @@ impl Kernel {
     }
 }
 
-fn event(db: &Connection, task: &str, kind: &str, detail: &str) -> Result<()> {
+fn event(db: &Db, task: &str, kind: &str, detail: &str) -> Result<()> {
     db.execute("INSERT INTO events(task,sequence,kind,detail) SELECT ?1,COALESCE(MAX(sequence),0)+1,?2,?3 FROM events WHERE task=?1",
         params![task, kind, detail])?;
     Ok(())
 }
 
+#[cfg(feature = "local")]
 pub mod executor;
+#[cfg(feature = "local")]
 pub mod local;
+#[cfg(feature = "local")]
 pub mod sample;

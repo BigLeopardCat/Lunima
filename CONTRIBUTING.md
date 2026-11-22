@@ -35,6 +35,8 @@ PR 描述写明触发条件、用户可见的结果，以及实际运行的检�
 
 基础交付与 Windows PowerShell 5.1 的中文输出由[工作流测试](tests/workflow.rs)覆盖。修改目标、取消、重发控制指令及迟到的工具回执由[任务控制测试](tests/task_controls.rs)覆盖。写入后的真实进程中断与人工核实由[恢复测试](tests/recovery.rs)覆盖。日常回归使用固定模型，真实模型的质量由[首个任务的验收材料](docs/first-workflow.md)单独复核。
 
+双槽重叠、单槽串行、取消隔离、重复命令和跨上下文交付在 SQLite 与 PostgreSQL 上使用同一组[运行时测试](tests/parallel.rs)。PostgreSQL 回归使用专用的空测试库。设置 `LUNIMA_TEST_DATABASE_URL` 后运行 `cargo test --locked --no-default-features --features postgres-store --test parallel -- --ignored`。本机已有 PostgreSQL 工具时也可运行 `python scripts/test-postgres.py --bin <PostgreSQL-bin目录>` 创建临时库并复验嵌入示例。
+
 ## 运行检查
 
 Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `frontend/package-lock.json` 锁定。首次在 `frontend/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。

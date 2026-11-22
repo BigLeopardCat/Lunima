@@ -1,5 +1,5 @@
+use crate::storage::params;
 use crate::{Kernel, Result, event};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,40 +43,45 @@ impl Kernel {
         expected_version: i64,
         change: Control,
     ) -> Result<ControlReceipt> {
+        self.apply_control(task, command_id, command_id, expected_version, change)
+    }
+
+    pub(super) fn apply_control(
+        &mut self,
+        task: &str,
+        key: &str,
+        command_id: &str,
+        expected_version: i64,
+        change: Control,
+    ) -> Result<ControlReceipt> {
         if command_id.trim().is_empty() {
             return Err("command ID must not be empty".into());
         }
         let request = serde_json::to_string(&(task, expected_version, &change))?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous: Option<(String, String)> = tx
-            .query_row(
-                "SELECT request,receipt FROM controls WHERE command=?1",
-                [command_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let tx = self.db.write(Some(task), Some(key))?;
+        let previous: Option<(String, String)> = tx.optional(
+            "SELECT request,receipt FROM controls WHERE command=?1",
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         if let Some((original, receipt)) = previous {
             if original != request {
-                return Err("command ID conflict".into());
+                return Err(crate::CommandError::Conflict("command ID conflict".into()).into());
             }
             return Ok(serde_json::from_str(&receipt)?);
         }
-        if tx
-            .prepare("SELECT 1 FROM tasks WHERE command=?1")?
-            .exists([command_id])?
-        {
-            return Err("command ID conflict".into());
+        if tx.exists("SELECT 1 FROM tasks WHERE command=?1", params![key])? {
+            return Err(crate::CommandError::Conflict("command ID conflict".into()).into());
         }
-        let (mut version, mut state): (i64, String) =
-            tx.query_row("SELECT version,state FROM tasks WHERE id=?1", [task], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+        let (mut version, mut state): (i64, String) = tx.one(
+            "SELECT version,state FROM tasks WHERE id=?1",
+            params![task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         if version != expected_version {
-            return Err(format!(
+            return Err(crate::CommandError::Conflict(format!(
                 "version conflict: expected {expected_version}, current {version}"
-            )
+            ))
             .into());
         }
         let active = matches!(state.as_str(), "accepted" | "running" | "waiting");
@@ -92,7 +97,7 @@ impl Kernel {
                     state = "running".into();
                     tx.execute(
                         "UPDATE tasks SET state='running',problem=NULL WHERE id=?1",
-                        [task],
+                        params![task],
                     )?;
                 }
                 let required = match &change {
@@ -109,7 +114,10 @@ impl Kernel {
             }
             Control::Cancel => {
                 if !active {
-                    return Err(format!("cannot cancel a {state} task").into());
+                    return Err(crate::CommandError::Conflict(format!(
+                        "cannot cancel a {state} task"
+                    ))
+                    .into());
                 }
                 state = "cancelled".into();
                 crate::delivery::invalidate(&tx, task, version)?;
@@ -155,9 +163,9 @@ impl Kernel {
             "version": version, "state": state, "change": change,
         });
         event(&tx, task, kind, &detail.to_string())?;
-        let cursor = tx.query_row(
+        let cursor = tx.one(
             "SELECT MAX(sequence) FROM events WHERE task=?1",
-            [task],
+            params![task],
             |r| r.get(0),
         )?;
         let receipt = ControlReceipt {
@@ -169,7 +177,7 @@ impl Kernel {
         };
         tx.execute(
             "INSERT INTO controls(command,task,request,receipt) VALUES(?1,?2,?3,?4)",
-            params![command_id, task, request, serde_json::to_string(&receipt)?],
+            params![key, task, request, serde_json::to_string(&receipt)?],
         )?;
         tx.commit()?;
         Ok(receipt)
