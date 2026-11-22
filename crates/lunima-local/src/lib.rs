@@ -3,5 +3,6 @@ pub mod chat;
 pub mod executor;
 pub mod protocol;
 pub mod sample;
+pub mod team;
 
-pub use lunima_core::Result;
+pub use lunima_core::{InboxEvent, Result};

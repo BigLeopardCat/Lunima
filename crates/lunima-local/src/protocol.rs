@@ -73,6 +73,18 @@ pub enum ClientCommand {
         profile: String,
         #[arg(long)]
         model: String,
+        #[arg(long)]
+        anchor: Option<String>,
+        #[arg(long)]
+        #[serde(default)]
+        coordinated: bool,
+        /// Existing task IDs whose conversations may receive a question.
+        #[arg(long)]
+        #[serde(default)]
+        peer: Vec<String>,
+        #[arg(long)]
+        #[serde(default)]
+        allow_follow_up: bool,
         text: String,
     },
     /// Submit the fixed comparison sample. Reuse the command ID for retries.
@@ -98,6 +110,55 @@ pub enum ClientCommand {
         text: String,
     },
     Ping,
+    Watch {
+        #[arg(long)]
+        after: Option<i64>,
+    },
+    Collaborate {
+        #[arg(long)]
+        command_id: String,
+    },
+    ScheduleFollowUp {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        due_at_ms: i64,
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        text: String,
+    },
+    CancelFollowUp {
+        #[arg(long)]
+        conversation: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        event_id: String,
+    },
+    FollowUps,
+    Inbox {
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    MarkRead {
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        sequence: i64,
+    },
+    Prioritize {
+        #[command(flatten)]
+        target: TaskControl,
+        #[arg(long)]
+        urgent: bool,
+    },
+    ChangePlan {
+        #[command(flatten)]
+        target: TaskControl,
+        text: String,
+    },
     Refresh {
         #[arg(long)]
         after: Option<i64>,
@@ -162,6 +223,8 @@ pub struct Endpoint {
     pub supports_input: bool,
     #[serde(default)]
     pub supports_chat: bool,
+    #[serde(default)]
+    pub supports_collaboration: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Request {

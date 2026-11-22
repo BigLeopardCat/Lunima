@@ -1,13 +1,18 @@
-use crate::sample::{FixedModel, SampleHost};
+use crate::{
+    sample::{FixedModel, SampleHost},
+    team,
+};
 use lunima_core::{
-    Action, Database, Decision, Grant, Host, Kernel, Model, Reconciliation, Result, Snapshot,
-    TaskContext, ToolCall,
+    Action, CommandError, Database, Decision, FollowUp, Grant, Host, Kernel, Model, Reconciliation,
+    Result, Snapshot, TaskContext, ToolCall,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
 pub const TOOL: &str = "model.reply";
+pub const TENANT: &str = "lunima-desktop";
+pub const SUBJECT: &str = "workspace-owner";
 
 #[derive(Serialize, Deserialize)]
 pub struct Selection {
@@ -59,20 +64,29 @@ pub trait ChatProvider: Send + Sync {
     ) -> Result<String> {
         self.complete(selection, messages)
     }
+    fn complete_with_progress(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+        _progress: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<String> {
+        self.complete_in_conversation(conversation, selection, messages)
+    }
 }
 
 pub fn context(conversation: &str) -> Result<TaskContext> {
     let conversation = uuid::Uuid::parse_str(conversation)?.to_string();
     Ok(TaskContext {
-        tenant: "lunima-desktop".into(),
-        subject: "workspace-owner".into(),
+        tenant: TENANT.into(),
+        subject: SUBJECT.into(),
         agent: "Lunima".into(),
         conversation,
     })
 }
 
 pub fn is_chat(c: &TaskContext) -> bool {
-    c.tenant == "lunima-desktop" && c.subject == "workspace-owner" && c.agent == "Lunima"
+    c.tenant == TENANT && c.subject == SUBJECT
 }
 
 pub(crate) struct LocalModel;
@@ -80,6 +94,9 @@ impl Model for LocalModel {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
         if !task.context.as_ref().is_some_and(is_chat) {
             return FixedModel.next(task);
+        }
+        if task.grants.iter().any(|g| g.tool == team::PUBLISH) {
+            return team::next(task);
         }
         if let Some(answer) = task.observations.last() {
             return Ok(Decision::Complete(answer.output.clone()));
@@ -102,9 +119,60 @@ pub(crate) struct LocalTools {
     pub provider: Option<Arc<dyn ChatProvider>>,
     pub database: Database,
     pub receipts: PathBuf,
+    pub scheduler: std::sync::OnceLock<lunima_core::Scheduler>,
 }
 
 impl LocalTools {
+    fn follow_up(&self, call: &ToolCall<'_>, action: &Action) -> Result<String> {
+        let (minutes, goal): (u32, String) = serde_json::from_str(&action.input)?;
+        if !(1..=43_200).contains(&minutes) || goal.trim().is_empty() || goal.len() > 16_000 {
+            return Err("跟进时间或内容超出范围。".into());
+        }
+        let mut db = Kernel::session(&self.database)?;
+        let ctx = call
+            .context
+            .filter(|c| is_chat(c))
+            .ok_or("missing chat context")?;
+        let dest = context(call.operation)?;
+        match db.follow_up_status(&dest, "desktop-agent", call.operation) {
+            Ok(_) => return Ok(format!("已处理跟进 {}", call.operation)),
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<CommandError>(),
+                    Some(CommandError::NotFound)
+                ) => {}
+            Err(e) => return Err(e),
+        }
+        let task = db.snapshot_in_context(ctx, call.task)?;
+        if task.version != call.version || task.state != "running" {
+            return Err("委托已取消或变更。".into());
+        }
+        let model = task
+            .grants
+            .iter()
+            .find(|g| g.tool == team::PLAN)
+            .ok_or("missing follow-up model")?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as i64;
+        db.schedule_follow_up(
+            &dest,
+            &FollowUp {
+                source: "desktop-agent".into(),
+                event_id: call.operation.into(),
+                due_at_ms: now + i64::from(minutes) * 60_000,
+                goal,
+                grants: vec![Grant {
+                    tool: TOOL.into(),
+                    resource: model.resource.clone(),
+                }],
+            },
+        )?;
+        if let Some(scheduler) = self.scheduler.get() {
+            scheduler.wake_follow_ups();
+        }
+        Ok(format!("已处理跟进 {}", call.operation))
+    }
     fn receipts(&self) -> Result<Connection> {
         let db = Connection::open(&self.receipts)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS replies (operation TEXT PRIMARY KEY, success INTEGER NOT NULL, value TEXT NOT NULL)")?;
@@ -127,7 +195,13 @@ impl Host for LocalTools {
         self.sample.execute(operation, action)
     }
     fn execute_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<String> {
-        if action.tool != TOOL {
+        if action.tool == team::FOLLOW {
+            return self.follow_up(call, action);
+        }
+        if action.tool == team::PUBLISH {
+            return Ok(action.input.clone());
+        }
+        if action.tool != TOOL && action.tool != team::PLAN {
             return self.sample.execute_for(call, action);
         }
         let ctx = call
@@ -142,8 +216,9 @@ impl Host for LocalTools {
             };
         }
         let selection: Selection = serde_json::from_str(&action.resource)?;
-        let kernel = Kernel::session(&self.database)?;
+        let mut kernel = Kernel::session(&self.database)?;
         let turns = kernel.history_in_context(ctx, call.task, 33)?;
+        let received_delegation = turns.last().is_some_and(|t| t.origin == "agent");
         let mut previous = Vec::new();
         let mut bytes = 0;
         for turn in turns
@@ -160,6 +235,17 @@ impl Host for LocalTools {
             }
         }
         let mut messages = Vec::new();
+        if action.tool == team::PLAN {
+            messages.push(Message {
+                role: "system",
+                content: team::PLANNER.into(),
+            });
+        } else if received_delegation {
+            messages.push(Message {
+                role: "system",
+                content: format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent),
+            });
+        }
         for (question, answer) in previous.into_iter().rev() {
             messages.push(Message {
                 role: "user",
@@ -175,6 +261,35 @@ impl Host for LocalTools {
             content: action.input.clone(),
         });
         let response = match self.provider.as_ref() {
+            Some(provider) if action.tool == TOOL => {
+                let mut last = None;
+                provider.complete_with_progress(
+                    &ctx.conversation,
+                    &selection,
+                    &messages,
+                    &mut |text| {
+                        let now = std::time::Instant::now();
+                        if last.is_none_or(|before| {
+                            now.duration_since(before) >= std::time::Duration::from_millis(120)
+                        }) {
+                            if !kernel.report_progress(
+                                ctx,
+                                call.task,
+                                call.version,
+                                call.operation,
+                                text,
+                            )? {
+                                return Err("该轮对话已结束。".into());
+                            }
+                            if let Some(s) = self.scheduler.get() {
+                                s.changed();
+                            }
+                            last = Some(now);
+                        }
+                        Ok(())
+                    },
+                )
+            }
             Some(provider) => {
                 provider.complete_in_conversation(&ctx.conversation, &selection, &messages)
             }
@@ -196,7 +311,28 @@ impl Host for LocalTools {
         }
     }
     fn reconcile(&self, operation: &str, action: &Action) -> Result<Reconciliation> {
-        if action.tool != TOOL {
+        if action.tool == team::FOLLOW {
+            return match Kernel::session(&self.database)?.follow_up_status(
+                &context(operation)?,
+                "desktop-agent",
+                operation,
+            ) {
+                Ok(_) => Ok(Reconciliation::Applied(format!("已处理跟进 {operation}"))),
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<CommandError>(),
+                        Some(CommandError::NotFound)
+                    ) =>
+                {
+                    Ok(Reconciliation::SafeToRetry)
+                }
+                Err(e) => Err(e),
+            };
+        }
+        if action.tool == team::PUBLISH {
+            return Ok(Reconciliation::SafeToRetry);
+        }
+        if action.tool != TOOL && action.tool != team::PLAN {
             return self.sample.reconcile(operation, action);
         }
         Ok(match self.receipt(operation)? {

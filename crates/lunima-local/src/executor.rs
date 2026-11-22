@@ -3,15 +3,19 @@ use crate::{
     chat::{self, ChatProvider, LocalModel, LocalTools, Selection},
     protocol::{Choice, ClientCommand, Endpoint, Request, Response},
     sample::{self, SampleFault, SampleHost},
+    team,
 };
 use fs2::FileExt;
-use lunima_core::{Control, Database, Kernel, Result, Runtime, Scheduler, Snapshot};
+use lunima_core::{
+    AgentRoute, Control, Database, FollowUp, Grant, Kernel, Result, Runtime, Scheduler, Snapshot,
+    TaskContext,
+};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -48,9 +52,13 @@ pub fn serve_with_chat(
         database: database.clone(),
         receipts: root.join("model-receipts.sqlite"),
         provider,
+        scheduler: Default::default(),
     });
     let runtime = Runtime::start(&database, Arc::new(LocalModel), host.clone(), workers)?;
     let scheduler = runtime.handle();
+    host.scheduler
+        .set(scheduler.clone())
+        .map_err(|_| "executor was already attached")?;
     let mut kernel = Kernel::session(&database)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = Endpoint {
@@ -58,6 +66,7 @@ pub fn serve_with_chat(
         workers,
         supports_input: true,
         supports_chat: host.provider.is_some(),
+        supports_collaboration: true,
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
     };
@@ -70,25 +79,51 @@ pub fn serve_with_chat(
         sample::display_path(&root.canonicalize()?)
     );
     std::io::stdout().flush()?;
+    let (watch_tx, watch_rx) = mpsc::sync_channel::<(TcpStream, Option<i64>)>(8);
+    let watch_rx = Arc::new(Mutex::new(watch_rx));
+    for _ in 0..4 {
+        let (rx, scheduler, mut_session) = (
+            watch_rx.clone(),
+            scheduler.clone(),
+            Kernel::session(&database)?,
+        );
+        std::thread::spawn(move || {
+            loop {
+                let message = rx.lock().unwrap().recv();
+                let Ok((mut socket, after)) = message else {
+                    break;
+                };
+                let cursor = match after {
+                    Some(last) => {
+                        scheduler.wait_for_change(&mut_session, last, Duration::from_secs(3))
+                    }
+                    None => mut_session.change_cursor(),
+                };
+                respond(&mut socket, cursor.map(|c| serde_json::json!(c)));
+            }
+        });
+    }
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-                let result = handle(&mut stream, &endpoint.token, &mut kernel, &host, &scheduler);
-                let response = match result {
-                    Ok(value) => Response {
-                        result: Some(value),
-                        error: None,
-                    },
-                    Err(error) => Response {
-                        result: None,
-                        error: Some(error.to_string()),
-                    },
-                };
-                // A disconnected client must not stop the executor after a durable receipt.
-                let _ = serde_json::to_writer(&mut stream, &response);
-                let _ = stream.write_all(b"\n");
+                match read_command(&mut stream, &endpoint.token) {
+                    Ok(ClientCommand::Watch { after }) => {
+                        if let Err(mpsc::TrySendError::Full((mut socket, _))) =
+                            watch_tx.try_send((stream, after))
+                        {
+                            respond(
+                                &mut socket,
+                                Err("all desktop event connections are busy".into()),
+                            );
+                        }
+                    }
+                    result => respond(
+                        &mut stream,
+                        result.and_then(|cmd| handle(cmd, &mut kernel, &host, &scheduler)),
+                    ),
+                }
             }
             Err(e) => return Err(e.into()),
         }
@@ -118,13 +153,22 @@ fn local_snapshot(mut task: Snapshot) -> Snapshot {
     task
 }
 
-fn handle(
-    stream: &mut TcpStream,
-    token: &str,
-    kernel: &mut Kernel,
-    host: &LocalTools,
-    scheduler: &Scheduler,
-) -> Result<serde_json::Value> {
+fn respond(stream: &mut TcpStream, result: Result<serde_json::Value>) {
+    let response = match result {
+        Ok(value) => Response {
+            result: Some(value),
+            error: None,
+        },
+        Err(e) => Response {
+            result: None,
+            error: Some(e.to_string()),
+        },
+    };
+    let _ = serde_json::to_writer(&mut *stream, &response);
+    let _ = stream.write_all(b"\n");
+}
+
+fn read_command(stream: &mut TcpStream, token: &str) -> Result<ClientCommand> {
     let mut line = String::new();
     BufReader::new(stream)
         .take(1_048_576)
@@ -133,12 +177,102 @@ fn handle(
     if request.token != token {
         return Err("invalid local session token".into());
     }
-    let (target, change) = match request.command {
+    Ok(request.command)
+}
+
+fn handle(
+    command: ClientCommand,
+    kernel: &mut Kernel,
+    host: &LocalTools,
+    scheduler: &Scheduler,
+) -> Result<serde_json::Value> {
+    let (target, change) = match command {
+        ClientCommand::Watch { .. } => unreachable!("handled by the event listeners"),
+        ClientCommand::Inbox { before } => {
+            return Ok(serde_json::to_value(kernel.inbox_for_subject(
+                chat::TENANT,
+                chat::SUBJECT,
+                before,
+                100,
+            )?)?);
+        }
+        ClientCommand::MarkRead { task, sequence } => {
+            let ctx = owned_chat(kernel, &task)?;
+            kernel.read_notification(&ctx, &task, sequence)?;
+            scheduler.wake();
+            return Ok(true.into());
+        }
+        ClientCommand::FollowUps => {
+            return Ok(serde_json::to_value(
+                kernel.pending_follow_ups_for_subject(chat::TENANT, chat::SUBJECT, 100)?,
+            )?);
+        }
+        ClientCommand::ScheduleFollowUp {
+            id,
+            due_at_ms,
+            profile,
+            model,
+            text,
+        } => {
+            if text.trim().is_empty() || text.len() > 16_000 {
+                return Err("跟进内容应在 1 到 16000 字节之间。".into());
+            }
+            let grant = match (profile, model) {
+                (Some(profile), Some(model)) => Selection { profile, model }.grant()?,
+                (None, None) => team::publish_grant(),
+                _ => return Err("缺少跟进使用的模型。".into()),
+            };
+            let state = kernel.schedule_follow_up(
+                &chat::context(&id)?,
+                &FollowUp {
+                    source: "desktop".into(),
+                    event_id: id,
+                    due_at_ms,
+                    goal: text,
+                    grants: vec![grant],
+                },
+            )?;
+            scheduler.wake_follow_ups();
+            return Ok(serde_json::to_value(state)?);
+        }
+        ClientCommand::CancelFollowUp {
+            conversation,
+            source,
+            event_id,
+        } => {
+            let state =
+                kernel.cancel_follow_up(&chat::context(&conversation)?, &source, &event_id)?;
+            scheduler.wake_follow_ups();
+            return Ok(serde_json::to_value(state)?);
+        }
+        ClientCommand::Collaborate { command_id } => {
+            let ctx = chat::context(&command_id)?;
+            let task = kernel.submit_in_context(
+                &ctx,
+                &command_id,
+                team::SAMPLE,
+                &team::grants(&ctx, None, Vec::new(), false)?,
+            )?;
+            scheduler.wake();
+            return Ok(serde_json::json!({"task":task}));
+        }
+        ClientCommand::Prioritize { target, urgent } => (target, Control::SetPriority { urgent }),
+        ClientCommand::ChangePlan { target, text } => {
+            if text.trim().is_empty() || text.len() > 16_000 {
+                return Err("请提供具体的新目标。".into());
+            }
+            owned_chat(kernel, &target.task)?;
+            (target, Control::Revise { goal: text })
+        }
         ClientCommand::Chat {
             command_id,
             conversation,
             profile,
             model,
+            anchor,
+            coordinated,
+            peer,
+            allow_follow_up,
             text,
         } => {
             if host.provider.is_none() {
@@ -148,12 +282,54 @@ fn handle(
                 return Err("每条消息限 24,000 UTF-8 字节，且不能为空。".into());
             }
             scheduler.health()?;
-            let task = kernel.submit_in_context(
-                &chat::context(&conversation)?,
-                &command_id,
-                &text,
-                &[Selection { profile, model }.grant()?],
-            )?;
+            let ctx = if let Some(anchor) = anchor {
+                let ctx = owned_chat(kernel, &anchor)?;
+                if ctx.conversation != conversation {
+                    return Err("目标会话已改变。".into());
+                }
+                ctx
+            } else {
+                chat::context(&conversation)?
+            };
+            let selection = Selection { profile, model };
+            if peer.len() > 8 {
+                return Err("每轮最多可选择八个协作对话。".into());
+            }
+            let grants = if coordinated {
+                let mut peers: Vec<AgentRoute> = Vec::new();
+                for id in peer {
+                    let snapshot = kernel.snapshot(&id)?;
+                    let target = snapshot
+                        .context
+                        .filter(chat::is_chat)
+                        .ok_or("找不到当前工作区的协作对话。")?;
+                    if target.conversation == ctx.conversation
+                        || peers.iter().any(|r| r.conversation == target.conversation)
+                    {
+                        return Err("请选择不同的协作对话。".into());
+                    }
+                    let grant = snapshot
+                        .grants
+                        .iter()
+                        .find(|g| g.tool == chat::TOOL || g.tool == team::PLAN)
+                        .ok_or(
+                            "选中的对话尚未使用模型服务。请先在该对话选择模型并发送一条消息。",
+                        )?;
+                    peers.push(AgentRoute {
+                        label: kernel.conversation_subject(&target)?,
+                        conversation: target.conversation,
+                        agent: target.agent,
+                        grants: vec![Grant {
+                            tool: chat::TOOL.into(),
+                            resource: grant.resource.clone(),
+                        }],
+                    });
+                }
+                team::grants(&ctx, Some(&selection), peers, allow_follow_up)?
+            } else {
+                vec![selection.grant()?]
+            };
+            let task = kernel.submit_in_context(&ctx, &command_id, &text, &grants)?;
             scheduler.wake();
             return Ok(serde_json::json!({"task":task}));
         }
@@ -222,8 +398,9 @@ fn handle(
                 }
                 turns.reverse();
             }
+            let inbox = kernel.inbox_for_subject(chat::TENANT, chat::SUBJECT, None, 100)?;
             return Ok(
-                serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns }),
+                serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns,"inbox":inbox }),
             );
         }
         ClientCommand::List => return Ok(serde_json::to_value(kernel.list()?)?),
@@ -279,4 +456,12 @@ fn handle(
     let receipt = kernel.control(&target.task, &target.command_id, target.version, change)?;
     scheduler.wake();
     Ok(serde_json::to_value(receipt)?)
+}
+
+fn owned_chat(kernel: &mut Kernel, id: &str) -> Result<TaskContext> {
+    kernel
+        .snapshot(id)?
+        .context
+        .filter(chat::is_chat)
+        .ok_or_else(|| "找不到当前工作区的对话。".into())
 }
