@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [build-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]

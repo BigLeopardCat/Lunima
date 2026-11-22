@@ -1,3 +1,4 @@
+mod client;
 mod oauth;
 
 use super::{Vault, json_response, now};
@@ -12,6 +13,10 @@ use uuid::Uuid;
 const MAIL: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const TOKEN: &str = "https://oauth2.googleapis.com/token";
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.";
+const BUNDLED_CLIENT: &str = include_str!(concat!(env!("OUT_DIR"), "/gmail-client.json"));
+pub(super) fn has_bundled_client() -> bool {
+    !BUNDLED_CLIENT.is_empty()
+}
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,50 +69,45 @@ pub(super) fn summary(vault: &Vault) -> Result<Value> {
     })).unwrap_or(Value::Null))
 }
 
-pub(super) fn save(vault: &Vault, file: Option<&str>, access: MailAccess) -> Result<()> {
+fn candidate(previous: Option<&Config>, file: Option<&str>, access: MailAccess) -> Result<Config> {
     if access.mailbox == Mailbox::None && !access.send {
         return Err("请至少选择一项 Gmail 能力。".into());
     }
-    let previous = vault.load::<Config>("gmail")?.map(|(_, c)| c);
-    let (id, secret) = if let Some(raw) = file {
-        if raw.len() > 65_536 {
-            return Err("OAuth 客户端文件过大。".into());
+    let client = if let Some(raw) = file {
+        client::parse(raw)?
+    } else if let Some(c) = previous {
+        client::DesktopClient {
+            client_id: c.client_id.clone(),
+            client_secret: c.client_secret.clone(),
         }
-        let parsed: Value =
-            serde_json::from_str(raw).map_err(|_| "请选择 Google Cloud 下载的桌面应用 JSON。")?;
-        let installed = &parsed["installed"];
-        let id = installed["client_id"]
-            .as_str()
-            .filter(|s| s.ends_with(".apps.googleusercontent.com"))
-            .ok_or("需要 Google Cloud 的桌面应用客户端 JSON。")?;
-        let secret = installed["client_secret"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("桌面客户端文件缺少 client_secret。")?;
-        (id.to_owned(), secret.to_owned())
+    } else if has_bundled_client() {
+        serde_json::from_str(BUNDLED_CLIENT)?
     } else {
-        let c = previous
-            .as_ref()
-            .ok_or("请先导入桌面应用 OAuth 客户端 JSON。")?;
-        (c.client_id.clone(), c.client_secret.clone())
+        return Err("此构建尚未配置 Lunima 的 Google 客户端，可选用自己的桌面应用客户端。".into());
     };
-    if previous
-        .as_ref()
-        .is_some_and(|c| c.client_id == id && c.client_secret == secret && c.access == access)
-    {
-        return Ok(());
+    Ok(Config {
+        client_id: client.client_id,
+        client_secret: client.client_secret,
+        access,
+        binding: Uuid::new_v4().to_string(),
+        email: None,
+        tokens: None,
+    })
+}
+
+pub(super) fn save(vault: &Vault, file: Option<&str>, access: MailAccess) -> Result<()> {
+    let previous = vault.load::<Config>("gmail")?;
+    let next = candidate(previous.as_ref().map(|(_, c)| c), file, access)?;
+    if let Some((revision, c)) = previous {
+        if c.client_id != next.client_id
+            || c.client_secret != next.client_secret
+            || c.access != access
+        {
+            vault.update("gmail", &revision, &next)?;
+        }
+    } else {
+        vault.insert("gmail", &next)?;
     }
-    vault.save(
-        "gmail",
-        &Config {
-            client_id: id,
-            client_secret: secret,
-            access,
-            binding: Uuid::new_v4().to_string(),
-            email: None,
-            tokens: None,
-        },
-    )?;
     Ok(())
 }
 

@@ -22,7 +22,10 @@ export default function Modal({ label, className, close, children }: {
   }
 
   return <dialog ref={ref} className={className} aria-label={label}
-    onCancel={e => { e.preventDefault(); close() }}
+    onCancel={e => {
+      if (e.target !== e.currentTarget) return
+      e.preventDefault(); close()
+    }}
     onPointerDown={e => { startedOutside.current = e.button === 0 && outside(e.clientX, e.clientY) }}
     onPointerCancel={() => { startedOutside.current = false }}
     onClick={e => {

@@ -41,7 +41,19 @@ pub(super) fn service(answer: &str) -> (String, thread::JoinHandle<(String, Stri
         (
             route.trim().into(),
             auth,
-            serde_json::from_slice(&body).unwrap(),
+            if body.is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&body).unwrap_or_else(|_| {
+                    Value::Object(
+                        url::form_urlencoded::parse(&body)
+                            .map(|(key, value)| {
+                                (key.into_owned(), Value::String(value.into_owned()))
+                            })
+                            .collect(),
+                    )
+                })
+            },
         )
     });
     (url, received)

@@ -91,7 +91,10 @@ pub enum Action {
         client_json: Option<String>,
         access: MailAccess,
     },
-    AuthorizeGmail,
+    AuthorizeGmail {
+        client_json: Option<String>,
+        access: Option<MailAccess>,
+    },
     Inbox,
     ModifyMessage {
         id: String,
@@ -141,7 +144,7 @@ fn now() -> u64 {
 
 fn status(vault: &Vault) -> Result<Value> {
     Ok(
-        json!({"qq": qq::summary(vault)?, "gmail": gmail::summary(vault)?, "models":models::summaries(vault)?}),
+        json!({"qq": qq::summary(vault)?, "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?}),
     )
 }
 
@@ -179,11 +182,19 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
             access,
         } => {
             activities.cancel(Provider::Gmail);
+            vault.remove("gmail_consent")?;
             gmail::save(&vault, client_json.as_deref(), access)?;
         }
-        Action::AuthorizeGmail => {
-            gmail::authorize(&vault, &http()?, activities.start(Provider::Gmail))?
-        }
+        Action::AuthorizeGmail {
+            client_json,
+            access,
+        } => gmail::authorize(
+            &vault,
+            &http()?,
+            client_json.as_deref(),
+            access,
+            activities.start(Provider::Gmail),
+        )?,
         Action::Inbox => return gmail::inbox(&vault, &http()?),
         Action::ModifyMessage { id, operation } => {
             return gmail::modify(&vault, &http()?, &id, operation);
@@ -192,9 +203,17 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
             return gmail::preview(&vault, &to, &subject, &body);
         }
         Action::SendMail { preview } => return gmail::send(&vault, &http()?, &preview),
-        Action::Cancel { provider } => activities.cancel(provider),
+        Action::Cancel { provider } => {
+            activities.cancel(provider);
+            if matches!(provider, Provider::Gmail) {
+                vault.remove("gmail_consent")?;
+            }
+        }
         Action::Disconnect { provider } => {
             activities.cancel(provider);
+            if matches!(provider, Provider::Gmail) {
+                vault.remove("gmail_consent")?;
+            }
             vault.remove(provider.key())?;
             if matches!(provider, Provider::Gmail) {
                 vault.remove("mail_preview")?;

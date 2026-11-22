@@ -74,6 +74,7 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
   }
   async function loadInbox() { setInbox((await integrate<{ messages: MailRow[] }>({ action: 'inbox' })).messages) }
   const qq = state?.qq, gmail = state?.gmail
+  const canSignIn = Boolean(state?.gmail_default_client || gmail || file)
   const inputChanged = Boolean(file) || access.mailbox !== gmail?.access.mailbox || access.send !== gmail?.access.send
   const qqChanged = Boolean(secret) || appId !== qq?.app_id
   const stop = () => { if (pending.current) void integrate({ action: 'cancel', provider: pending.current }).catch(e => setError(String(e))) }
@@ -125,23 +126,26 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
           </div>}
         </section>
         <section hidden={tab !== 'gmail'} aria-label="Gmail 设置">
-          <div className="provider-heading"><h3>Gmail</h3><span className={'connection-state' + (gmail?.authorized ? ' connected' : '')}>{gmail?.authorized ? '已授权' : gmail ? '待授权' : '未配置'}</span></div>
-          <p className="field-help">{gmail?.email ?? '导入已启用 Gmail API 的 Google Cloud 桌面应用客户端，然后用系统浏览器授权。'}</p>
+          <div className="provider-heading"><h3>Gmail</h3><span className={'connection-state' + (gmail?.authorized ? ' connected' : '')}>{gmail?.authorized ? '已连接' : '未登录'}</span></div>
+          <p className="field-help">{gmail?.email ?? '在系统浏览器选择 Google 账号，并授权 Lunima 访问邮箱。'}</p>
           <form onSubmit={e => { e.preventDefault(); void run(async () => {
             if (file && file.size > 65536) throw Error('OAuth 客户端文件过大。')
-            apply(await integrate<Connections>({ action: 'save_gmail', client_json: file ? await file.text() : null, access }))
-            clearFile(); setInbox(null); setPreview(null); setComposing(false); setNotice('Gmail 配置已保存。')
-          }) }}>
-            <label>OAuth 客户端 JSON<input type="file" accept=".json,application/json" ref={fileInput}
-              onChange={e => setFile(e.target.files?.[0] ?? null)}/></label>
-            <label>邮箱权限<select aria-label="邮箱权限" value={access.mailbox} onChange={e => setAccess({ ...access, mailbox: e.target.value as MailAccess['mailbox'] })}>
+            const raw = file ? await file.text() : null
+            setNotice('请在系统浏览器完成 Google 授权。')
+            const next = await integrate<Connections>({ action: 'authorize_gmail', client_json: raw, access })
+            apply(next); clearFile(); setInbox(null); setPreview(null); setDraft(emptyMail); setComposing(false); setNotice('Google 账号已连接。')
+          }, 'gmail') }}>
+            <label>邮箱权限<select disabled={busy} aria-label="邮箱权限" value={access.mailbox} onChange={e => setAccess({ ...access, mailbox: e.target.value as MailAccess['mailbox'] })}>
               <option value="read">读取收件箱</option><option value="manage">读取与整理邮件</option><option value="none">关闭邮箱读取</option></select></label>
-            <label className="check-field"><input type="checkbox" checked={access.send} onChange={e => setAccess({ ...access, send: e.target.checked })}/>允许核对后代发邮件</label>
-            <div className="settings-actions"><button disabled={busy || !state || (!file && !gmail) || !inputChanged || (access.mailbox === 'none' && !access.send)}>保存 Gmail 配置</button>
-              <button type="button" className="primary" disabled={busy || !gmail || inputChanged} onClick={() => void run(async () => {
-                setNotice('请在系统浏览器完成授权。')
-                apply(await integrate<Connections>({ action: 'authorize_gmail' })); setInbox(null); setPreview(null); setNotice('Gmail 授权成功。')
-              }, 'gmail')}>{gmail?.authorized ? '重新授权' : '授权 Gmail'}</button></div>
+            <label className="check-field"><input type="checkbox" disabled={busy} checked={access.send} onChange={e => setAccess({ ...access, send: e.target.checked })}/>允许核对后代发邮件</label>
+            <div className="settings-actions"><button className="primary" disabled={busy || !canSignIn || (access.mailbox === 'none' && !access.send)}>
+              {gmail?.authorized ? '重新授权 Google 账号' : '使用 Google 账号登录'}</button></div>
+            {state && !canSignIn && <p className="client-hint">此安装包尚未提供 Lunima 的 Google 客户端。可在下方选择自己的桌面应用客户端。</p>}
+            <details className="gmail-client"><summary>自定义 OAuth 客户端</summary>
+              <label>OAuth 客户端 JSON<input type="file" disabled={busy} accept=".json,application/json" ref={fileInput}
+                onChange={e => { const selected = e.target.files?.[0]; if (selected) setFile(selected) }}/></label>
+              {gmail && <small>已保存的客户端：{gmail.client_id}</small>}
+            </details>
           </form>
           {gmail?.authorized && !inputChanged && <div className="connection-tools"><h4>邮箱操作</h4><div className="settings-actions">
             {gmail.access.mailbox !== 'none' && <button disabled={busy} onClick={() => void run(loadInbox)}>查看最近邮件</button>}

@@ -9,6 +9,7 @@ export interface Connections {
   models: ModelProfile[]
   qq: { app_id: string; verified_at: number | null } | null
   gmail: { client_id: string; access: MailAccess; email: string | null; authorized: boolean } | null
+  gmail_default_client: boolean
 }
 export type MailRow = { id: string; from: string; subject: string; unread: boolean }
 export type MailDraft = { to: string; subject: string; body: string }
@@ -17,7 +18,8 @@ export type MailPreview = MailDraft & { id: string; from: string }
 type Command =
   | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] | null }
   | { action: 'remove_model' | 'discover_models'; id: string }
-  | { action: 'status' | 'verify_qq' | 'authorize_gmail' | 'inbox' }
+  | { action: 'status' | 'verify_qq' | 'inbox' }
+  | { action: 'authorize_gmail'; client_json: string | null; access: MailAccess }
   | { action: 'save_qq'; app_id: string; secret: string }
   | { action: 'try_qq'; phrase: string }
   | { action: 'save_gmail'; client_json: string | null; access: MailAccess }

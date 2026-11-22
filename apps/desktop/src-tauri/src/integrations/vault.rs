@@ -48,7 +48,22 @@ impl Vault {
         Ok(())
     }
 
-    /// A late network result must never resurrect a disconnected or replaced account.
+    /// Insert only when another session has not created this connection.
+    pub fn insert(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        if self.0.execute(
+            "INSERT INTO secrets VALUES(?1,?2,?3) ON CONFLICT(name) DO NOTHING",
+            params![
+                name,
+                Uuid::new_v4().to_string(),
+                crypt(&serde_json::to_vec(value)?, true)?
+            ],
+        )? == 0
+        {
+            return Err("连接已更改，请重试。".into());
+        }
+        Ok(())
+    }
+
     pub fn update(&self, name: &str, previous: &str, value: &impl Serialize) -> Result<String> {
         let revision = Uuid::new_v4().to_string();
         if self.0.execute(
@@ -69,6 +84,42 @@ impl Vault {
     pub fn remove(&self, name: &str) -> Result<()> {
         self.0
             .execute("DELETE FROM secrets WHERE name=?1", [name])?;
+        Ok(())
+    }
+
+    pub fn begin_gmail_consent(&self) -> Result<String> {
+        let attempt = Uuid::new_v4().to_string();
+        self.0.execute(
+            "INSERT INTO secrets VALUES('gmail_consent',?1,X'') ON CONFLICT(name)
+            DO UPDATE SET revision=excluded.revision",
+            [&attempt],
+        )?;
+        Ok(attempt)
+    }
+
+    pub fn end_gmail_consent(
+        &self,
+        attempt: &str,
+        revision: Option<&str>,
+        config: Option<&impl Serialize>,
+    ) -> Result<()> {
+        let tx = self.0.unchecked_transaction()?;
+        let current = tx.execute(
+            "DELETE FROM secrets WHERE name='gmail_consent' AND revision=?1",
+            [attempt],
+        )?;
+        if let Some(config) = config {
+            if current == 0 {
+                return Err("该次 Google 登录已经取消或被替换。".into());
+            }
+            match revision {
+                Some(previous) => {
+                    self.update("gmail", previous, config)?;
+                }
+                None => self.insert("gmail", config)?,
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

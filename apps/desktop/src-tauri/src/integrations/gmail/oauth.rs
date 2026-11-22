@@ -1,4 +1,6 @@
-use super::{Config, TOKEN, Tokens, Vault, json_response, now, required};
+use super::{
+    Config, MailAccess, Mailbox, TOKEN, Tokens, Vault, candidate, json_response, now, required,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use lunima_local::Result;
 use reqwest::blocking::Client;
@@ -16,9 +18,62 @@ use uuid::Uuid;
 pub(crate) fn authorize(
     vault: &Vault,
     http: &Client,
+    client_json: Option<&str>,
+    access: Option<MailAccess>,
     active: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    let (revision, mut config) = vault.get::<Config>("gmail")?;
+    connect(vault, client_json, access, &active, |config| {
+        authenticate(
+            config,
+            http,
+            &active,
+            open_browser,
+            TOKEN,
+            "https://openidconnect.googleapis.com/v1/userinfo",
+        )
+    })
+}
+
+fn connect(
+    vault: &Vault,
+    file: Option<&str>,
+    access: Option<MailAccess>,
+    active: &impl Fn() -> Result<()>,
+    consent: impl FnOnce(&mut Config) -> Result<()>,
+) -> Result<()> {
+    let previous = vault.load::<Config>("gmail")?;
+    let saved = previous.as_ref().map(|(_, c)| c);
+    let access = access
+        .or_else(|| saved.map(|c| c.access))
+        .unwrap_or(MailAccess {
+            mailbox: Mailbox::Read,
+            send: false,
+        });
+    let mut config = candidate(saved, file, access)?;
+    active()?;
+    let attempt = vault.begin_gmail_consent()?;
+    let result = active()
+        .and_then(|()| consent(&mut config))
+        .and_then(|()| active());
+    if let Err(e) = result {
+        vault.end_gmail_consent(&attempt, None, None::<&Config>)?;
+        return Err(e);
+    }
+    vault.end_gmail_consent(
+        &attempt,
+        previous.as_ref().map(|(revision, _)| revision.as_str()),
+        Some(&config),
+    )
+}
+
+fn authenticate(
+    config: &mut Config,
+    http: &Client,
+    active: &impl Fn() -> Result<()>,
+    open: impl FnOnce(&str) -> Result<()>,
+    token_url: &str,
+    user_url: &str,
+) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let redirect = format!("http://{}/oauth/callback", listener.local_addr()?);
     let state = Uuid::new_v4().simple().to_string();
@@ -35,13 +90,13 @@ pub(crate) fn authorize(
         ("code_challenge_method", "S256"),
         ("scope", &scopes.join(" ")),
         ("access_type", "offline"),
-        ("prompt", "consent"),
+        ("prompt", "select_account consent"),
     ]);
-    open_browser(url.as_str())?;
-    let code = callback(&listener, &state, &active)?;
+    open(url.as_str())?;
+    let code = callback(&listener, &state, active)?;
     active()?;
     let value = json_response(
-        http.post(TOKEN).form(&[
+        http.post(token_url).form(&[
             ("client_id", &*config.client_id),
             ("client_secret", &config.client_secret),
             ("code", &code),
@@ -60,11 +115,7 @@ pub(crate) fn authorize(
         return Err("Google 未授予所选邮箱能力，请调整能力或重新授权。".into());
     }
     let bearer = required(&value, "access_token")?;
-    let user = json_response(
-        http.get("https://openidconnect.googleapis.com/v1/userinfo")
-            .bearer_auth(bearer),
-        "Google 账号",
-    )?;
+    let user = json_response(http.get(user_url).bearer_auth(bearer), "Google 账号")?;
     let email = required(&user, "email")?;
     if user["email_verified"] != true || !super::single_address(email) {
         return Err("Google 未返回已验证邮箱。".into());
@@ -75,9 +126,6 @@ pub(crate) fn authorize(
         refresh: required(&value, "refresh_token")?.into(),
         expires_at: now() + value["expires_in"].as_u64().unwrap_or(0),
     });
-    config.binding = Uuid::new_v4().to_string();
-    active()?;
-    vault.update("gmail", &revision, &config)?;
     Ok(())
 }
 
@@ -165,6 +213,78 @@ fn parse_callback(line: &str, state: &str) -> Option<Result<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn browser_consent_commits_only_verified_grants_and_preserves_an_existing_login() -> Result<()>
+    {
+        use crate::integrations::{http, tests::service};
+        use std::{collections::HashMap, net::TcpStream};
+        let temp = tempfile::tempdir()?;
+        let vault = Vault::open(temp.path())?;
+        let http = http()?;
+        let raw = r#"{"installed":{"client_id":"lunima-test.apps.googleusercontent.com","client_secret":"fixture"}}"#;
+        let (token, request) = service(
+            r#"{"access_token":"a","refresh_token":"r","expires_in":3600,"scope":"https://www.googleapis.com/auth/gmail.readonly"}"#,
+        );
+        let (user, profile) = service(r#"{"email":"test@example.org","email_verified":true}"#);
+        let mut challenge = String::new();
+        connect(&vault, Some(raw), None, &|| Ok(()), |c| {
+            authenticate(
+                c,
+                &http,
+                &|| Ok(()),
+                |url| {
+                    let url = Url::parse(url)?;
+                    assert_eq!(
+                        url.origin().ascii_serialization(),
+                        "https://accounts.google.com"
+                    );
+                    let q: HashMap<_, _> = url.query_pairs().collect();
+                    assert_eq!(q["code_challenge_method"], "S256");
+                    assert_eq!(q["client_id"], "lunima-test.apps.googleusercontent.com");
+                    assert!(!q.contains_key("client_secret"));
+                    assert!(!q["scope"].contains("gmail.send"));
+                    challenge = q["code_challenge"].to_string();
+                    let back = Url::parse(&q["redirect_uri"])?;
+                    assert_eq!(back.host_str(), Some("127.0.0.1"));
+                    let mut socket = TcpStream::connect(("127.0.0.1", back.port().unwrap()))?;
+                    write!(
+                        socket,
+                        "GET {}?state={}&code=test HTTP/1.1\r\n\r\n",
+                        back.path(),
+                        q["state"]
+                    )?;
+                    Ok(())
+                },
+                &token,
+                &user,
+            )
+        })?;
+        assert_eq!(profile.join().unwrap().1, "Bearer a");
+        let form = request.join().unwrap().2;
+        assert_eq!(form["code"], "test");
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_str().unwrap())),
+            challenge
+        );
+        let summary = super::super::summary(&vault)?;
+        assert_eq!(summary["email"], "test@example.org");
+        assert!(
+            connect(
+                &vault,
+                None,
+                Some(MailAccess {
+                    mailbox: Mailbox::Manage,
+                    send: true
+                }),
+                &|| Ok(()),
+                |_| Err("cancelled by user".into())
+            )
+            .is_err()
+        );
+        assert_eq!(summary, super::super::summary(&vault)?);
+        Ok(())
+    }
     #[test]
     fn callback_requires_one_matching_state_and_one_code() {
         let parse = |line| parse_callback(line, "correct");
