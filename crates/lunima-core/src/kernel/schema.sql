@@ -43,6 +43,7 @@ CREATE INDEX IF NOT EXISTS actions_pending ON actions(task,version) WHERE output
 CREATE TABLE IF NOT EXISTS task_context (
     task TEXT PRIMARY KEY REFERENCES tasks(id), tenant TEXT NOT NULL, subject TEXT NOT NULL,
     conversation TEXT NOT NULL, agent TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_context_scope ON task_context(tenant,subject,conversation,agent);
 
 CREATE TABLE IF NOT EXISTS input_requests (
     /* insertion order */

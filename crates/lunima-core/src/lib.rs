@@ -60,6 +60,8 @@ pub struct Snapshot {
     pub goal: String,
     pub version: i64,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
     pub observations: Vec<Observation>,
     pub artifact: Option<String>,
     pub problem: Option<String>,
@@ -96,6 +98,18 @@ pub struct TaskSummary {
     pub goal: String,
     pub state: String,
     pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<TaskContext>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ContextEntry {
+    pub id: String,
+    pub goal: String,
+    pub state: String,
+    pub artifact: Option<String>,
+    pub problem: Option<String>,
+    pub grants: Vec<Grant>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

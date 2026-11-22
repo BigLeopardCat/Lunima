@@ -364,6 +364,30 @@ fn input_contract(db: &Database) -> Result<()> {
         text: text.into(),
     };
     // An authenticated session cannot read or answer a question owned by the other conversation.
+    assert!(k.history_in_context(&second, &a, 10).is_err());
+    let history = k.history_in_context(&second, &ready, 10)?;
+    assert_eq!(
+        history.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        [&b, &ready]
+    );
+    assert_eq!(k.history_in_context(&second, &b, 10)?.len(), 1);
+    assert_eq!(k.history_in_context(&second, &ready, 1)?[0].id, ready);
+    for other in [
+        TaskContext {
+            tenant: "different".into(),
+            ..second.clone()
+        },
+        TaskContext {
+            subject: "different".into(),
+            ..second.clone()
+        },
+        TaskContext {
+            agent: "different".into(),
+            ..second.clone()
+        },
+    ] {
+        assert!(k.history_in_context(&other, &ready, 10).is_err());
+    }
     assert!(k.snapshot_in_context(&second, &a).is_err());
     assert!(
         k.control_in_context(&second, &a, "reply", 1, reply(&qa.id, "other"))

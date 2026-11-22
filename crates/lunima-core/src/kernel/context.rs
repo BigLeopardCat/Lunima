@@ -77,6 +77,25 @@ impl Kernel {
         self.authorize(context, id)?;
         self.snapshot(id)
     }
+    /// Read a bounded history through an authorized task, oldest first.
+    pub fn history_in_context(
+        &self,
+        ctx: &TaskContext,
+        through: &str,
+        limit: i64,
+    ) -> Result<Vec<crate::ContextEntry>> {
+        self.authorize(ctx, through)?;
+        let mut rows = self.db.all(
+            "SELECT t.id,t.goal,t.state,t.artifact,t.problem,t.grants FROM task_context c JOIN tasks t ON t.id=c.task
+             WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
+               AND t.rowid<=(SELECT rowid FROM tasks WHERE id=?5) ORDER BY t.rowid DESC LIMIT ?6",
+            params![ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, through, limit.clamp(1,100)],
+            |r| Ok(crate::ContextEntry { id:r.get(0)?, goal:r.get(1)?, state:r.get(2)?, artifact:r.get(3)?,
+                problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)? }),
+        )?;
+        rows.reverse();
+        Ok(rows)
+    }
     pub fn event_page_in_context(
         &self,
         context: &TaskContext,

@@ -171,7 +171,8 @@ impl Kernel {
 
     pub fn list(&self) -> Result<Vec<TaskSummary>> {
         self.db.all(
-            "SELECT id,goal,state,version FROM tasks ORDER BY rowid DESC",
+            "SELECT t.id,t.goal,t.state,t.version,c.tenant,c.subject,c.conversation,c.agent FROM tasks t
+             LEFT JOIN task_context c ON c.task=t.id ORDER BY t.rowid DESC",
             params![],
             |r| {
                 Ok(TaskSummary {
@@ -179,6 +180,10 @@ impl Kernel {
                     goal: r.get(1)?,
                     state: r.get(2)?,
                     version: r.get(3)?,
+                    context: match r.get::<Option<String>>(4)? {
+                        Some(tenant) => Some(TaskContext { tenant, subject:r.get(5)?, conversation:r.get(6)?, agent:r.get(7)? }),
+                        None => None,
+                    },
                 })
             },
         )
@@ -187,7 +192,7 @@ impl Kernel {
     pub fn snapshot(&mut self, id: &str) -> Result<Snapshot> {
         let tx = self.db.read()?;
         let mut task = tx.one(
-            "SELECT id,goal,version,state,observations,artifact,problem FROM tasks WHERE id=?1",
+            "SELECT id,goal,version,state,observations,artifact,problem,grants FROM tasks WHERE id=?1",
             params![id],
             |r| {
                 Ok(Snapshot {
@@ -198,6 +203,7 @@ impl Kernel {
                     observations: serde_json::from_str(&r.get::<String>(4)?)?,
                     artifact: r.get(5)?,
                     problem: r.get(6)?,
+                    grants: serde_json::from_str(&r.get::<String>(7)?)?,
                     context: None,
                     cursor: 0,
                     pending_receipts: Vec::new(),
