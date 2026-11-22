@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::path::Path;
 use uuid::Uuid;
 
+mod agents;
 mod context;
 mod control;
 mod delivery;
@@ -172,7 +173,8 @@ impl Kernel {
     pub fn snapshot(&mut self, id: &str) -> Result<Snapshot> {
         let tx = self.db.read()?;
         let mut task = tx.one(
-            "SELECT id,goal,version,state,observations,artifact,problem,grants FROM tasks WHERE id=?1",
+            "SELECT t.id,t.goal,t.version,t.state,t.observations,t.artifact,t.problem,t.grants,u.task
+             FROM tasks t LEFT JOIN urgent_tasks u ON u.task=t.id WHERE t.id=?1",
             params![id],
             |r| {
                 Ok(Snapshot {
@@ -184,12 +186,16 @@ impl Kernel {
                     artifact: r.get(5)?,
                     problem: r.get(6)?,
                     grants: serde_json::from_str(&r.get::<String>(7)?)?,
+                    urgent: r.get::<Option<String>>(8)?.is_some(),
                     context: None,
                     cursor: 0,
                     pending_receipts: Vec::new(),
                     delivery: None,
                     answers: Vec::new(),
                     input_requests: Vec::new(),
+                    delegates: Vec::new(),
+                    requested_by: None,
+                    progress: None,
                 })
             },
         )?;
@@ -210,6 +216,19 @@ impl Kernel {
         )?;
         task.delivery = delivery::get(&tx, id, task.version)?;
         task.input_requests = input::list(&tx, id, task.version)?;
+        task.delegates = agents::replies(&tx, id, task.version)?;
+        task.requested_by = tx.optional(
+            "SELECT parent FROM agent_requests WHERE child=?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if task.state == "running" {
+            task.progress = tx.optional(
+                "SELECT text FROM task_progress WHERE task=?1 AND version=?2",
+                params![id, task.version],
+                |r| r.get(0),
+            )?;
+        }
         task.answers = tx.all(
             "SELECT detail FROM events WHERE task=?1 AND kind='answered' ORDER BY sequence",
             params![id],
@@ -248,11 +267,7 @@ impl Kernel {
 
     /// Advance a manually driven, single-owner kernel by one step. Use Runtime for concurrent hosting.
     pub fn tick(&mut self, model: &impl Model, host: &impl Host) -> Result<bool> {
-        let id: Option<String> = self.db.optional(
-            "SELECT id FROM tasks WHERE state IN ('accepted','running') ORDER BY rowid LIMIT 1",
-            params![],
-            |r| r.get(0),
-        )?;
+        let id = self.ready(0, 1)?.into_iter().next().map(|(_, id)| id);
         let Some(id) = id else {
             return Ok(false);
         };
@@ -261,7 +276,10 @@ impl Kernel {
     }
 
     fn step(&mut self, id: &str, model: &impl Model, host: &impl Host) -> Result<()> {
-        let task = self.snapshot(id)?;
+        let mut task = self.snapshot(id)?;
+        if task.state == "waiting" && self.resume_agents(&task)? {
+            task = self.snapshot(id)?;
+        }
         if !matches!(task.state.as_str(), "accepted" | "running") {
             return Ok(());
         }
@@ -323,6 +341,7 @@ impl Kernel {
                 Decision::Act(action) => (action, None),
                 Decision::RequestDelivery(request) => return self.request_delivery(&task, request),
                 Decision::RequestInput(question) => return self.request_input(&task, &question),
+                Decision::Delegate(questions) => return self.delegate(&task, &questions),
             }
         };
         let Some(operation) = self.dispatch(&task, &action, retry)? else {
@@ -496,5 +515,15 @@ fn insert_task(
 fn event(db: &Db, task: &str, kind: &str, detail: &str) -> Result<()> {
     db.execute("INSERT INTO events(task,sequence,kind,detail) SELECT ?1,COALESCE(MAX(sequence),0)+1,?2,?3 FROM events WHERE task=?1",
         params![task, kind, detail])?;
+    if matches!(
+        kind,
+        "agent_received" | "agent_replies_received" | "follow_up_fired" | "input_requested"
+    ) {
+        db.execute(
+            "INSERT INTO inbox_events(task,sequence) SELECT e.task,MAX(e.sequence) FROM events e
+            JOIN task_context c ON c.task=e.task WHERE e.task=?1 GROUP BY e.task",
+            params![task],
+        )?;
+    }
     Ok(())
 }

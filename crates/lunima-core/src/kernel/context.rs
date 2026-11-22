@@ -38,6 +38,58 @@ impl TaskContext {
 }
 
 impl Kernel {
+    /// Publish a partial response for the current dispatched action. Partial text is never a completion receipt.
+    pub fn report_progress(
+        &mut self,
+        ctx: &TaskContext,
+        task: &str,
+        version: i64,
+        operation: &str,
+        text: &str,
+    ) -> Result<bool> {
+        self.authorize(ctx, task)?;
+        if text.len() > 64_000 {
+            return Err("progress exceeds 64,000 bytes".into());
+        }
+        let tx = self.db.write(Some(task), None)?;
+        if !tx.exists("SELECT 1 FROM tasks t JOIN actions a ON a.task=t.id AND a.version=t.version
+            WHERE t.id=?1 AND t.version=?2 AND t.state='running' AND a.operation=?3 AND a.output IS NULL",params![task,version,operation])? {return Ok(false);}
+        tx.execute(
+            "INSERT INTO task_progress(task,version,text) VALUES(?1,?2,?3)
+            ON CONFLICT(task) DO UPDATE SET version=excluded.version,text=excluded.text",
+            params![task, version, text],
+        )?;
+        super::event(&tx, task, "progress", &text.len().to_string())?;
+        tx.commit()?;
+        Ok(true)
+    }
+    /// Host-facing inbox for an authenticated principal across their conversations.
+    pub fn inbox_for_subject(
+        &self,
+        tenant: &str,
+        subject: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<crate::InboxEvent>> {
+        self.db.all("SELECT i.rowid,i.task,i.sequence,c.conversation,c.agent,e.kind,t.goal,i.seen
+          FROM inbox_events i JOIN task_context c ON c.task=i.task JOIN events e ON e.task=i.task AND e.sequence=i.sequence
+          JOIN tasks t ON t.id=i.task WHERE c.tenant=?1 AND c.subject=?2 AND i.rowid<?3 ORDER BY i.rowid DESC LIMIT ?4",
+          params![tenant,subject,before.unwrap_or(i64::MAX),limit.clamp(1,200)], |r|Ok(crate::InboxEvent{cursor:r.get(0)?,task:r.get(1)?,sequence:r.get(2)?,
+          conversation:r.get(3)?,agent:r.get(4)?,kind:r.get(5)?,subject:r.get(6)?,read:r.get::<i64>(7)?!=0}))
+    }
+    pub fn read_notification(&mut self, ctx: &TaskContext, id: &str, sequence: i64) -> Result<()> {
+        self.authorize(ctx, id)?;
+        let tx = self.db.write(Some(id), None)?;
+        if tx.execute(
+            "UPDATE inbox_events SET seen=1 WHERE task=?1 AND sequence=?2 AND seen=0",
+            params![id, sequence],
+        )? != 0
+        {
+            super::event(&tx, id, "notification_read", &sequence.to_string())?;
+        }
+        tx.commit()
+    }
+
     pub fn submit_in_context(
         &mut self,
         context: &TaskContext,
@@ -77,6 +129,12 @@ impl Kernel {
         self.authorize(context, id)?;
         self.snapshot(id)
     }
+    /// The same opening subject a host can present in a conversation picker.
+    pub fn conversation_subject(&self, ctx: &TaskContext) -> Result<Option<String>> {
+        self.db.optional("SELECT SUBSTR(t.goal,1,80) FROM tasks t JOIN task_context c ON c.task=t.id
+            WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4 ORDER BY t.rowid LIMIT 1",
+            params![ctx.tenant,ctx.subject,ctx.conversation,ctx.agent], |r| r.get(0))
+    }
     /// Read a bounded history through an authorized task, oldest first.
     pub fn history_in_context(
         &self,
@@ -86,12 +144,14 @@ impl Kernel {
     ) -> Result<Vec<crate::ContextEntry>> {
         self.authorize(ctx, through)?;
         let mut rows = self.db.all(
-            "SELECT t.id,t.goal,t.state,t.artifact,t.problem,t.grants FROM task_context c JOIN tasks t ON t.id=c.task
+            "SELECT t.id,t.goal,t.state,t.artifact,t.problem,t.grants,
+               CASE WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END
+             FROM task_context c JOIN tasks t ON t.id=c.task LEFT JOIN follow_ups f ON f.task=t.id LEFT JOIN agent_requests a ON a.child=t.id
              WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
                AND t.rowid<=(SELECT rowid FROM tasks WHERE id=?5) ORDER BY t.rowid DESC LIMIT ?6",
             params![ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, through, limit.clamp(1,100)],
             |r| Ok(crate::ContextEntry { id:r.get(0)?, goal:r.get(1)?, state:r.get(2)?, artifact:r.get(3)?,
-                problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)? }),
+                problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)?, origin:r.get(6)? }),
         )?;
         rows.reverse();
         Ok(rows)

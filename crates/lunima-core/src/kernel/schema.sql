@@ -61,3 +61,17 @@ CREATE TABLE IF NOT EXISTS follow_ups (
     task TEXT UNIQUE REFERENCES tasks(id),
     CHECK ((state='fired' AND task IS NOT NULL) OR (state<>'fired' AND task IS NULL)));
 CREATE INDEX IF NOT EXISTS follow_ups_due ON follow_ups(due_at_ms) WHERE state='scheduled';
+
+CREATE TABLE IF NOT EXISTS agent_requests (
+    child TEXT PRIMARY KEY REFERENCES tasks(id), parent TEXT NOT NULL REFERENCES tasks(id),
+    version BIGINT NOT NULL, pending BIGINT NOT NULL, question TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS agent_requests_parent ON agent_requests(parent,version,pending);
+CREATE INDEX IF NOT EXISTS agent_requests_waiting ON agent_requests(parent) WHERE pending=1;
+CREATE TABLE IF NOT EXISTS urgent_tasks (task TEXT PRIMARY KEY REFERENCES tasks(id));
+CREATE TABLE IF NOT EXISTS task_progress (
+    task TEXT PRIMARY KEY REFERENCES tasks(id), version BIGINT NOT NULL, text TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS inbox_events (
+    /* insertion order */
+    task TEXT NOT NULL, sequence BIGINT NOT NULL, seen BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY(task,sequence), FOREIGN KEY(task,sequence) REFERENCES events(task,sequence));

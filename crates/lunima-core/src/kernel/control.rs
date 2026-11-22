@@ -1,4 +1,4 @@
-use super::{Kernel, delivery, event, input, storage::params};
+use super::{Kernel, agents, delivery, event, input, storage::params};
 use crate::{Control, ControlReceipt, Result};
 
 impl Kernel {
@@ -54,6 +54,20 @@ impl Kernel {
         }
         let active = matches!(state.as_str(), "accepted" | "running" | "waiting");
         let kind = match &change {
+            Control::SetPriority { urgent } => {
+                if !active {
+                    return Err("only active tasks can be reprioritized".into());
+                }
+                if *urgent {
+                    tx.execute(
+                        "INSERT INTO urgent_tasks(task) VALUES(?1) ON CONFLICT(task) DO NOTHING",
+                        params![task],
+                    )?;
+                } else {
+                    tx.execute("DELETE FROM urgent_tasks WHERE task=?1", params![task])?;
+                }
+                "priority_changed"
+            }
             Control::Revise { goal } | Control::ReviseDelivery { goal, .. } => {
                 if !active {
                     return Err(format!("cannot revise a {state} task").into());
@@ -62,7 +76,10 @@ impl Kernel {
                     return Err("goal must not be empty".into());
                 }
                 let withdrew_question = input::withdraw(&tx, task, version)?;
-                if (delivery::invalidate(&tx, task, version)? || withdrew_question)
+                let withdrew_peers = agents::withdraw(&tx, task, version)?;
+                if (delivery::invalidate(&tx, task, version)?
+                    || withdrew_question
+                    || withdrew_peers)
                     && state == "waiting"
                 {
                     state = "running".into();
@@ -93,6 +110,7 @@ impl Kernel {
                 state = "cancelled".into();
                 delivery::invalidate(&tx, task, version)?;
                 input::withdraw(&tx, task, version)?;
+                agents::withdraw(&tx, task, version)?;
                 tx.execute(
                     "UPDATE tasks SET state=?2,problem=NULL WHERE id=?1",
                     params![task, state],

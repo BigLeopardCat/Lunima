@@ -29,20 +29,10 @@ struct Queue {
 impl Queue {
     fn claim(&mut self) -> Result<Option<String>> {
         let (owner, _lock) = self.owner.as_ref().ok_or("scheduler stopped")?;
-        for sql in [
-            "SELECT rowid,id FROM tasks WHERE state IN ('accepted','running') AND rowid>?1 ORDER BY rowid LIMIT ?2",
-            "SELECT rowid,id FROM tasks WHERE state IN ('accepted','running') AND rowid<=?1 ORDER BY rowid LIMIT ?2",
-        ] {
-            let rows = owner
-                .db
-                .all(sql, params![self.cursor, self.slots + 1], |r| {
-                    Ok((r.get::<i64>(0)?, r.get::<String>(1)?))
-                })?;
-            for (cursor, id) in rows {
-                if self.active.insert(id.clone()) {
-                    self.cursor = cursor;
-                    return Ok(Some(id));
-                }
+        for (cursor, id) in owner.ready(self.cursor, self.slots + 1)? {
+            if self.active.insert(id.clone()) {
+                self.cursor = cursor;
+                return Ok(Some(id));
             }
         }
         Ok(None)
@@ -53,6 +43,7 @@ struct Inner {
     queue: Mutex<Queue>,
     ready: Condvar,
     timer_changed: SyncSender<()>,
+    changes: (Mutex<u64>, Condvar),
 }
 struct Review<'a> {
     scheduler: &'a Scheduler,
@@ -68,11 +59,36 @@ impl Drop for Review<'_> {
 #[derive(Clone)]
 pub struct Scheduler(Arc<Inner>);
 impl Scheduler {
+    /// Wake event subscribers after the host commits a partial result.
+    pub fn changed(&self) {
+        let (generation, signal) = &self.0.changes;
+        let mut generation = generation.lock().unwrap();
+        *generation = generation.wrapping_add(1);
+        signal.notify_all();
+    }
+
+    /// Long-poll a persisted event cursor without occupying a model/tool worker.
+    pub fn wait_for_change(&self, session: &Kernel, after: i64, timeout: Duration) -> Result<i64> {
+        let (generation, signal) = &self.0.changes;
+        let before = *generation.lock().unwrap();
+        let current = session.change_cursor()?;
+        if current != after {
+            return Ok(current);
+        }
+        let guard = generation.lock().unwrap();
+        drop(
+            signal
+                .wait_timeout_while(guard, timeout, |g| *g == before)
+                .unwrap(),
+        );
+        session.change_cursor()
+    }
     /// Prompt a worker to discover newly runnable tasks.
     pub fn wake(&self) {
         // Pair the notification with the claim/wait transition to avoid lost wakeups.
         let _guard = self.0.queue.lock().unwrap();
         self.0.ready.notify_one();
+        self.changed();
     }
 
     /// Prompt the timer to reload its earliest deadline after scheduling or revocation.
@@ -87,6 +103,7 @@ impl Scheduler {
         }
         queue.stopped = true;
         self.0.ready.notify_all();
+        self.changed();
         self.wake_follow_ups();
     }
 
@@ -176,6 +193,7 @@ impl Scheduler {
             }
             q.active.remove(&id);
             self.0.ready.notify_one();
+            self.changed();
             result?;
         }
     }
@@ -209,6 +227,7 @@ impl Runtime {
             }),
             ready: Condvar::new(),
             timer_changed,
+            changes: (Mutex::new(0), Condvar::new()),
         }));
         let mut runtime = Self {
             scheduler,

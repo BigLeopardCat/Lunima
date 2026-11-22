@@ -39,6 +39,34 @@ pub struct Grant {
     pub resource: String,
 }
 
+/// A host-approved peer inbox and the tool grants available in that conversation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentRoute {
+    pub conversation: String,
+    pub agent: String,
+    /// Display name the host permits a coordinator to see when choosing a recipient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub grants: Vec<Grant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentQuestion {
+    pub conversation: String,
+    pub agent: String,
+    pub question: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AgentReply {
+    pub task: String,
+    pub agent: String,
+    pub conversation: String,
+    pub question: String,
+    pub state: String,
+    pub reply: Option<String>,
+}
+
 /// One host-authorized occurrence. Retries reuse its source, event ID and definition.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FollowUp {
@@ -94,6 +122,14 @@ pub struct Snapshot {
     /// Questions and human replies for this version, in the order asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_requests: Vec<InputRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegates: Vec<AgentReply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
+    #[serde(default)]
+    pub urgent: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,6 +165,8 @@ pub struct ContextEntry {
     pub artifact: Option<String>,
     pub problem: Option<String>,
     pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub origin: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -147,12 +185,36 @@ pub struct Event {
     pub detail: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct InboxEvent {
+    pub cursor: i64,
+    pub task: String,
+    pub sequence: i64,
+    pub conversation: String,
+    pub agent: String,
+    pub kind: String,
+    pub subject: String,
+    pub read: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ScheduledFollowUp {
+    pub conversation: String,
+    pub agent: String,
+    pub source: String,
+    pub event_id: String,
+    pub due_at_ms: i64,
+    pub goal: String,
+}
+
 pub enum Decision {
     Act(Action),
     Complete(String),
     RequestDelivery(DeliveryRequest),
     /// Ask the participant in the task's own conversation and release the worker.
     RequestInput(String),
+    /// Issue a batch of independent questions and resume once each peer has settled.
+    Delegate(Vec<AgentQuestion>),
 }
 
 pub trait Model {
@@ -198,6 +260,9 @@ pub enum Control {
         goal: String,
     },
     Cancel,
+    SetPriority {
+        urgent: bool,
+    },
     /// Release the optional pre-dispatch checkpoint for this task.
     Release,
     ReviseDelivery {

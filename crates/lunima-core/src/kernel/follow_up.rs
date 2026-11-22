@@ -67,6 +67,22 @@ fn receipt(db: &Db, key: &str) -> Result<FollowUpState> {
 }
 
 impl Kernel {
+    pub fn pending_follow_ups_for_subject(
+        &self,
+        tenant: &str,
+        subject: &str,
+        limit: i64,
+    ) -> Result<Vec<crate::ScheduledFollowUp>> {
+        let members = serde_json::to_string(&[tenant, subject])?;
+        let prefix = format!("{},", &members[..members.len() - 1]);
+        self.db.all("SELECT event_key,due_at_ms,goal FROM follow_ups WHERE state='scheduled'
+            AND substr(event_key,1,length(CAST(?1 AS TEXT)))=?1 ORDER BY due_at_ms,event_key LIMIT ?2",params![prefix,limit.clamp(1,200)],|row|{
+            let key:String=row.get(0)?;
+            let [_,_,conversation,agent,source,event_id]:[String;6]=serde_json::from_str(&key)?;
+            Ok(crate::ScheduledFollowUp{conversation,agent,source,event_id,due_at_ms:row.get(1)?,goal:row.get(2)?})
+        })
+    }
+
     /// Persist a one-shot trigger in its authenticated context without creating a task yet.
     /// Replaying the same definition returns its current receipt, including cancellation.
     pub fn schedule_follow_up(
