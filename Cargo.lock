@@ -2106,10 +2106,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "lunima"
+name = "lunima-core"
 version = "0.1.0"
 dependencies = [
- "clap",
  "fs2",
  "native-tls",
  "postgres",
@@ -2126,10 +2125,24 @@ name = "lunima-desktop"
 version = "0.2.0"
 dependencies = [
  "clap",
- "lunima",
+ "lunima-local",
  "serde_json",
  "tauri",
  "tauri-build",
+]
+
+[[package]]
+name = "lunima-local"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fs2",
+ "lunima-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

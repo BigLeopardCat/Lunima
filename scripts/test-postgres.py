@@ -33,10 +33,10 @@ def main():
         pg("pg_ctl", "-D", data, "-l", base / "postgres.log", "-o", f"-h 127.0.0.1 -p {port}", "-w", "start")
         try:
             env = {**os.environ, "LUNIMA_TEST_DATABASE_URL": f"postgres://lunima_test:{password}@127.0.0.1:{port}/postgres?sslmode=disable"}
-            subprocess.run(["cargo", "test", "--locked", "-p", "lunima", "--no-default-features", "--features", "postgres-store",
+            subprocess.run(["cargo", "test", "--locked", "-p", "lunima-core", "--no-default-features", "--features", "postgres-store",
                             "--test", "parallel", "--", "--ignored"], check=True, env=env, cwd=root)
             env["DATABASE_URL"] = env["LUNIMA_TEST_DATABASE_URL"]
-            subprocess.run(["cargo", "run", "--locked", "--example", "embedded", "--no-default-features",
+            subprocess.run(["cargo", "run", "--locked", "-p", "lunima-core", "--example", "embedded", "--no-default-features",
                             "--features", "postgres-store"], check=True, env=env, cwd=root)
         finally:
             pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")

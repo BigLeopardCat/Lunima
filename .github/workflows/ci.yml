@@ -51,6 +51,13 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.92.0 --profile minimal --component clippy
-      - run: cargo clippy --locked -p lunima --lib --no-default-features --features postgres-store -- -D warnings
-      - run: cargo test --locked -p lunima --no-default-features --features postgres-store --test parallel -- --ignored
-      - run: DATABASE_URL="$LUNIMA_TEST_DATABASE_URL" cargo run --locked --example embedded --no-default-features --features postgres-store
+      - name: Check the Core dependency boundary
+        run: |
+          base=$(cargo tree --locked -p lunima-core -e normal --prefix none)
+          pg=$(cargo tree --locked -p lunima-core --features postgres-store -e normal --prefix none)
+          if grep -E '^postgres v' <<< "$base" || grep -E '^(lunima-local|lunima-desktop|clap|tauri|rusqlite|libsqlite3-sys) v' <<< "$pg"; then
+            exit 1
+          fi
+      - run: cargo clippy --locked -p lunima-core --lib --no-default-features --features postgres-store -- -D warnings
+      - run: cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel -- --ignored
+      - run: DATABASE_URL="$LUNIMA_TEST_DATABASE_URL" cargo run --locked -p lunima-core --example embedded --no-default-features --features postgres-store

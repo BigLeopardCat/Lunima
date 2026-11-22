@@ -5,6 +5,9 @@ try {
     cargo fmt --all --check
     if ($LASTEXITCODE -ne 0) { throw 'Formatting differs. Run cargo fmt --all.' }
 
+    cargo check --locked -p lunima-core
+    if ($LASTEXITCODE -ne 0) { throw 'Standalone core check failed.' }
+
     cargo clippy --locked --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) { throw 'Clippy failed.' }
 
@@ -14,7 +17,7 @@ try {
         & (Join-Path $PSScriptRoot 'desktop.ps1') -BuildOnly
         cargo clippy --locked -p lunima-desktop --all-targets -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw 'Desktop Clippy failed.' }
-        npm run test:desktop --prefix frontend
+        npm run test:desktop --prefix apps/desktop
         if ($LASTEXITCODE -ne 0) { throw 'Desktop UI smoke test failed.' }
     }
 } finally {

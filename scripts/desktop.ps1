@@ -7,11 +7,11 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
 try {
-    if (-not (Test-Path -LiteralPath 'frontend/node_modules/.package-lock.json')) {
-        npm ci --prefix frontend --no-fund --no-audit
+    if (-not (Test-Path -LiteralPath 'apps/desktop/node_modules/.package-lock.json')) {
+        npm ci --prefix apps/desktop --no-fund --no-audit
         if ($LASTEXITCODE -ne 0) { throw 'Installing desktop dependencies failed.' }
     }
-    npm run build --prefix frontend
+    npm run build --prefix apps/desktop
     if ($LASTEXITCODE -ne 0) { throw 'Building the frontend failed.' }
     $flags = @('build', '--locked', '-p', 'lunima-desktop')
     $profile = 'debug'

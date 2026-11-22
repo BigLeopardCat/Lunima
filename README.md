@@ -12,14 +12,33 @@
 
 当前可以在 **Windows 桌面对话框**里委托灵越比较两份材料，打开带出处的私稿，追问判断依据，并决定是否写入本机共享目录。React 界面通过 Tauri 2 连接独立的 Rust 执行进程，SQLite 保存任务和回执。关闭窗口后任务继续，重开还能找到同一份草稿。当前模型使用固定响应。求职跟进与主动提出异议将随真实模型验证。[主体感验收用例](docs/coordination.md#主体感怎样验收)
 
+### 仓库入口
+
+| 组件 | 从这里开始 |
+| --- | --- |
+| [Lunima Core](crates/lunima-core) | Rust 模型与工具接口、任务状态、调度、取消和回执。使用 `sqlite` 或 `postgres-store` 启用持久执行 |
+| [本地宿主与 CLI](crates/lunima-local) | 独立执行进程、本机通信协议、固定模型和比较样例。命令行程序名为 `lunima` |
+| [Lunima Desktop](apps/desktop) | React 对话工作台和 Tauri 窗口。桌面与 CLI 共用本地宿主 |
+
+灵越跟进哪些话题、用什么语气提醒用户，由产品决定。Core 在工具派发前核验授权和任务状态。Web SDK 的首个接口将随实际网站接入确定，iOS 和 Android 属于后续官方应用。
+
 ### 嵌入网站后端
 
-灵越提供 Rust 工具循环、运行时调度和任务存储。桌面默认使用 SQLite。网站后端推荐启用 `postgres-store` 并关闭默认功能，直接把自己的 `Model` 和 `Host` 交给 `Runtime::start`。宿主从已认证的会话取得上下文，授予具体工具和资源，再通过独立的 `Kernel::session` 提交、查询或取消任务。网站负责 HTTP、登录、限流、连接池和部署。内核为每个数据库运行一个调度器，执行槽位由宿主设置。
+网站后端可直接依赖 `lunima-core`，推荐启用 `postgres-store`。例如，业务仓库与 Lunima 在同一父目录时，在业务项目的 `Cargo.toml` 中加入下面的依赖。
 
-客服工具示例会给退款工单打上 `billing` 分类。把 `DATABASE_URL` 指向专用的 PostgreSQL 示例库，即可运行下面的命令。[示例源码](examples/embedded.rs)
+```toml
+[dependencies]
+lunima-core = { path = "../Lunima/crates/lunima-core", features = ["postgres-store"] }
+```
+
+Core 默认只提供公共类型及模型、工具接口。启用存储后，可将自己的 `Model` 和 `Host` 交给 `Runtime::start`。宿主从已认证的会话取得上下文，授予具体工具和资源，再通过独立的 `Kernel::session` 提交、查询或取消任务。网站负责 HTTP、登录、限流、连接池和部署。内核为每个数据库运行一个调度器，执行槽位由宿主设置。
+
+原来从 `lunima` 导入内核类型的 Rust 项目，可以保留依赖键 `lunima`，在依赖声明里指定 `package = "lunima-core"` 和所需的存储特性。使用本地宿主的代码改从 `lunima_local::executor`、`lunima_local::protocol` 或 `lunima_local::sample` 导入。
+
+客服工具示例会给退款工单打上 `billing` 分类。把 `DATABASE_URL` 指向专用的 PostgreSQL 示例库，即可运行下面的命令。[示例源码](crates/lunima-core/examples/embedded.rs)
 
 ```powershell
-cargo run --locked --example embedded --no-default-features --features postgres-store
+cargo run --locked -p lunima-core --example embedded --features postgres-store
 ```
 
 示例输出任务编号和 `billing`。同一个宿主可以按任务上下文选择客服、自动化或其他工具。当前接口是同步 Rust API，异步服务器应从阻塞工作线程调用，模型和工具等待期间释放数据库事务。[执行与存储约定](docs/adr/0001-local-runtime.md)
@@ -36,7 +55,7 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 
 点「比较两份方案」，发送后打开草稿。点击稿内的来源可以查看当时读到的原文。私稿交付就算完成，拒绝附带的分享建议仍保留私稿。另开对话选择「生成并分享」，先核对目标路径和全文，再确认写入。拒绝这次交付会让委托等待改口或取消。
 
-要试并行，在「新对话」发送「慢速复核两份方案」，再开一个对话发送「慢速复核离线能力」。两项读取各模拟六秒服务延迟。切回第一项点「取消委托」，第二项会交付只含离线能力的私稿。自动验收读取宿主记录的实际调用起止时间，并检查取消后的事件和草稿文件。[桌面验收脚本](frontend/tests/desktop.mjs)
+要试并行，在「新对话」发送「慢速复核两份方案」，再开一个对话发送「慢速复核离线能力」。两项读取各模拟六秒服务延迟。切回第一项点「取消委托」，第二项会交付只含离线能力的私稿。自动验收读取宿主记录的实际调用起止时间，并检查取消后的事件和草稿文件。[桌面验收脚本](apps/desktop/tests/desktop.mjs)
 
 默认工作区在 `%LOCALAPPDATA%\dev.lunima.desktop\workspace`。私稿在 `drafts/`，已确认的副本在 `shared/`。也可以用 `./scripts/desktop.ps1 -Workspace D:\LunimaTrial` 指定独立目录。客户端和执行进程使用同一个可执行文件，无需单独启动服务。桌面对话框的样式改编自[泠月喵对话框](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/frontend/public/live2d-widgets/chat-ui.css)。
 
@@ -127,7 +146,7 @@ $task = (& $cli submit --command-id "$runId-submit" --pause-before-write | Conve
 
 ### 写入后中断与恢复
 
-运行 `cargo test --locked --test recovery` 可复验真实执行进程在草稿写完、SQLite 尚缺回执时被终止的场景。重启后，内核按原操作编号查询工具。查到原稿便关联它并完成任务；如果查询超时且重试可能重复写入，任务显示「结果待核实」，保留编号和证据。即使再次重启，这项写入也会继续等待。回执服务恢复后，运行 `lunima recheck <task> --operation <operation>` 核对原结果。[恢复用例](tests/recovery.rs)
+运行 `cargo test --locked --test recovery` 可复验真实执行进程在草稿写完、SQLite 尚缺回执时被终止的场景。重启后，内核按原操作编号查询工具。查到原稿便关联它并完成任务；如果查询超时且重试可能重复写入，任务显示「结果待核实」，保留编号和证据。即使再次重启，这项写入也会继续等待。回执服务恢复后，运行 `lunima recheck <task> --operation <operation>` 核对原结果。[恢复用例](crates/lunima-local/tests/recovery.rs)
 
 - [首个任务与验收](docs/first-workflow.md) 给出两份输入、改口前后的预期草稿，以及可重复的故障场景。
 - [任务运行约定](docs/task-lifecycle.md) 定义提交回执、目标修订、取消和工具结果在什么时刻生效。

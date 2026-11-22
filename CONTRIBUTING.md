@@ -20,7 +20,7 @@ PR 描述写明触发条件、用户可见的结果，以及实际运行的检�
 ## 代码风格与实现约定
 
 - Rust 遵循项目的 2024 edition 和 rustfmt 默认格式。运行 `cargo fmt --all` 整理代码。Clippy 检查库、命令行程序和测试。PowerShell 使用四个空格缩进，YAML 使用两个。
-- `src/lib.rs` 处理目标、授权、动作和回执，`src/control.rs` 处理修订、取消和暂停点放行。`src/sample.rs` 负责固定响应、材料及草稿格式。`src/main.rs` 负责进程、命令和传输。新增逻辑放在拥有该行为的模块。
+- `crates/lunima-core` 定义公开接口，`src/kernel/` 负责持久执行、授权和回执。`crates/lunima-local` 提供本地协议、样例工具和 CLI。`apps/desktop` 包含 React 前端及 `src-tauri` 窗口宿主。
 - 文件、数据库和外部输入的失败通过 `Result` 传递，在任务状态或 CLI 边界给出可定位的错误。任务状态和事件在同一事务提交，派发记录提交后再调用工具。重试沿用已记录的操作编号。
 
 ## 选择测试
@@ -33,13 +33,13 @@ PR 描述写明触发条件、用户可见的结果，以及实际运行的检�
 | 授权、事务、重复提交和恢复 | 用临时目录、真实 SQLite 和受控宿主调用内核，核对状态、事件及实际写入次数 |
 | 客户端退出、重连和演示输出 | 启动独立进程，按任务编号读取回执并打开落地文件。样例草稿的每条来源要能定位到原文小节 |
 
-基础交付与 Windows PowerShell 5.1 的中文输出由[工作流测试](tests/workflow.rs)覆盖。修改目标、取消、重发控制指令及迟到的工具回执由[任务控制测试](tests/task_controls.rs)覆盖。写入后的真实进程中断与人工核实由[恢复测试](tests/recovery.rs)覆盖。日常回归使用固定模型，真实模型的质量由[首个任务的验收材料](docs/first-workflow.md)单独复核。
+基础交付与 Windows PowerShell 5.1 的中文输出由[工作流测试](crates/lunima-local/tests/workflow.rs)覆盖。修改目标、取消、重发控制指令及迟到的工具回执由[任务控制测试](crates/lunima-local/tests/task_controls.rs)覆盖。写入后的真实进程中断与人工核实由[恢复测试](crates/lunima-local/tests/recovery.rs)覆盖。日常回归使用固定模型，真实模型的质量由[首个任务的验收材料](docs/first-workflow.md)单独复核。
 
-双槽重叠、单槽串行、取消隔离、重复命令和跨上下文交付在 SQLite 与 PostgreSQL 上使用同一组[运行时测试](tests/parallel.rs)。PostgreSQL 回归使用专用的空测试库。设置 `LUNIMA_TEST_DATABASE_URL` 后运行 `cargo test --locked --no-default-features --features postgres-store --test parallel -- --ignored`。本机已有 PostgreSQL 工具时也可运行 `python scripts/test-postgres.py --bin <PostgreSQL-bin目录>` 创建临时库并复验嵌入示例。
+双槽重叠、单槽串行、取消隔离、重复命令和跨上下文交付在 SQLite 与 PostgreSQL 上使用同一组[运行时测试](crates/lunima-core/tests/parallel.rs)。PostgreSQL 回归使用专用的空测试库。设置 `LUNIMA_TEST_DATABASE_URL` 后运行 `cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel -- --ignored`。本机已有 PostgreSQL 工具时也可运行 `python scripts/test-postgres.py --bin <PostgreSQL-bin目录>` 创建临时库并复验嵌入示例。
 
 ## 运行检查
 
-Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `frontend/package-lock.json` 锁定。首次在 `frontend/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
+Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `apps/desktop/package-lock.json` 锁定。首次在 `apps/desktop/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
 
 在仓库根目录运行以下命令，按顺序检查格式、Clippy 和 Cargo 测试，任何一项失败都会返回错误。
 
