@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { Copy, Minus, Moon, PanelLeft, Search, Square, Sun, X } from 'lucide-react'
+import { Copy, Minus, Moon, Search, Square, Sun, X } from 'lucide-react'
 
 const nativeWindow = getCurrentWindow()
-export default function WindowBar({ rail, toggleRail, search, error }: {
-  rail: boolean; toggleRail: () => void; search: () => void; error: (message: string) => void
+export default function WindowBar({ search, error }: {
+  search: () => void; error: (message: string) => void
 }) {
   const [maximized, setMaximized] = useState(false)
   const [light, setLight] = useState(() => localStorage.getItem('theme') === 'light')
@@ -22,7 +22,6 @@ export default function WindowBar({ rail, toggleRail, search, error }: {
   const handle = (operation: Promise<unknown>) => void operation.catch(e => error(String(e)))
   return <header className="window-bar" aria-label="窗口标题栏" data-tauri-drag-region>
     <div className="window-brand" data-tauri-drag-region><i className="moon"/><span>Lunima</span></div>
-    <button className="chrome-tool" title="切换侧栏" aria-label="会话列表" aria-expanded={rail} onClick={toggleRail}><PanelLeft size={16}/></button>
     <div className="drag-space" data-tauri-drag-region/>
     <button className="switcher-trigger" title="搜索或切换对话 (Ctrl+K)" onClick={search} aria-label="搜索对话">
       <Search size={14}/><span>搜索或切换对话</span><kbd>Ctrl K</kbd></button>

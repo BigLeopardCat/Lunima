@@ -6,8 +6,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { testWindow, stopTestExecutor } from './webview.mjs'
+import { testWindow, stopTestExecutor, callTestExecutor } from './webview.mjs'
 import { checkSettingsLayout, testConnections } from './connections.mjs'
+import { testTeam } from './team.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -211,7 +212,7 @@ try {
   await button('关闭文档').click()
   assert.equal((await readdir(path.join(workspace, 'drafts'))).length, existingDrafts.length + 2)
   console.log(JSON.stringify({ inputRequest: 'restored', otherConversation: 'completed while waiting', reply: 'quoted in its own draft' }))
-  page = await testConnections(page, workspace, async () => { await closeWindow(); return launch() }, shot)
+  page = await testConnections(page, workspace, async () => { await closeWindow(); return launch() }, shot, desktop.process.pid)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 620, deviceScaleFactor: 1, mobile: false })
   if (await button('收起侧栏').isVisible()) await button('收起侧栏').press('Enter')
@@ -237,6 +238,33 @@ try {
   await button('编辑 本机协议测试').click()
   await shot(page, 'model-settings-narrow')
   await button('关闭设置').click()
+  await cdp.send('Emulation.clearDeviceMetricsOverride')
+  if(await button('会话列表').getAttribute('aria-expanded')==='false')await button('会话列表').click()
+  await testTeam(page,shot)
+  const offlineNote = '关闭窗口后到期的跟进'
+  await button('通知与跟进').click()
+  const background = page.getByLabel('后台显示 Windows 通知')
+  await background.check()
+  await page.waitForFunction(() => window.__TAURI_INTERNALS__.invoke('notification_settings'))
+  await background.uncheck()
+  await page.waitForFunction(async () => !await window.__TAURI_INTERNALS__.invoke('notification_settings'))
+  await button('关闭通知').click()
+  await callTestExecutor(workspace, {ScheduleFollowUp:{id:crypto.randomUUID(),due_at_ms:Date.now()+2000,text:offlineNote}})
+  await closeWindow()
+  const deadline = Date.now() + 15000
+  let notification
+  while (Date.now() < deadline) {
+    const inbox = await callTestExecutor(workspace, {Inbox:{before:null}})
+    notification = inbox.find(e => e.subject === offlineNote)
+    if (notification) break
+    await sleep(100)
+  }
+  assert.ok(notification && !notification.read, 'executor must deliver while the desktop is closed')
+  page = await launch()
+  await button('通知与跟进').click()
+  await page.getByRole('button', {name:new RegExp('Lunima 主动跟进.*' + offlineNote)}).click()
+  await page.getByText(offlineNote, {exact:true}).last().waitFor()
+  console.log(JSON.stringify({closedWindowFollowUp:'delivered before relaunch and opened from inbox'}))
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ launchAndConnectMs: launchMs, workspace, result: 'passed' }))
 } finally {

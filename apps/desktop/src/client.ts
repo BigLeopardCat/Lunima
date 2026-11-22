@@ -4,13 +4,13 @@ export type Goal = 'Private' | 'OfflinePrivate' | 'Share' | 'SlowComparison' | '
 export type TaskState = 'accepted' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'failed'
 export interface Context { tenant: string; subject: string; conversation: string; agent: string }
 export interface Summary { id: string; goal: string; state: TaskState; version: number; context?: Context | null }
-export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[] }
+export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string }
 export function chatRoom(task?: Summary | null) {
   const c = task?.context
-  if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner' && c.agent === 'Lunima') return c.conversation
+  if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner') return c.conversation
 }
 export function modelForTurn(turn?: Turn) {
-  const grant = turn?.grants.find(g => g.tool === 'model.reply')
+  const grant = turn?.grants.find(g => g.tool === 'model.reply' || g.tool === 'model.plan')
   if (grant) {
     try { const s: unknown = JSON.parse(grant.resource)
       if (s && typeof s === 'object' && 'model' in s && typeof s.model === 'string' && 'profile' in s && typeof s.profile === 'string')
@@ -29,17 +29,29 @@ export interface Snapshot extends Summary {
   pending_receipts?: { operation: string; action: Action; evidence?: string }[]
   answers?: { question: string; text: string; version: number }[]
   input_requests?: { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }[]
+  delegates?: {task:string; agent:string; conversation:string; question:string; state:TaskState; reply:string|null}[]
+  requested_by?: string
+  progress?: string
+  urgent?: boolean
 }
+export interface InboxEvent { cursor:number; task:string; sequence:number; conversation:string; agent:string; kind:string; subject:string; read:boolean }
+export interface ScheduledFollowUp { conversation:string; agent:string; source:string; event_id:string; due_at_ms:number; goal:string }
 export interface Workspace {
   workspace: string
   supports_chat?: boolean
+  supports_collaboration?: boolean
   templates: { goal: Goal; title: string; prompt: string }[]
 }
-export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[] }
+export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[] }
 type Target = { task: string; version: number; command_id: string }
 export type Command =
-  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string } }
+  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean } }
   | { Refresh: { after: number | null; task: string | null } }
+  | { Watch: {after: number | null} }
+  | { Collaborate: {command_id:string} } | { Inbox:{before:number|null} } | 'FollowUps'
+  | { ScheduleFollowUp:{id:string; due_at_ms:number; profile?:string; model?:string; text:string} }
+  | { CancelFollowUp:{conversation:string; source:string; event_id:string} } | { MarkRead:{task:string;sequence:number} }
+  | { ChangePlan:{target:Target;text:string} } | { Prioritize:{target:Target;urgent:boolean} }
   | { Show: { task: string } }
   | { Submit: { command_id: string; goal: Goal } }
   | { ReadDraft: { task: string; shared: boolean } }

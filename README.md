@@ -79,13 +79,21 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 
 #### 设置模型和连接
 
-左侧会话栏底部的「设置」打开独立面板。左栏可搜索和切换分类，右侧编辑对应内容。关闭面板后继续原来的对话。
+点击窗口最左侧活动栏底部的齿轮打开设置。收起会话列表时齿轮仍可用。设置面板左侧切换分类，右侧编辑对应内容。
 
 - **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。回到对话，点发送按钮左侧的模型名称即可切换。所选服务会收到下一条消息和本会话最近已完成的问答。新对话从空历史开始。
 - **QQ 机器人**　本机私聊测试使用 WebSocket。用测试应用在 QQ 开放平台选择 WebSocket 接入并保存，开通单聊事件并添加测试成员。在 Lunima 保存 AppID 和 AppSecret，点「验证凭据」和「开始私聊测试」。用测试成员 QQ 在 150 秒内把面板口令私聊发给机器人，Lunima 会生成一份比较草稿并回复到原私聊。如果开放平台选择 Webhook，腾讯会把事件推送到所填公网 HTTPS 路径，由部署在那里的程序完成回调校验、验签和处理。博客域名可以承载该路径；目前桌面测试只监听 WebSocket。[QQ 身份和访问凭证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html) · [腾讯的两种接入方式](https://github.com/tencent-connect/openclaw-qqbot/blob/main/README.zh.md#webhook-传输模式)
-- **Gmail**　启用 Google Cloud 项目的 Gmail API，在「Gmail」导入桌面应用 OAuth 客户端 JSON。选择读取、整理或代发，保存并在系统浏览器授权。读取可查看最近五封的主题与发件人，整理可标为已读或归档。代发需要核对收件人、主题和正文后确认，每份预览只能发送一次。[Google 桌面授权流程](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
+- **Gmail**　选择读取、整理或代发权限，点「使用 Google 账号登录」，在系统浏览器选择账号并同意授权。带有发行方客户端的安装包和已有配置均可直接登录。自建版本可在「自定义 OAuth 客户端」选择已启用 Gmail API 的桌面客户端 JSON。取消选择会留在 Gmail 设置，取消授权会保留此前的连接。发送邮件仍需核对收件人、主题和正文。[Google 桌面授权流程](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
 连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 私聊试接、Gmail 面板操作各自使用相应授权。
+
+#### 多智能体与主动跟进
+
+在对话框选好模型，打开「协作」并允许委派。默认协作者是资料研究和独立复核，也可以指定工作区中已使用模型的对话。主智能体根据获准的对话标题决定向谁求证。收件对话沿用自己的模型与历史，发起方收到这次问题的答复。点击协作者能查看问题、执行过程和回复，再返回发起对话。运行中可调整目标、优先处理或取消。普通模型回复支持流式显示。
+
+选择「本地示例模型 → 示例任务 → 多智能体协作复核」，可离线体验两位协作者分别读取甲、乙材料，主智能体发现乙的证据不足后请你补充，再根据回复交付结果。接入自己的模型后，协作问题、分工及后续步骤由模型根据当前对话和真实回执决定。
+
+左侧铃铛打开「通知与跟进」。可以按本地时间安排或撤销一次跟进。勾选「允许本轮主动安排一次后续对话」后，主智能体也可以决定是否跟进。到期后 Lunima 在新对话中发起消息，执行器停机期间错过的时间会在重启后补上。在通知中心打开消息会定位到对应对话。开启「后台显示 Windows 通知」后，执行器可在窗口切到后台或关闭后发出系统通知，窗口在前台时使用应用内通知。Windows 的通知设置决定横幅是否可见。
 
 OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/inference/go/openai/v1`，模型 ID 为 `deepseek-v4.1-flash`。Lunima 为同一对话发送稳定的会话标识。若该模型被工作区的地域策略拦截，可在 OpenCode 控制台查看「Settings → Privacy → Regions」中是否允许 Global。[OpenCode Go 官方说明](https://opencode.ai/docs/console/go/)
 

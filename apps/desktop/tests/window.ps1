@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Restore, [int]$X, [int]$Y)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Restore, [switch]$CancelFilePicker, [int]$X, [int]$Y)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -19,6 +19,23 @@ public static class LunimaWindowTest {
     delegate bool EnumWindow(IntPtr hwnd, IntPtr value);
     [DllImport("user32")] static extern bool EnumWindows(EnumWindow callback, IntPtr value);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
+    public static void CancelPicker(IntPtr owner) {
+        for (int i = 0; i < 160; i++) {
+            IntPtr cancel = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr w, IntPtr unused) {
+                if (w == owner || GetAncestor(w, 3) != owner || !IsWindowVisible(w)) return true;
+                var cls = new StringBuilder(64); GetClassName(w, cls, cls.Capacity);
+                if (cls.ToString() == "#32770") cancel = GetDlgItem(w, 2);
+                return cancel == IntPtr.Zero;
+            }, IntPtr.Zero);
+            if (cancel != IntPtr.Zero && PostMessage(cancel, 0xF5, IntPtr.Zero, IntPtr.Zero)) return;
+            Thread.Sleep(50);
+        }
+        throw new Exception("No file picker owned by the test window appeared.");
+    }
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int maximum);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int maximum);
     public static IntPtr Find(uint pid) {
@@ -87,5 +104,6 @@ if ($testProcess.ProcessName -ne 'lunima-desktop') {
     throw 'Expected the smoke test desktop window.'
 }
 $testWindow = [LunimaWindowTest]::Find($ProcessId)
-if ($Restore) { [LunimaWindowTest]::Restore($testWindow) }
+if ($CancelFilePicker) { [LunimaWindowTest]::CancelPicker($testWindow) }
+elseif ($Restore) { [LunimaWindowTest]::Restore($testWindow) }
 else { [LunimaWindowTest]::Drag($testWindow, $X, $Y) }

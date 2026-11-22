@@ -2154,10 +2154,11 @@ dependencies = [
 
 [[package]]
 name = "lunima-desktop"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "clap",
+ "fs2",
  "lunima-local",
  "mail-builder",
  "reqwest",
@@ -2171,6 +2172,7 @@ dependencies = [
  "tungstenite",
  "url",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

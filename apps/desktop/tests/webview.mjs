@@ -51,6 +51,22 @@ export function testWindow(binary, directory, workspace, onError = () => {}) {
 }
 
 // The caller owns this new, isolated workspace and its executor.
+export async function callTestExecutor(workspace, command) {
+  const {address, token} = JSON.parse(await readFile(path.join(workspace, 'endpoint.json'), 'utf8'))
+  if (!/^127\.0\.0\.1:\d+$/.test(address)) throw Error('Expected the isolated loopback executor')
+  const socket = net.createConnection(Number(address.split(':')[1]), '127.0.0.1')
+  socket.setTimeout(5000, () => socket.destroy(Error('Local executor timed out')))
+  try {
+    await once(socket, 'connect')
+    socket.end(JSON.stringify({token, command}) + '\n')
+    const chunks = []
+    for await (const chunk of socket) chunks.push(chunk)
+    const {result, error} = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (error) throw Error(error)
+    return result
+  } finally { socket.destroy() }
+}
+
 export async function stopTestExecutor(workspace) {
   const endpoint = await readFile(path.join(workspace, 'endpoint.json'), 'utf8').catch(() => null)
   if (!endpoint) return

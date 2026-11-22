@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod integrations;
+mod notifications;
 
 use clap::Parser;
 use lunima_local::{
@@ -93,7 +94,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             templates.push(json!({"goal":"SlowComparison","title":"慢速复核两份方案","prompt":sample::SLOW_GOAL}));
             templates.push(json!({"goal":"SlowOffline","title":"慢速复核离线能力","prompt":sample::SLOW_OFFLINE_GOAL}));
         }
-        Ok(json!({"workspace":sample::display_path(&root),"templates":templates,"supports_chat":endpoint.supports_chat}))
+        Ok(json!({"workspace":sample::display_path(&root),"templates":templates,"supports_chat":endpoint.supports_chat,"supports_collaboration":endpoint.supports_collaboration}))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -101,12 +102,18 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
 
 #[tauri::command]
 async fn request(
+    app: tauri::AppHandle,
     desktop: tauri::State<'_, Desktop>,
     command: ClientCommand,
 ) -> std::result::Result<Value, String> {
     let root = desktop.root.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        protocol::call(&root, command).map_err(|e| e.to_string())
+        let watching = matches!(command, ClientCommand::Watch { .. });
+        let result = protocol::call(&root, command).map_err(|e| e.to_string());
+        if watching {
+            notifications::show_pending(&app, &root);
+        }
+        result
     })
     .await
     .map_err(|e| e.to_string())?
@@ -130,6 +137,7 @@ fn run() -> Result<()> {
     let options = Options::parse();
     if options.executor {
         let root = options.workspace.as_deref().unwrap();
+        notifications::start_worker(root.to_path_buf());
         return executor::serve_with_chat(
             root,
             false,
@@ -146,6 +154,15 @@ fn run() -> Result<()> {
                 Some(path) => std::path::absolute(path)?,
                 None => app.path().app_local_data_dir()?.join("workspace"),
             };
+            let presence = notifications::WindowPresence::new(&root)?;
+            if let Some(window) = app.get_webview_window("main") {
+                presence.focused(window.is_focused().unwrap_or(false));
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Focused(focused) = event {
+                        presence.focused(*focused);
+                    }
+                });
+            }
             app.manage(Desktop {
                 root,
                 startup: Arc::default(),
@@ -153,7 +170,12 @@ fn run() -> Result<()> {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![connect, request, integration])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            request,
+            integration,
+            notifications::notification_settings
+        ])
         .run(tauri::generate_context!())?;
     Ok(())
 }

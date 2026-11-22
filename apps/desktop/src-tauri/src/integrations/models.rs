@@ -260,6 +260,29 @@ impl ChatProvider for Provider {
         selection: &Selection,
         messages: &[Message],
     ) -> Result<String> {
+        self.reply(conversation, selection, messages, None)
+    }
+
+    fn complete_with_progress(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+        progress: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<String> {
+        self.reply(conversation, selection, messages, Some(progress))
+    }
+}
+
+type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
+impl Provider {
+    fn reply(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+        progress: Option<Progress<'_>>,
+    ) -> Result<String> {
         let profile = Vault::open(&self.root)?
             .get::<Profile>(&storage_key(&selection.profile)?)
             .map_err(|_| Rejected("此模型服务已移除或无法读取。".into()))?
@@ -274,7 +297,7 @@ impl ChatProvider for Provider {
                 "chat/completions",
                 Some(conversation),
             )?
-            .json(&json!({"model":selection.model,"messages":messages,"stream":false}))
+            .json(&json!({"model":selection.model,"messages":messages,"stream":progress.is_some()}))
             .send()
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
                 if e.is_connect() {
@@ -293,6 +316,21 @@ impl ChatProvider for Provider {
                     .or(body["error"].as_str())
             {
                 let mut detail = message.to_owned();
+                let lower = detail.to_ascii_lowercase();
+                if progress.is_some()
+                    && matches!(status.as_u16(), 400 | 422)
+                    && lower.contains("stream")
+                    && [
+                        "unsupported",
+                        "not supported",
+                        "does not support",
+                        "must be false",
+                    ]
+                    .iter()
+                    .any(|s| lower.contains(s))
+                {
+                    return self.reply(conversation, selection, messages, None);
+                }
                 if !profile.key.is_empty() {
                     detail = detail.replace(&profile.key, "[已隐藏]");
                 }
@@ -312,6 +350,18 @@ impl ChatProvider for Provider {
                 Err(reason.into())
             };
         }
+        if response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        {
+            return stream_reply(response, progress);
+        }
         let json = json_body(response)?;
         let content = json["choices"][0]["message"]["content"]
             .as_str()
@@ -324,9 +374,85 @@ impl ChatProvider for Provider {
     }
 }
 
+fn stream_reply(input: impl Read, mut progress: Option<Progress<'_>>) -> Result<String> {
+    use std::io::{BufRead, BufReader};
+    let mut reader = BufReader::new(input.take(4 * 1024 * 1024));
+    let mut text = String::new();
+    let mut event = String::new();
+    let mut line = String::new();
+    let mut finished = false;
+    loop {
+        line.clear();
+        let count = reader.read_line(&mut line)?;
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() && !event.is_empty() {
+            if event.trim() == "[DONE]" {
+                finished = true;
+                break;
+            }
+            let chunk: Value = serde_json::from_str(&event)?;
+            if chunk.get("error").is_some() {
+                return Err("模型在流式响应期间报告错误。".into());
+            }
+            if let Some(choice) = chunk["choices"].as_array().and_then(|v| v.first()) {
+                if let Some(delta) = choice["delta"]["content"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                {
+                    if text.len() + delta.len() > 64_000 {
+                        return Err("模型回复超过 64,000 字节。".into());
+                    }
+                    text.push_str(delta);
+                    if let Some(report) = progress.as_deref_mut() {
+                        report(&text)?;
+                    }
+                }
+                if choice["finish_reason"].is_string() {
+                    finished = true;
+                }
+            }
+            event.clear();
+        } else if let Some(value) = trimmed.strip_prefix("data:") {
+            if !event.is_empty() {
+                event.push('\n');
+            }
+            event.push_str(value.strip_prefix(' ').unwrap_or(value));
+            if event.len() > 256_000 {
+                return Err("模型响应事件过大。".into());
+            }
+        }
+        if count == 0 {
+            break;
+        }
+    }
+    if !finished || text.trim().is_empty() {
+        return Err("模型回复在结束标记前中断，未取得完整回执。".into());
+    }
+    Ok(text)
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_stream_is_visible_but_never_delivered_without_a_finish() -> Result<()> {
+        let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+        let mut observed = String::new();
+        let incomplete = stream_reply(
+            chunk.as_bytes(),
+            Some(&mut |text| {
+                observed = text.into();
+                Ok(())
+            }),
+        );
+        assert_eq!(observed, "partial");
+        assert!(incomplete.is_err());
+        assert_eq!(
+            stream_reply(format!("{chunk}data: [DONE]\n\n").as_bytes(), None)?,
+            "partial"
+        );
+        Ok(())
+    }
     #[test]
     fn go_routes_discovery_and_chat_and_scopes_the_session_header() -> Result<()> {
         let http = Client::new();

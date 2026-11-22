@@ -35,13 +35,15 @@ PR 描述写明触发条件、用户可见的结果，以及实际运行的检�
 
 基础交付与 Windows PowerShell 5.1 的中文输出由[工作流测试](crates/lunima-local/tests/workflow.rs)覆盖。修改目标、取消、重发控制指令及迟到的工具回执由[任务控制测试](crates/lunima-local/tests/task_controls.rs)覆盖。写入后的真实进程中断与人工核实由[恢复测试](crates/lunima-local/tests/recovery.rs)覆盖。日常回归使用固定模型，真实模型的质量由[首个任务的验收材料](docs/first-workflow.md)单独复核。
 
-SQLite 与 PostgreSQL 共用[运行时测试](crates/lunima-core/tests/parallel.rs)和[一次性跟进测试](crates/lunima-core/tests/follow_ups.rs)。单独复验 SQLite 跟进可运行 `cargo test --locked -p lunima-core --features sqlite --test follow_ups`。PostgreSQL 回归使用专用的空测试库。设置 `LUNIMA_TEST_DATABASE_URL` 后运行 `cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups -- --ignored`。本机已有 PostgreSQL 工具时也可运行 `python scripts/test-postgres.py --bin <PostgreSQL-bin目录>` 创建临时库并复验嵌入示例。
+SQLite 与 PostgreSQL 共用[运行时测试](crates/lunima-core/tests/parallel.rs)、[双向协作测试](crates/lunima-core/tests/agents.rs)和[一次性跟进测试](crates/lunima-core/tests/follow_ups.rs)。单独复验 SQLite 跟进可运行 `cargo test --locked -p lunima-core --features sqlite --test follow_ups`。PostgreSQL 回归使用专用的空测试库。设置 `LUNIMA_TEST_DATABASE_URL` 后运行 `cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups --test agents -- --ignored`。本机已有 PostgreSQL 工具时也可运行 `python scripts/test-postgres.py --bin <PostgreSQL-bin目录>` 创建临时库并复验嵌入示例。
 
 ## 运行检查
 
 Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `apps/desktop/package-lock.json` 锁定。首次在 `apps/desktop/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
 
 桌面模型回归启动一个本机 HTTP 服务，检查两轮请求中的模型 ID、消息内容、新对话隔离以及断线后的调用次数。QQ 与 Gmail 使用测试凭据。Windows 原生测试覆盖 DPAPI、OAuth 回调校验和单次邮件预览的 MIME 请求。真实账号授权、手机收发和线上模型质量单独验收。
+
+发行方为 Lunima 注册 Google Cloud 桌面 OAuth 客户端并启用 Gmail API 后，构建前将环境变量 `LUNIMA_GOOGLE_OAUTH_CLIENT_FILE` 指向该客户端 JSON 的绝对路径，再执行 `npm --prefix apps/desktop run desktop:package`。构建只嵌入验证过的桌面客户端 ID 和客户端密钥。Google 将桌面客户端视作公开客户端，用户授权采用系统浏览器、PKCE 和回环地址。客户端文件保存在源码库外，由发行方管理。未指定此变量的构建支持导入个人客户端及沿用旧版已保存的配置。
 
 Windows 安装器的升级回归使用两个发行版。构建旧版后先备份 `target/release/nsis/x64` 和 `target/release/lunima-desktop.exe`，再构建新版。运行 `./apps/desktop/tests/upgrade.ps1 -PreviousSource <旧版NSIS目录> -PreviousBinary <旧版exe>`。脚本用独立的安装标识和临时目录走普通交互升级，核对旧卸载器的执行标记、程序版本、原安装路径、对话、草稿、主题及连接凭据。`-Screenshots <目录>` 可保存实际安装窗口。
 

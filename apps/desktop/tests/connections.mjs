@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 export async function checkSettingsLayout(page) {
   const panel = page.getByRole('dialog', { name: '设置', exact: true })
@@ -21,7 +24,7 @@ export async function checkSettingsLayout(page) {
   return before[0]
 }
 
-export async function testConnections(initialPage, workspace, reopen, shot) {
+export async function testConnections(initialPage, workspace, reopen, shot, desktopPid) {
   let page = initialPage
   const button = name => page.getByRole('button', { name, exact: true })
   const field = name => page.getByLabel(name, { exact: true })
@@ -56,7 +59,15 @@ export async function testConnections(initialPage, workspace, reopen, shot) {
     calls.push(payload)
     if (payload.model === 'fixture-denied') { res.writeHead(401).end(JSON.stringify({error:{message:'Fixture access denied ' + modelKey}})); return }
     if (payload.model === 'fixture-interrupted') { res.destroy(); return }
-    if (calls.length === 1) await firstReply
+    if (calls.length === 1) {
+      assert.equal(payload.stream,true)
+      res.setHeader('content-type','text/event-stream')
+      const delta = content => 'data: ' + JSON.stringify({choices:[{delta:{content}}]}) + '\n\n'
+      res.write(delta('可以。'))
+      await firstReply
+      res.end(delta(firstAnswer.slice(3)) + 'data: [DONE]\n\n')
+      return
+    }
     const content = calls.length === 1 ? firstAnswer : calls.length === 2 ? secondAnswer : '回执 ' + payload.model + ' ' + calls.length
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }))
   })
@@ -65,7 +76,15 @@ export async function testConnections(initialPage, workspace, reopen, shot) {
   try {
     await button('新对话').click()
     await field('消息').fill('未发送的草稿')
-    await page.getByRole('complementary', { name: '会话侧栏' }).getByRole('button', { name: '设置', exact: true }).click()
+    const rail = page.getByRole('navigation', { name: '活动栏' })
+    const gear = rail.getByRole('button', { name: '设置' })
+    const beforeGear = await gear.boundingBox()
+    await button('会话列表').click()
+    assert.equal(await page.getByRole('complementary', {name:'会话侧栏'}).count(), 0)
+    assert.deepEqual(await gear.boundingBox(), beforeGear)
+    await shot(page, 'activity-rail')
+    assert.ok(beforeGear.x < 15 && await gear.evaluate(el => innerHeight - el.getBoundingClientRect().bottom < 18))
+    await gear.click()
     const wide = await checkSettingsLayout(page)
     await field('搜索设置').fill('邮箱')
     await button('Gmail').waitFor()
@@ -106,14 +125,30 @@ export async function testConnections(initialPage, workspace, reopen, shot) {
     assert.equal(await field('AppSecret').inputValue(), '')
     assert.equal(await button('开始私聊测试').isDisabled(), true)
     await button('Gmail').click()
+    await shot(page, 'gmail-login')
+    await page.getByText('自定义 OAuth 客户端', {exact:true}).click()
+    await field('允许核对后代发邮件').check()
+    const fileInput = field('OAuth 客户端 JSON')
+    await fileInput.evaluate(el => el.addEventListener('cancel', e => { el.dataset.cancelled = String(e.isTrusted) }, {once:true}))
+    const helper = fileURLToPath(new URL('./window.ps1', import.meta.url))
+    await Promise.all([promisify(execFile)('powershell.exe', ['-NoProfile','-File',helper,'-ProcessId',String(desktopPid),'-CancelFilePicker'],
+      {windowsHide:true,timeout:18000}), fileInput.click()])
+    await page.waitForFunction(() => document.querySelector('input[type=file]')?.dataset.cancelled === 'true')
+    await page.getByRole('heading', {name:'Gmail',exact:true}).waitFor()
+    assert.equal(await field('允许核对后代发邮件').isChecked(), true)
+    assert.equal((await status()).gmail, null)
     await field('OAuth 客户端 JSON').setInputFiles({ name: 'desktop-client.json', mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify({ installed: { client_id: 'fixture.apps.googleusercontent.com', client_secret: gmailKey } })) })
     await field('邮箱权限').selectOption('manage')
     await field('允许核对后代发邮件').check()
-    await button('保存 Gmail 配置').click()
-    await page.getByText('待授权', { exact: true }).waitFor()
+    assert.equal(await button('使用 Google 账号登录').isEnabled(), true)
+    // Seed a profile through the command available to older desktops. The native OAuth
+    // tests complete the consent, token exchange and identity lookup on loopback.
+    await page.evaluate(({secret}) => window.__TAURI_INTERNALS__.invoke('integration', { command:{action:'save_gmail',
+      client_json:JSON.stringify({installed:{client_id:'fixture.apps.googleusercontent.com',client_secret:secret}}),access:{mailbox:'manage',send:true}} }), {secret:gmailKey})
     await shot(page, 'settings-gmail')
     await button('关闭设置').click()
+    await button('会话列表').click()
     assert.equal(await field('消息').inputValue(), '未发送的草稿')
     const send = async text => { await field('消息').fill(text); await button('发送消息').click() }
     await picker().click()
@@ -127,6 +162,7 @@ export async function testConnections(initialPage, workspace, reopen, shot) {
     assert.equal(await picker().innerText(), models[0])
     await send(firstQuestion)
     await button('停止回复').waitFor()
+    await page.getByText('可以。',{exact:true}).waitFor()
     await button('切换为浅色').click()
     await shot(page, 'chat-pending-light')
     releaseFirst()
@@ -142,7 +178,7 @@ export async function testConnections(initialPage, workspace, reopen, shot) {
     await shot(page.locator('form.composer'), 'composer-dark')
     await shot(page, 'conversation-dark')
     await field('消息').fill('')
-    assert.deepEqual(calls[0], { model:models[0], stream:false, messages:[{role:'user',content:firstQuestion}] })
+    assert.deepEqual(calls[0], { model:models[0], stream:true, messages:[{role:'user',content:firstQuestion}] })
     assert.deepEqual(calls[1].messages, [...calls[0].messages, {role:'assistant',content:firstAnswer}, {role:'user',content:'先练跨时区协作。'}])
     assert.equal(calls[1].model, models[1])
     assert.equal(await page.locator('nav .history').filter({ hasText: firstQuestion }).count(), 1)
