@@ -1,14 +1,10 @@
+mod common;
+use common::{Server, client, wait_for_state};
 use lunima::{
     Action, Decision, Host, Kernel, Model, Result, Snapshot,
     sample::{self, FixedModel, SampleHost},
 };
-use std::{
-    fs,
-    path::Path,
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{fs, path::Path, process::Command};
 
 fn verify_draft(path: &Path) {
     let body = fs::read_to_string(path).unwrap();
@@ -186,61 +182,14 @@ fn changed_evidence_cannot_use_fixed_response() -> Result<()> {
     Ok(())
 }
 
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn client(root: &Path, arguments: &[&str]) -> serde_json::Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_lunima"))
-        .arg("--workspace")
-        .arg(root)
-        .args(arguments)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
 #[test]
 fn separate_clients_exit_and_executor_delivers_then_restarts() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let spawn = || -> Result<Server> {
-        Ok(Server(
-            Command::new(env!("CARGO_BIN_EXE_lunima"))
-                .arg("--workspace")
-                .arg(dir.path())
-                .arg("serve")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()?,
-        ))
-    };
-    let server = spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !dir.path().join("endpoint.json").exists() {
-        assert!(Instant::now() < deadline, "server startup timeout");
-        thread::sleep(Duration::from_millis(20));
-    }
+    let server = Server::start(dir.path())?;
     let receipt = client(dir.path(), &["submit", "--command-id", "e2e"]);
     let id = receipt["task"].as_str().unwrap();
     // The submit command has exited. No client is connected while work proceeds.
-    let task = loop {
-        thread::sleep(Duration::from_millis(50));
-        let task = client(dir.path(), &["show", id]);
-        if task["state"] == "completed" {
-            break task;
-        }
-        assert_ne!(task["state"], "failed", "{task}");
-        assert!(Instant::now() < deadline, "completion timeout: {task}");
-    };
+    let task = wait_for_state(dir.path(), id, "completed");
     verify_draft(Path::new(task["artifact"].as_str().unwrap()));
     assert_eq!(
         client(dir.path(), &["submit", "--command-id", "e2e"]),
@@ -252,19 +201,48 @@ fn separate_clients_exit_and_executor_delivers_then_restarts() -> Result<()> {
         .arg("serve")
         .output()?;
     assert!(!duplicate.status.success());
-    let previous_endpoint = fs::read(dir.path().join("endpoint.json"))?;
     drop(server);
-    let _restarted = spawn()?;
-    while fs::read(dir.path().join("endpoint.json"))? == previous_endpoint {
-        assert!(Instant::now() < deadline, "restart timeout");
-        thread::sleep(Duration::from_millis(20));
-    }
+    let _restarted = Server::start(dir.path())?;
     assert_eq!(client(dir.path(), &["show", id]), task);
     let cursor = task["cursor"].to_string();
     assert_eq!(
         client(dir.path(), &["events", id, "--after", &cursor]),
         serde_json::json!([])
     );
+    Ok(())
+}
+
+#[test]
+fn executor_waits_for_the_complete_request_line() -> Result<()> {
+    use std::{
+        io::{BufRead, BufReader, ErrorKind, Write},
+        net::TcpStream,
+        time::Duration,
+    };
+
+    let dir = tempfile::tempdir()?;
+    let _server = Server::start(dir.path())?;
+    let endpoint: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("endpoint.json"))?)?;
+    let mut stream = TcpStream::connect(endpoint["address"].as_str().unwrap())?;
+    let request = serde_json::json!({"token": endpoint["token"], "command": {"Submit": {"command_id": "in-parts"}}});
+    stream.write_all(&serde_json::to_vec(&request)?)?;
+    // A valid request may arrive before its line terminator.
+    stream.set_read_timeout(Some(Duration::from_millis(150)))?;
+    let probe = stream.peek(&mut [0u8; 1]);
+    assert!(
+        matches!(probe, Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)),
+        "executor replied before the request line was complete"
+    );
+    stream.write_all(b"\n")?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response)?;
+    let response: serde_json::Value = serde_json::from_str(&response)?;
+    let id = response["result"]["task"]
+        .as_str()
+        .ok_or("missing submission receipt")?;
+    assert_eq!(wait_for_state(dir.path(), id, "completed")["id"], id);
     Ok(())
 }
 

@@ -1,7 +1,7 @@
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use fs2::FileExt;
 use lunima::{
-    Kernel, Result,
+    Control, Kernel, Result,
     sample::{self, FixedModel, SampleHost},
 };
 use serde::{Deserialize, Serialize};
@@ -26,10 +26,37 @@ struct Cli {
 enum Command {
     /// Keep this process running; clients may disconnect freely.
     Serve,
+    #[command(flatten)]
+    Client(ClientCommand),
+}
+
+#[derive(Args, Serialize, Deserialize)]
+struct TaskControl {
+    task: String,
+    /// Goal version observed by this client.
+    #[arg(long)]
+    version: i64,
+    /// Stable ID for this command, including retries.
+    #[arg(long)]
+    command_id: String,
+}
+
+#[derive(Clone, ValueEnum, Serialize, Deserialize)]
+enum Comparison {
+    Full,
+    OfflineOnly,
+}
+
+#[derive(Subcommand, Serialize, Deserialize)]
+enum ClientCommand {
     /// Submit the fixed comparison sample. Reuse the command ID for retries.
     Submit {
         #[arg(long)]
         command_id: String,
+        /// Hold this task once the model proposes its first draft.
+        #[arg(long)]
+        #[serde(default)]
+        pause_before_write: bool,
     },
     Show {
         task: String,
@@ -39,6 +66,17 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         after: i64,
     },
+    /// Replace the goal of an active sample task.
+    Revise {
+        #[command(flatten)]
+        target: TaskControl,
+        #[arg(long, value_enum)]
+        goal: Comparison,
+    },
+    /// Stop new actions for this task.
+    Cancel(TaskControl),
+    /// Release a held pre-write checkpoint.
+    Release(TaskControl),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -49,13 +87,7 @@ struct Endpoint {
 #[derive(Serialize, Deserialize)]
 struct Request {
     token: String,
-    command: WireCommand,
-}
-#[derive(Serialize, Deserialize)]
-enum WireCommand {
-    Submit { command_id: String },
-    Show { task: String },
-    Events { task: String, after: i64 },
+    command: ClientCommand,
 }
 #[derive(Serialize, Deserialize)]
 struct Response {
@@ -74,9 +106,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let command = match cli.command {
         Command::Serve => return serve(&cli.workspace),
-        Command::Submit { command_id } => WireCommand::Submit { command_id },
-        Command::Show { task } => WireCommand::Show { task },
-        Command::Events { task, after } => WireCommand::Events { task, after },
+        Command::Client(command) => command,
     };
     let endpoint: Endpoint = serde_json::from_slice(
         &fs::read(cli.workspace.join("endpoint.json"))
@@ -133,6 +163,9 @@ fn serve(root: &Path) -> Result<()> {
     loop {
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // Accepted sockets inherit the listener's nonblocking mode on Windows.
+                // Read one complete protocol line under the per-client timeout.
+                stream.set_nonblocking(false)?;
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
                 let result = handle(&mut stream, &endpoint.token, &mut kernel);
@@ -167,14 +200,38 @@ fn handle(stream: &mut TcpStream, token: &str, kernel: &mut Kernel) -> Result<se
     if request.token != token {
         return Err("invalid local session token".into());
     }
-    match request.command {
-        WireCommand::Submit { command_id } => Ok(
-            serde_json::json!({"task": kernel.submit(&command_id, sample::GOAL, &sample::grants())?}),
-        ),
-        WireCommand::Show { task } => Ok(serde_json::to_value(kernel.snapshot(&task)?)?),
-        WireCommand::Events { task, after } => {
-            kernel.snapshot(&task)?;
-            Ok(serde_json::to_value(kernel.events(&task, after)?)?)
+    let (target, change) = match request.command {
+        ClientCommand::Submit {
+            command_id,
+            pause_before_write,
+        } => {
+            let task = kernel.submit_with_checkpoint(
+                &command_id,
+                sample::GOAL,
+                &sample::grants(),
+                pause_before_write.then_some("draft.save"),
+            )?;
+            return Ok(serde_json::json!({ "task": task }));
         }
-    }
+        ClientCommand::Show { task } => return Ok(serde_json::to_value(kernel.snapshot(&task)?)?),
+        ClientCommand::Events { task, after } => {
+            kernel.snapshot(&task)?;
+            return Ok(serde_json::to_value(kernel.events(&task, after)?)?);
+        }
+        ClientCommand::Revise { target, goal } => {
+            let goal = match goal {
+                Comparison::Full => sample::GOAL,
+                Comparison::OfflineOnly => sample::OFFLINE_GOAL,
+            };
+            (target, Control::Revise { goal: goal.into() })
+        }
+        ClientCommand::Cancel(target) => (target, Control::Cancel),
+        ClientCommand::Release(target) => (target, Control::Release),
+    };
+    Ok(serde_json::to_value(kernel.control(
+        &target.task,
+        &target.command_id,
+        target.version,
+        change,
+    )?)?)
 }

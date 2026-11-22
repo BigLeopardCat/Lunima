@@ -1,8 +1,11 @@
 //! Persistent task execution. Domain-specific decisions belong to the model/host.
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
+
+mod control;
+pub use control::{Control, ControlReceipt};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -35,6 +38,15 @@ pub struct Snapshot {
     pub artifact: Option<String>,
     pub problem: Option<String>,
     pub cursor: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_receipts: Vec<PendingReceipt>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PendingReceipt {
+    pub operation: String,
+    pub version: i64,
+    pub action: Action,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,33 +92,68 @@ impl Kernel {
                 kind TEXT NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(task,sequence));
              CREATE TABLE IF NOT EXISTS actions (
                 operation TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
-                version INTEGER NOT NULL, action TEXT NOT NULL, output TEXT);",
+                version INTEGER NOT NULL, action TEXT NOT NULL, output TEXT);
+             CREATE TABLE IF NOT EXISTS checkpoints (
+                task TEXT PRIMARY KEY REFERENCES tasks(id), tool TEXT NOT NULL,
+                proposed_version INTEGER, proposal TEXT, released INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS controls (
+                command TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
+                request TEXT NOT NULL, receipt TEXT NOT NULL);",
         )?;
         Ok(Self { db })
     }
 
     pub fn submit(&mut self, command: &str, goal: &str, grants: &[Grant]) -> Result<String> {
-        if command.is_empty() || goal.is_empty() {
+        self.submit_with_checkpoint(command, goal, grants, None)
+    }
+
+    /// Optionally hold the first proposed call to the named tool before dispatch.
+    pub fn submit_with_checkpoint(
+        &mut self,
+        command: &str,
+        goal: &str,
+        grants: &[Grant],
+        pause_before: Option<&str>,
+    ) -> Result<String> {
+        if command.trim().is_empty() || goal.trim().is_empty() {
             return Err("command and goal must not be empty".into());
         }
         let submission = serde_json::to_string(&(goal, grants))?;
-        let tx = self.db.transaction()?;
-        let previous: Option<(String, String)> = tx
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous: Option<(String, String, Option<String>)> = tx
             .query_row(
-                "SELECT id,submission FROM tasks WHERE command=?1",
+                "SELECT t.id,t.submission,c.tool FROM tasks t LEFT JOIN checkpoints c ON c.task=t.id
+                 WHERE t.command=?1",
                 [command],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some((id, original)) = previous {
-            if original != submission {
+        if let Some((id, original, original_tool)) = previous {
+            if original != submission || original_tool.as_deref() != pause_before {
                 return Err("command ID conflict: original submission preserved".into());
             }
             return Ok(id);
         }
+        if tx
+            .prepare("SELECT 1 FROM controls WHERE command=?1")?
+            .exists([command])?
+        {
+            return Err("command ID conflict".into());
+        }
         let id = Uuid::new_v4().to_string();
         tx.execute("INSERT INTO tasks(id,command,submission,goal,grants,state) VALUES(?1,?2,?3,?4,?5,'accepted')",
             params![id, command, submission, goal, serde_json::to_string(grants)?])?;
+        if let Some(tool) = pause_before {
+            if !grants.iter().any(|grant| grant.tool == tool) {
+                return Err("checkpoint tool must be in the task grant".into());
+            }
+            tx.execute(
+                "INSERT INTO checkpoints(task,tool) VALUES(?1,?2)",
+                params![id, tool],
+            )?;
+        }
         event(&tx, &id, "accepted", goal)?;
         tx.commit()?;
         Ok(id)
@@ -128,6 +175,7 @@ impl Kernel {
                     artifact: r.get(5)?,
                     problem: r.get(6)?,
                     cursor: 0,
+                    pending_receipts: Vec::new(),
                 })
             },
         )?;
@@ -136,6 +184,21 @@ impl Kernel {
                 r.get(0)
             })?;
         task.observations = serde_json::from_str(&observations)?;
+        {
+            let mut query = tx.prepare(
+                "SELECT operation,version,action FROM actions
+                WHERE task=?1 AND output IS NULL ORDER BY rowid",
+            )?;
+            let mut rows = query.query([id])?;
+            while let Some(row) = rows.next()? {
+                let json: String = row.get(2)?;
+                task.pending_receipts.push(PendingReceipt {
+                    operation: row.get(0)?,
+                    version: row.get(1)?,
+                    action: serde_json::from_str(&json)?,
+                });
+            }
+        }
         task.cursor = tx.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM events WHERE task=?1",
             [id],
@@ -169,82 +232,54 @@ impl Kernel {
         let Some(id) = id else {
             return Ok(false);
         };
-        if let Err(error) = self.advance(&id, model, host) {
+        let task = self.snapshot(&id)?;
+        let version = task.version;
+        if let Err(error) = self.advance(task, model, host) {
             let tx = self.db.transaction()?;
-            tx.execute(
-                "UPDATE tasks SET state='failed',problem=?2 WHERE id=?1",
-                params![id, error.to_string()],
-            )?;
-            event(&tx, &id, "failed", &error.to_string())?;
+            if tx.execute(
+                "UPDATE tasks SET state='failed',problem=?2 WHERE id=?1 AND version=?3
+                 AND state IN ('accepted','running')",
+                params![id, error.to_string(), version],
+            )? == 1
+            {
+                event(&tx, &id, "failed", &error.to_string())?;
+            }
             tx.commit()?;
         }
         Ok(true)
     }
 
-    fn advance(&mut self, id: &str, model: &impl Model, host: &impl Host) -> Result<()> {
-        let mut task = self.snapshot(id)?;
-        let pending: Option<(String, String)> = self
-            .db
-            .query_row(
-                "SELECT operation,action FROM actions WHERE task=?1 AND output IS NULL",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (operation, action) = if let Some((operation, json)) = pending {
-            (operation, serde_json::from_str::<Action>(&json)?)
+    fn advance(&mut self, mut task: Snapshot, model: &impl Model, host: &impl Host) -> Result<()> {
+        let pending = task
+            .pending_receipts
+            .iter()
+            .find(|p| p.version == task.version);
+        let (action, retry) = if let Some(pending) = pending {
+            (pending.action.clone(), Some(pending.operation.as_str()))
         } else {
-            match model.next(&task)? {
-                Decision::Complete(artifact) => {
-                    if !task.observations.iter().any(|o| o.output == artifact) {
-                        return Err("completion requires an observed tool receipt".into());
-                    }
-                    let tx = self.db.transaction()?;
-                    tx.execute(
-                        "UPDATE tasks SET state='completed',artifact=?2 WHERE id=?1",
-                        params![id, artifact],
-                    )?;
-                    event(&tx, id, "completed", &artifact)?;
-                    tx.commit()?;
-                    return Ok(());
-                }
-                Decision::Act(action) => {
-                    let operation = Uuid::new_v4().to_string();
-                    let tx = self.db.transaction()?;
-                    let (version, state, json): (i64, String, String) = tx.query_row(
-                        "SELECT version,state,grants FROM tasks WHERE id=?1",
-                        [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )?;
-                    let grants: Vec<Grant> = serde_json::from_str(&json)?;
-                    if version != task.version || !["accepted", "running"].contains(&state.as_str())
-                    {
-                        return Err("stale action".into());
-                    }
-                    if !grants
-                        .iter()
-                        .any(|g| g.tool == action.tool && g.resource == action.resource)
-                    {
-                        return Err("action outside host grant".into());
-                    }
-                    tx.execute(
-                        "INSERT INTO actions(operation,task,version,action) VALUES(?1,?2,?3,?4)",
-                        params![operation, id, version, serde_json::to_string(&action)?],
-                    )?;
-                    tx.execute("UPDATE tasks SET state='running' WHERE id=?1", [id])?;
-                    event(
-                        &tx,
-                        id,
-                        "dispatched",
-                        &serde_json::to_string(&(operation.clone(), &action))?,
-                    )?;
-                    tx.commit()?;
-                    (operation, action)
-                }
+            let proposal: Option<String> = self
+                .db
+                .query_row(
+                    "SELECT proposal FROM checkpoints WHERE task=?1 AND released=1
+                 AND proposed_version=?2 AND proposal IS NOT NULL",
+                    params![task.id, task.version],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let decision = match proposal {
+                Some(json) => Decision::Act(serde_json::from_str(&json)?),
+                None => model.next(&task)?,
+            };
+            match decision {
+                Decision::Complete(artifact) => return self.complete(&task, &artifact),
+                Decision::Act(action) => (action, None),
             }
         };
-        // External execution is outside the transaction. A crash here leaves a
-        // durable operation ID that the idempotent sample host can reconcile.
+        let Some(operation) = self.dispatch(&task, &action, retry)? else {
+            return Ok(());
+        };
+        // Outside the transaction. A crash leaves the original operation ID
+        // available for reconciliation. A revised goal cannot reuse its output.
         let output = host.execute(&operation, &action)?;
         task.observations.push(Observation {
             action,
@@ -256,15 +291,102 @@ impl Kernel {
             params![operation, output],
         )?;
         tx.execute(
-            "UPDATE tasks SET observations=?2 WHERE id=?1",
-            params![id, serde_json::to_string(&task.observations)?],
+            "UPDATE tasks SET observations=?2 WHERE id=?1 AND version=?3
+                    AND state IN ('accepted','running')",
+            params![
+                task.id,
+                serde_json::to_string(&task.observations)?,
+                task.version
+            ],
         )?;
         event(
             &tx,
-            id,
+            &task.id,
             "observed",
             &serde_json::to_string(&(operation, output))?,
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        task: &Snapshot,
+        action: &Action,
+        retry: Option<&str>,
+    ) -> Result<Option<String>> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (version, state, json): (i64, String, String) = tx.query_row(
+            "SELECT version,state,grants FROM tasks WHERE id=?1",
+            [&task.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if version != task.version || !matches!(state.as_str(), "accepted" | "running") {
+            return Ok(None);
+        }
+        let grants: Vec<Grant> = serde_json::from_str(&json)?;
+        if !grants
+            .iter()
+            .any(|g| g.tool == action.tool && g.resource == action.resource)
+        {
+            return Err("action outside host grant".into());
+        }
+        if let Some(operation) = retry {
+            tx.commit()?;
+            return Ok(Some(operation.to_owned()));
+        }
+        let proposal = serde_json::to_string(action)?;
+        if tx.execute(
+            "UPDATE checkpoints SET proposed_version=?2,proposal=?3
+             WHERE task=?1 AND tool=?4 AND released=0",
+            params![task.id, version, proposal, action.tool],
+        )? == 1
+        {
+            let reason = format!(
+                "paused before dispatch of {}; release the checkpoint to continue",
+                action.tool
+            );
+            tx.execute(
+                "UPDATE tasks SET state='waiting',problem=?2 WHERE id=?1",
+                params![task.id, reason],
+            )?;
+            let detail = serde_json::json!({"version": version, "action": action});
+            event(&tx, &task.id, "before_dispatch", &detail.to_string())?;
+            tx.commit()?;
+            return Ok(None);
+        }
+        let operation = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO actions(operation,task,version,action) VALUES(?1,?2,?3,?4)",
+            params![operation, task.id, version, proposal],
+        )?;
+        tx.execute("UPDATE checkpoints SET proposal=NULL WHERE task=?1 AND released=1 AND proposal IS NOT NULL", [&task.id])?;
+        tx.execute("UPDATE tasks SET state='running' WHERE id=?1", [&task.id])?;
+        event(
+            &tx,
+            &task.id,
+            "dispatched",
+            &serde_json::to_string(&(&operation, action))?,
+        )?;
+        tx.commit()?;
+        Ok(Some(operation))
+    }
+
+    fn complete(&mut self, task: &Snapshot, artifact: &str) -> Result<()> {
+        if !task.observations.iter().any(|o| o.output == artifact) {
+            return Err("completion requires an observed tool receipt".into());
+        }
+        let tx = self.db.transaction()?;
+        if tx.execute(
+            "UPDATE tasks SET state='completed',artifact=?2 WHERE id=?1 AND version=?3
+                       AND state IN ('accepted','running')",
+            params![task.id, artifact, task.version],
+        )? == 1
+        {
+            event(&tx, &task.id, "completed", artifact)?;
+        }
         tx.commit()?;
         Ok(())
     }

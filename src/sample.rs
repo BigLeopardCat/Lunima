@@ -9,6 +9,7 @@ use std::{
 
 pub const GOAL: &str =
     "比较甲、乙的费用和离线可用性，每条判断注明来源，在当前工作区给我一份私有草稿";
+pub const OFFLINE_GOAL: &str = "去掉费用，只比较离线可用性，保留出处";
 const A: &str = include_str!("../examples/materials/A.md");
 const B: &str = include_str!("../examples/materials/B.md");
 
@@ -47,9 +48,11 @@ pub struct FixedModel;
 
 impl Model for FixedModel {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
-        if task.goal != GOAL {
-            return Err("fixed model supports only the sample goal".into());
-        }
+        let include_prices = match task.goal.as_str() {
+            GOAL => true,
+            OFFLINE_GOAL => false,
+            _ => return Err("fixed model has no response for this goal".into()),
+        };
         for resource in ["A", "B"] {
             if !task
                 .observations
@@ -83,29 +86,38 @@ impl Model for FixedModel {
         if a.content != A || b.content != B {
             return Err("fixture changed: fixed response has no matching evidence".into());
         }
-        let body = format!(
+        let a_link = a.link_from_draft()?;
+        let b_link = b.link_from_draft()?;
+        let mut body = format!(
             "# 甲、乙方案比较草稿
 
-任务：{goal}
+任务：{}
 
 | 项目 | 甲方案 | 乙方案 |
 | --- | --- | --- |
-| 费用 | 每席每月 30 元。来源：A#price | 每席每月 50 元。来源：B#price |
-| 离线可用性 | 断网后可编辑，重新联网后同步。来源：A#offline | 首次登录需要联网。来源：B#login。日常离线能力仍待确认，材料没有说明。 |
+",
+            if include_prices {
+                GOAL
+            } else {
+                "只比较甲、乙的离线可用性，保留出处。"
+            },
+        );
+        if include_prices {
+            body.push_str(
+                "| 费用 | 每席每月 30 元。来源：A#price | 每席每月 50 元。来源：B#price |\n",
+            );
+        }
+        body.push_str(&format!("| 离线可用性 | 断网后可编辑，重新联网后同步。来源：A#offline | 首次登录需要联网。来源：B#login。日常离线能力仍待确认，材料没有说明。 |
 
 ## 来源
 
 - [A#offline · 甲方案 › 离线]({a_link}#离线)
-- [A#price · 甲方案 › 费用]({a_link}#费用)
 - [B#login · 乙方案 › 登录]({b_link}#登录)
-- [B#price · 乙方案 › 费用]({b_link}#费用)
-
-本稿由固定模型根据本次读取的两份样例材料生成。
-",
-            goal = task.goal,
-            a_link = a.link_from_draft()?,
-            b_link = b.link_from_draft()?,
-        );
+"));
+        if include_prices {
+            body.push_str(&format!("- [A#price · 甲方案 › 费用]({a_link}#费用)\n- [B#price · 乙方案 › 费用]({b_link}#费用)\n"));
+        }
+        body.push_str("\n本稿由固定模型根据本次读取的两份样例材料生成。\n");
         Ok(Decision::Act(Action {
             tool: "draft.save".into(),
             resource: "private".into(),
