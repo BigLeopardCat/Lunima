@@ -1,0 +1,37 @@
+# 参与 Lunima 开发
+
+## 提交与评审
+
+一次提交解决一个可以独立说明和验证的问题。行为变更、对应的回归用例和受影响的使用说明放在一起。依赖变更时一并提交 `Cargo.lock`。
+
+提交标题沿用仓库的 `type(scope): 摘要` 格式，范围可省略。常用类型有 `feat`、`fix`、`test`、`docs`、`refactor` 和 `ci`。摘要写清发生了什么，例如 `fix(demo): 正确读取 Windows 客户端的中文输出` 或 `docs: 记录重启后的查询方式`。提交说明和 PR 可以使用中文或英文。
+
+PR 描述写明触发条件、用户可见的结果，以及实际运行的检查。修复问题时给出能复现它的输入。改变任务语义、持久化或授权时，在同一项改动中更新对应的[运行约定](docs/task-lifecycle.md)或 ADR。
+
+## 代码风格与实现约定
+
+- Rust 遵循项目的 2024 edition 和 rustfmt 默认格式。运行 `cargo fmt --all` 整理代码。Clippy 检查库、命令行程序和测试。PowerShell 使用四个空格缩进，YAML 使用两个。
+- `src/lib.rs` 处理目标、授权、动作和回执。`src/sample.rs` 负责固定响应、材料及草稿格式。`src/main.rs` 负责进程、命令和传输。新增逻辑放在拥有该行为的模块。
+- 文件、数据库和外部输入的失败通过 `Result` 传递，在任务状态或 CLI 边界给出可定位的错误。任务状态和事件在同一事务提交，派发记录提交后再调用工具。重试沿用已记录的操作编号。
+
+## 选择测试
+
+从行为的风险选最小能发现回归的测试。正在开发的用例可以用 `cargo test --locked <测试名>` 单独运行。
+
+| 要验证的行为 | 验证方式 |
+| --- | --- |
+| 纯逻辑或参数校验 | 在模块内写单元测试，覆盖会改变结果的边界输入 |
+| 授权、事务、重复提交和恢复 | 用临时目录、真实 SQLite 和受控宿主调用内核，核对状态、事件及实际写入次数 |
+| 客户端退出、重连和演示输出 | 启动独立进程，按任务编号读取回执并打开落地文件。样例草稿的每条来源要能定位到原文小节 |
+
+现有集成和进程用例在 [tests/workflow.rs](tests/workflow.rs)。Windows 用例还通过 PowerShell 5.1 以中文代码页运行演示，比较终端草稿、磁盘文件及两份 JSON。日常回归使用固定模型，真实模型的质量由[首个任务的验收材料](docs/first-workflow.md)单独复核。
+
+## 运行检查
+
+在仓库根目录运行以下命令，按顺序检查格式、Clippy 和 Cargo 测试，任何一项失败都会返回错误。
+
+```powershell
+./scripts/check.ps1
+```
+
+也可从任意 shell 分别运行 `cargo fmt --all --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`。GitHub Actions 在 PR 和推送到 `main` 时，在 Windows 与 Ubuntu 上调用同一脚本。想保留一份草稿和事件供人工检查，可在 Windows 运行 [scripts/demo.ps1](scripts/demo.ps1)。

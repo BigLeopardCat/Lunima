@@ -1,12 +1,12 @@
 # Lunima
 
-Lunima（灵越）是一个正在立项的通用异步智能体内核。你可以把一件事交给它，离开后再回来改主意。它应当记得你要的结果、上次做到哪一步，以及什么事需要你亲自决定。
+Lunima（灵越）是一个开发中的通用异步智能体内核。目标是让你能把一件事交给它，离开后再回来改主意。它应当记得你要的结果、上次做到哪一步，以及什么事需要你亲自决定。
 
 Lunima 这个名字把 *luna*（月）和 *anima*（呼吸、灵魂）放在一起，也把「泠月喵」的月留了下来。我们想赋予 AI 的那点灵气，体现在相处和做事的细节里。昨天已经说好的要求，今天还记得。条件变了，能自己换个做法。答应交付的东西，能拿给你看，也能说明还有什么没有做成。
 
 ## 第一版交付什么
 
-已经确定的产品选择是先交付可嵌入的内核，用一个最小客户端验证它。首批用户、桌面或 Web 产品形态留待实际使用后确定。首轮原型拟采用 Rust、本地执行进程、SQLite 和命令行客户端。当前仓库处于设计阶段。
+已经确定的产品选择是先交付可嵌入的内核，用一个最小客户端验证它。首批用户、桌面或 Web 产品形态留待实际使用后确定。当前原型采用 Rust、本地执行进程、SQLite 和命令行客户端，已打通第一条固定响应的本地交付链路。
 
 | 能力 | 用户应能观察到什么 |
 | --- | --- |
@@ -29,7 +29,42 @@ Lunima 这个名字把 *luna*（月）和 *anima*（呼吸、灵魂）放在一�
 
 ## 在本地开始开发
 
-打开本仓库后，从[路线图的第一个工作项](docs/roadmap.md#第一个工作项)开始。第一笔实现应让你能关掉客户端，再用原任务编号取回一份带来源的比较草稿。这个演示可以使用两份固定材料和固定模型响应，在本机复验。
+需要 Rust 1.92 或更新的工具链及 C 编译环境（SQLite 随程序编译，无需单独安装数据库）。首次构建需要下载 Cargo 依赖；之后固定模型演示不访问模型服务。
+
+在 Windows PowerShell 里一键复验：
+
+```powershell
+./scripts/demo.ps1
+```
+
+脚本编译后在新的系统临时目录启动执行进程。提交客户端退出后，脚本用同一任务编号重新查询，并核对重复提交回执、快照和最后一条事件。成功时终端显示 `Status: completed`、事件数、游标、草稿路径和全文。打开 `Draft` 指向的 Markdown 文件，四条相对链接可跳到本次运行的材料小节。`snapshot.json`、`events.json`、`materials/`、`drafts/` 和数据库都保留在打印的工作目录中。脚本结束时停止执行进程。
+
+手动运行时，在第一个终端执行：
+
+```powershell
+cargo build --locked
+./target/debug/lunima --workspace .lunima serve
+```
+
+在第二个终端提交，记下返回的 `task` 后即可关闭第二个终端。稍后重新打开终端，使用原编号查询：
+
+```powershell
+./target/debug/lunima --workspace .lunima submit --command-id compare-001
+./target/debug/lunima --workspace .lunima show <task>
+./target/debug/lunima --workspace .lunima events <task> --after 0
+```
+
+`show` 的 `artifact` 是实际草稿的绝对路径，`cursor` 是与状态快照一致的事件序号。将它传给 `events --after` 可以补取后续事件。重发同一 `command-id` 返回原任务；新的独立委托应换一个编号。关闭客户端不影响执行；关闭执行进程后，需用相同工作目录重新 `serve`。Linux/macOS 使用 `target/debug/lunima`，其余命令相同；当前实际验收宿主为 Windows。
+
+日常开发可以一次运行格式、Clippy 和测试检查。
+
+```powershell
+./scripts/check.ps1
+```
+
+提交格式、各模块的实现约定、测试分层及对应的 Cargo 命令见[贡献指南](CONTRIBUTING.md)。当前可演示的功能及恢复边界见[原型约定](docs/adr/0002-first-chain.md)。
+
+下一项可验收改动是[路线图](docs/roadmap.md#接下来怎样拆小验证)里的写入前受控挂起、中途改口与取消。并行、多对话、共享位置审批和真实模型质量仍待实现与验收。
 
 - [首个任务与验收](docs/first-workflow.md) 给出两份输入、改口前后的预期草稿，以及可重复的故障场景。
 - [任务运行约定](docs/task-lifecycle.md) 定义提交回执、目标修订、取消和工具结果在什么时刻生效。
