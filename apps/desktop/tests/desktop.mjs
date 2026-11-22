@@ -8,6 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
+import { testConnections } from './connections.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -107,7 +108,7 @@ try {
   await page.getByText('私稿仍可打开，这项委托已完成。').waitFor()
   await assert.rejects(access(path.join(workspace, 'shared')), { code: 'ENOENT' })
   await page.keyboard.press('Control+k')
-  await page.getByRole('combobox').fill('比较')
+  await page.getByRole('dialog').getByRole('combobox').fill('比较')
   await page.getByRole('option', { name: /甲乙方案比较/ }).waitFor()
   await shot(page, 'search')
   await page.keyboard.press('Escape')
@@ -221,6 +222,7 @@ try {
   await button('关闭文档').click()
   assert.equal((await readdir(path.join(workspace, 'drafts'))).length, existingDrafts.length + 2)
   console.log(JSON.stringify({ inputRequest: 'restored', otherConversation: 'completed while waiting', reply: 'quoted in its own draft' }))
+  page = await testConnections(page, workspace, async () => { await closeWindow(); return launch() })
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 620, deviceScaleFactor: 1, mobile: false })
   if (await button('收起侧栏').isVisible()) await button('收起侧栏').press('Enter')
@@ -229,6 +231,11 @@ try {
   await button('收起侧栏').press('Enter')
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await shot(page, 'narrow')
+  await button('连接设置').click()
+  await page.getByLabel('服务名称', {exact:true}).waitFor()
+  assert.ok(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await shot(page, 'model-settings-narrow')
+  await button('关闭连接设置').click()
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ launchAndConnectMs: launchMs, workspace, result: 'passed' }))
 } finally {

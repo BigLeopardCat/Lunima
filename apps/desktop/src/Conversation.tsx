@@ -43,10 +43,10 @@ export function Conversation({ task, actions, busy }: { task: Snapshot; actions:
   return <div className="conversation">
     <div className="user-message"><span className="msg-label">你 · 委托 v{task.version}</span><p className="bubble">{task.goal}</p></div>
     {task.input_requests?.filter(r => r.state !== 'pending').map(r => <div className="exchange" key={r.id}>
-      <div className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>灵越</span><p>{r.question}</p></div>
+      <div className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>Lunima</span><p>{r.question}</p></div>
       {r.reply !== null && <div className="user-message"><span className="msg-label">你 · 补充</span><p className="bubble">{r.reply}</p></div>}
     </div>)}
-    <section className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>灵越</span>
+    <section className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>Lunima</span>
       {saved ? <><p>{receivedInput ? '比较稿已经整理好了。材料原文和你补充的情况已分别标明。' : '比较稿已经整理好了。甲的离线编辑有明确依据，乙的日常离线能力仍待确认。'}</p>
         <div className="card file-card"><span className="file-icon"><FileText size={20}/></span><div><h3>甲、乙方案比较草稿</h3><small>Markdown · 私有草稿</small></div>
           <button onClick={() => actions.read(false)}>打开草稿</button></div></>
@@ -64,7 +64,7 @@ export function Conversation({ task, actions, busy }: { task: Snapshot; actions:
     </section>
     {task.answers?.map((answer, i) => <div className="exchange" key={i}>
       <div className="user-message"><span className="msg-label">你 · v{answer.version}</span><p className="bubble">{answer.question}</p></div>
-      <div className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>灵越</span>
+      <div className="agent-message"><span className="msg-label agent-label"><i className="moon small"/>Lunima</span>
         <p>{answer.text}</p>{answer.version === task.version && hasEvidence && <button className="link" onClick={() => actions.evidence('B')}>来源 · 乙方案 / 登录</button>}</div>
     </div>)}
     {hasEvidence && !awaitingInput && !receivedInput && !task.answers?.some(a => a.version === task.version) &&

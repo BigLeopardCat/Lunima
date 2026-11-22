@@ -63,6 +63,18 @@ pub enum Choice {
 
 #[derive(Subcommand, Serialize, Deserialize)]
 pub enum ClientCommand {
+    /// Send a turn using a model configured in the desktop host.
+    Chat {
+        #[arg(long)]
+        command_id: String,
+        #[arg(long)]
+        conversation: String,
+        #[arg(long)]
+        profile: String,
+        #[arg(long)]
+        model: String,
+        text: String,
+    },
     /// Submit the fixed comparison sample. Reuse the command ID for retries.
     Submit {
         #[arg(long, value_enum, default_value = "full")]
@@ -148,6 +160,8 @@ pub struct Endpoint {
     pub workers: usize,
     #[serde(default)]
     pub supports_input: bool,
+    #[serde(default)]
+    pub supports_chat: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Request {

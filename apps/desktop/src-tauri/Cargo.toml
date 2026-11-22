@@ -1,6 +1,6 @@
 [package]
 name = "lunima-desktop"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 
@@ -10,8 +10,23 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 lunima-local.workspace = true
 clap.workspace = true
+base64 = "0.22"
+mail-builder = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "form", "query"] }
+rusqlite.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tauri = { version = "2", features = [] }
+tungstenite = { version = "0.28", features = ["native-tls"] }
+url = "2"
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
 
 [features]
 default = ["custom-protocol"]

@@ -17,6 +17,8 @@ try {
         & (Join-Path $PSScriptRoot 'desktop.ps1') -BuildOnly
         cargo clippy --locked -p lunima-desktop --all-targets -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw 'Desktop Clippy failed.' }
+        cargo test --locked -p lunima-desktop --bin lunima-desktop
+        if ($LASTEXITCODE -ne 0) { throw 'Desktop integration tests failed.' }
         npm run test:desktop --prefix apps/desktop
         if ($LASTEXITCODE -ne 0) { throw 'Desktop UI smoke test failed.' }
     }

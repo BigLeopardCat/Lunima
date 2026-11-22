@@ -41,6 +41,8 @@ PR 描述写明触发条件、用户可见的结果，以及实际运行的检�
 
 Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `apps/desktop/package-lock.json` 锁定。首次在 `apps/desktop/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
 
+桌面模型回归启动一个本机 HTTP 服务，检查两轮请求中的模型 ID、消息内容、新对话隔离以及断线后的调用次数。QQ 与 Gmail 使用测试凭据。Windows 原生测试覆盖 DPAPI、OAuth 回调校验和单次邮件预览的 MIME 请求。真实账号授权、手机收发和线上模型质量单独验收。
+
 在仓库根目录运行以下命令，按顺序检查格式、Clippy 和 Cargo 测试，任何一项失败都会返回错误。
 
 ```powershell

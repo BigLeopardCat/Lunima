@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { connect, request, type Refresh, type Snapshot, type Summary, type Workspace } from './client'
+import { connect, request, type Refresh, type Snapshot, type Summary, type Turn, type Workspace } from './client'
 
 export function useWorkspace() {
   const [info, setInfo] = useState<Workspace>()
   const [id, setId] = useState<string | null>(null)
   const [tasks, setTasks] = useState<Summary[]>([])
   const [selected, setSelected] = useState<Snapshot | null>(null)
+  const [turns, setTurns] = useState<Turn[]>([])
   const [connection, setConnection] = useState('连接中')
   const [problem, setProblem] = useState('')
   const [revision, refresh] = useState(0)
@@ -32,7 +33,7 @@ export function useWorkspace() {
   }, [])
 
   const select = useCallback((next: string | null) => {
-    if (next !== id) setSelected(null)
+    if (next !== id) { setSelected(null); setTurns([]) }
     setId(next)
     if (!info) return
     const key = 'selected:' + info.workspace
@@ -54,6 +55,7 @@ export function useWorkspace() {
         if (view.tasks) {
           setTasks(view.tasks)
           setSelected(view.selected ?? null)
+          setTurns(view.turns ?? [])
           if (id && !view.selected) select(null)
           running = view.tasks.some(t => t.state === 'running' || t.state === 'accepted')
         }
@@ -71,5 +73,5 @@ export function useWorkspace() {
     void poll()
     return () => { active = false; clearTimeout(timer) }
   }, [id, info, revision, select])
-  return { info, id, tasks, selected, connection, problem, select, reload: () => refresh(n => n + 1) }
+  return { info, id, tasks, turns, selected, connection, problem, select, reload: () => refresh(n => n + 1) }
 }

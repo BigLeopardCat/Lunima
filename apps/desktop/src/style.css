@@ -59,6 +59,10 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .task-state { margin-left: auto; }
 .state-waiting { color: var(--warning); }
 .model { display: inline-flex; gap: 5px; align-items: center; }
+.model select { appearance: none; max-width: min(40vw, 240px); min-width: 0; padding: 4px 0; border: 0; color: inherit; background: transparent; font: inherit; cursor: pointer; text-overflow: ellipsis; }
+.model select option, .model select optgroup { color: var(--ink); background: var(--surface); }
+.model:focus-within, .model:hover { color: var(--accent); }
+.model-reply { white-space: pre-wrap; }
 .thread { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 :is(.thread, nav, .document article, .palette-results, textarea)::-webkit-scrollbar { width: 6px; height: 6px; }
 :is(.thread, nav, .document article, .palette-results, textarea)::-webkit-scrollbar-track { background: transparent; }

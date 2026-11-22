@@ -2,7 +2,22 @@ import { invoke } from '@tauri-apps/api/core'
 
 export type Goal = 'Private' | 'OfflinePrivate' | 'Share' | 'SlowComparison' | 'SlowOffline' | 'VerifyOffline'
 export type TaskState = 'accepted' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'failed'
-export interface Summary { id: string; goal: string; state: TaskState; version: number }
+export interface Context { tenant: string; subject: string; conversation: string; agent: string }
+export interface Summary { id: string; goal: string; state: TaskState; version: number; context?: Context | null }
+export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[] }
+export function chatRoom(task?: Summary | null) {
+  const c = task?.context
+  if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner' && c.agent === 'Lunima') return c.conversation
+}
+export function modelForTurn(turn?: Turn) {
+  const grant = turn?.grants.find(g => g.tool === 'model.reply')
+  if (grant) {
+    try { const s: unknown = JSON.parse(grant.resource)
+      if (s && typeof s === 'object' && 'model' in s && typeof s.model === 'string' && 'profile' in s && typeof s.profile === 'string')
+        return {profile: s.profile, model: s.model}
+    } catch { /* Older receipts may omit model information. */ }
+  }
+}
 interface Action { tool: string; resource: string; input: string }
 export interface Delivery {
   id: string; task: string; action: Action; purpose: string; required: boolean
@@ -17,11 +32,13 @@ export interface Snapshot extends Summary {
 }
 export interface Workspace {
   workspace: string
+  supports_chat?: boolean
   templates: { goal: Goal; title: string; prompt: string }[]
 }
-export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null }
+export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[] }
 type Target = { task: string; version: number; command_id: string }
 export type Command =
+  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Show: { task: string } }
   | { Submit: { command_id: string; goal: Goal } }

@@ -1,14 +1,17 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, FileText, MessageSquare, SquarePen } from 'lucide-react'
 import WindowBar from './WindowBar'
 import ConversationSearch from './ConversationSearch'
-import { labels, question, request, source, title, type Command, type Snapshot } from './client'
+import { chatRoom, labels, modelForTurn, question, request, source, title, type Command, type Snapshot, type Summary } from './client'
 import Composer from './Composer'
 import { Conversation, type Actions } from './Conversation'
 import type { DocumentData } from './DocumentView'
 import { useWorkspace } from './useWorkspace'
+import ChatConversation from './ChatConversation'
+import { integrate, type Connections, type ModelProfile, type SettingsTab } from './integrationClient'
 
 const DocumentView = lazy(() => import('./DocumentView'))
+const ConnectionSettings = lazy(() => import('./ConnectionSettings'))
 const normalize = (value: string) => value.trim().replace(/[，。！？、？\s,.!?]/gu, '')
 
 export default function App() {
@@ -17,6 +20,9 @@ export default function App() {
   const openInput = task?.state === 'waiting' ? task.input_requests?.find(r => r.state === 'pending') : undefined
   const [rail, setRail] = useState(() => window.innerWidth >= 720)
   const [searching, setSearching] = useState(false)
+  const [settings, setSettings] = useState<SettingsTab | null>(null)
+  const [profiles, setProfiles] = useState<ModelProfile[]>([])
+  const [preferences, setPreferences] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [doc, setDoc] = useState<DocumentData | null>(null)
@@ -26,15 +32,49 @@ export default function App() {
   const retry = useRef({ key: '', id: '' })
   const activeId = useRef(work.id)
   activeId.current = work.id
+  const room = chatRoom(task)
+  const store = work.info ? 'models:' + work.info.workspace : null
+  const scope = room ?? task?.id ?? 'new'
+  const previousModel = modelForTurn(work.turns.at(-1))
+  const preference = preferences[scope] ?? (previousModel && JSON.stringify([previousModel.profile, previousModel.model])) ?? 'fixed'
+  const activeProfile = work.info?.supports_chat && !openInput
+    ? profiles.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
+  const selectedModel = activeProfile ? preference : 'fixed'
+  const modelId = activeProfile?.models.find(m => JSON.stringify([activeProfile.id, m]) === preference)
+  const rooms = useMemo(() => {
+    const entries = new Map<string, Summary>()
+    for (const row of work.tasks) {
+      const key = chatRoom(row) ?? row.id
+      const latest = entries.get(key)
+      if (latest) latest.goal = row.goal
+      else entries.set(key, { ...row })
+    }
+    return [...entries.values()]
+  }, [work.tasks])
+  const roomTitle = room ? rooms.find(r => chatRoom(r) === room)?.goal : undefined
+  useEffect(() => {
+    if (!store) return
+    let alive = true
+    try { setPreferences(JSON.parse(localStorage.getItem(store) ?? '{}') ?? {}) } catch { setPreferences({}) }
+    integrate<Connections>({ action: 'status' }).then(next => { if (alive) setProfiles(next.models) })
+      .catch(e => { if (alive) setNotice(String(e)) })
+    return () => { alive = false }
+  }, [store])
+  function chooseModel(value: string) {
+    setNotice('')
+    const next = { ...preferences, [scope]: value, new: value }
+    setPreferences(next)
+    if (store) localStorage.setItem(store, JSON.stringify(next))
+  }
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !event.isComposing && !doc && !busy) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !event.isComposing && !doc && !settings && !busy) {
         event.preventDefault(); setSearching(open => !open)
       }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [doc, busy])
+  }, [doc, settings, busy])
 
   useEffect(() => {
     if (follow.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight
@@ -69,10 +109,15 @@ export default function App() {
       return mutate(key('reply/' + openInput.id + '/' + text),
         id => ({ Reply: { target: target(id), request: openInput.id, text } }))
     }
-    if (task && normalize(text) === normalize(question)) return mutate(key('explain'), id => ({ Explain: target(id) }))
+    if (activeProfile && modelId) {
+      return mutate(JSON.stringify(['chat', room, activeProfile.id, modelId, text]), id => ({
+        Chat: { command_id: id, conversation: room ?? id, profile: activeProfile.id, model: modelId, text },
+      }), true)
+    }
+    if (task && !room && normalize(text) === normalize(question)) return mutate(key('explain'), id => ({ Explain: target(id) }))
     const template = work.info.templates.find(t => [t.prompt, t.title].some(s => normalize(s) === normalize(text)))
     if (!template) {
-      setNotice('当前使用本地固定模型。请选择下方委托，或在已有比较稿中追问乙方案的离线依据。')
+      setNotice('本地固定模型支持下方样例。自由对话请在输入框左下角选择已配置的 API 模型。')
       return false
     }
     return mutate('submit:' + template.goal, id => ({ Submit: { command_id: id, goal: template.goal } }), true)
@@ -120,31 +165,37 @@ export default function App() {
     } }))
   }
   return <div className="workbench">
-    <WindowBar rail={rail} toggleRail={() => setRail(!rail)} search={() => { if (!busy) setSearching(true) }} error={setNotice}/>
+    <WindowBar rail={rail} toggleRail={() => setRail(!rail)} search={() => { if (!busy) setSearching(true) }}
+      settings={() => setSettings('models')} error={setNotice}/>
     <div className={'shell' + (rail ? ' rail-open' : '')}>
     {rail && <><button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>
       <aside aria-label="会话侧栏">
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
         <h2 className="rail-label">最近对话</h2>
-        <nav aria-label="最近对话">{work.tasks.length === 0 ? <small className="no-history">还没有委托</small> : work.tasks.map(t =>
-          <button key={t.id} className={'history' + (work.id === t.id ? ' selected' : '')} aria-current={work.id === t.id ? 'page' : undefined}
-            onClick={() => choose(t.id)} disabled={busy}><MessageSquare size={15}/><span>{title(t.goal)}</span>
+        <nav aria-label="最近对话">{rooms.length === 0 ? <small className="no-history">还没有委托</small> : rooms.map(t =>
+          <button key={t.id} className={'history' + (work.id === t.id || (room && chatRoom(t) === room) ? ' selected' : '')} aria-current={work.id === t.id || (room && chatRoom(t) === room) ? 'page' : undefined}
+            onClick={() => choose(t.id)} disabled={busy}><MessageSquare size={15}/><span>{chatRoom(t) ? t.goal : title(t.goal)}</span>
               {t.state === 'waiting' && <i className="waiting-dot" title="等待回应"/>}</button>)}</nav>
         <div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
           本地执行器<span>{work.connection}</span></div>
       </aside></>}
     <main><header className="top"><span className="crumb">对话</span><ChevronRight size={13}/>
-      <h1>{task ? title(task.goal) : work.id ? '读取委托中' : '新对话'}</h1>
+      <h1>{roomTitle ?? (task ? title(task.goal) : work.id ? '读取委托中' : '新对话')}</h1>
       {task && <span className={'task-state state-' + task.state}>{openInput ? '等你补充' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
-        {task ? <Conversation task={task} actions={actions} busy={busy}/> : !work.id && <section className="welcome">
+        {task && room ? <ChatConversation turns={work.turns} task={task} actions={actions} busy={busy}/> : task ? <Conversation task={task} actions={actions} busy={busy}/> :
+          !work.id && activeProfile ? <section className="welcome"><i className="moon welcome-moon"/><h2>和 Lunima 聊聊</h2><p>{activeProfile.name} · {modelId}</p></section> : !work.id && <section className="welcome">
           <i className="moon welcome-moon"/><h2>从一份比较稿开始</h2>
           <p>我可以帮你读甲、乙两份本地材料，比较费用和离线能力，并留下每条判断的出处。</p>
           <div className="welcome-files"><span><FileText size={14}/>甲方案.md</span><span><FileText size={14}/>乙方案.md</span></div></section>}</div>
-      <Composer key={openInput?.id ?? work.id ?? 'new'} templates={work.info?.templates ?? []} busy={busy || Boolean(work.id && !task)}
-        notice={notice} problem={work.problem} awaitingReply={Boolean(openInput)} inConversation={Boolean(task)} onSend={send} clearNotice={() => setNotice('')}/>
+      <Composer key={openInput?.id ?? room ?? work.id ?? 'new'} templates={work.info?.templates ?? []} busy={busy || Boolean(work.id && !task) || Boolean(room && (task?.state === 'accepted' || task?.state === 'running'))}
+        profiles={profiles} selectedModel={selectedModel} chooseModel={chooseModel} configure={() => setSettings('models')} supportsChat={Boolean(work.info?.supports_chat)}
+        notice={notice} problem={work.problem || (work.info && !work.info.supports_chat && profiles.some(p => p.models.length) ?
+          '当前工作区的后台执行器只支持固定模型。可在新工作区试用，或等现有委托完成后重启 Windows，再打开 Lunima。' : '')}
+        awaitingReply={Boolean(openInput)} inConversation={Boolean(task)} onSend={send} clearNotice={() => setNotice('')}/>
     </main></div>
-    {searching && <ConversationSearch tasks={work.tasks} choose={choose} close={() => setSearching(false)}/>}
+    {searching && <ConversationSearch tasks={rooms} choose={choose} close={() => setSearching(false)}/>}
+    {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings} changed={next => setProfiles(next.models)} close={() => setSettings(null)}/></Suspense>}
     {doc && <Suspense fallback={<div className="loading" role="status">正在打开文档…</div>}>
       <DocumentView doc={doc} close={() => setDoc(null)} openSource={showSource} confirm={approve} busy={busy}/></Suspense>}
   </div>

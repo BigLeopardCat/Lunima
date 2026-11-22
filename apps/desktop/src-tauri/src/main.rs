@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod integrations;
+
 use clap::Parser;
 use lunima_local::{
     Result, executor,
@@ -27,6 +29,7 @@ struct Options {
 struct Desktop {
     root: PathBuf,
     startup: Arc<Mutex<()>>,
+    activities: Arc<integrations::Activities>,
 }
 
 fn ensure_executor(root: &Path) -> Result<()> {
@@ -90,7 +93,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             templates.push(json!({"goal":"SlowComparison","title":"慢速复核两份方案","prompt":sample::SLOW_GOAL}));
             templates.push(json!({"goal":"SlowOffline","title":"慢速复核离线能力","prompt":sample::SLOW_OFFLINE_GOAL}));
         }
-        Ok(json!({"workspace":sample::display_path(&root),"templates":templates}))
+        Ok(json!({"workspace":sample::display_path(&root),"templates":templates,"supports_chat":endpoint.supports_chat}))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -109,10 +112,33 @@ async fn request(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn integration(
+    desktop: tauri::State<'_, Desktop>,
+    command: integrations::Action,
+) -> std::result::Result<Value, String> {
+    let root = desktop.root.clone();
+    let activities = desktop.activities.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        integrations::run(&root, &activities, command).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn run() -> Result<()> {
     let options = Options::parse();
     if options.executor {
-        return executor::serve(options.workspace.as_deref().unwrap(), false, None);
+        let root = options.workspace.as_deref().unwrap();
+        return executor::serve_with_chat(
+            root,
+            false,
+            None,
+            2,
+            Some(Arc::new(integrations::models::Provider::new(
+                root.to_path_buf(),
+            )?)),
+        );
     }
     tauri::Builder::default()
         .setup(move |app| {
@@ -123,10 +149,11 @@ fn run() -> Result<()> {
             app.manage(Desktop {
                 root,
                 startup: Arc::default(),
+                activities: Arc::default(),
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![connect, request])
+        .invoke_handler(tauri::generate_handler![connect, request, integration])
         .run(tauri::generate_context!())?;
     Ok(())
 }

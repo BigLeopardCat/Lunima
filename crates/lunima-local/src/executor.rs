@@ -1,7 +1,8 @@
 //! Single-owner local executor used by the CLI and the independent desktop worker.
 use crate::{
+    chat::{self, ChatProvider, LocalModel, LocalTools, Selection},
     protocol::{Choice, ClientCommand, Endpoint, Request, Response},
-    sample::{self, FixedModel, SampleFault, SampleHost},
+    sample::{self, SampleFault, SampleHost},
 };
 use fs2::FileExt;
 use lunima_core::{Control, Database, Kernel, Result, Runtime, Scheduler, Snapshot};
@@ -23,6 +24,16 @@ pub fn serve_with_workers(
     fault: Option<SampleFault>,
     workers: usize,
 ) -> Result<()> {
+    serve_with_chat(root, append_only, fault, workers, None)
+}
+
+pub fn serve_with_chat(
+    root: &Path,
+    append_only: bool,
+    fault: Option<SampleFault>,
+    workers: usize,
+    provider: Option<Arc<dyn ChatProvider>>,
+) -> Result<()> {
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -31,9 +42,14 @@ pub fn serve_with_workers(
         .open(root.join("executor.lock"))?;
     lock.try_lock_exclusive()
         .map_err(|_| "workspace already has an executor")?;
-    let host = Arc::new(SampleHost::with_options(root, append_only, fault)?);
     let database = Database::sqlite(root.join("state.sqlite"));
-    let runtime = Runtime::start(&database, Arc::new(FixedModel), host.clone(), workers)?;
+    let host = Arc::new(LocalTools {
+        sample: SampleHost::with_options(root, append_only, fault)?,
+        database: database.clone(),
+        receipts: root.join("model-receipts.sqlite"),
+        provider,
+    });
+    let runtime = Runtime::start(&database, Arc::new(LocalModel), host.clone(), workers)?;
     let scheduler = runtime.handle();
     let mut kernel = Kernel::session(&database)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -41,6 +57,7 @@ pub fn serve_with_workers(
         pid: std::process::id(),
         workers,
         supports_input: true,
+        supports_chat: host.provider.is_some(),
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
     };
@@ -105,7 +122,7 @@ fn handle(
     stream: &mut TcpStream,
     token: &str,
     kernel: &mut Kernel,
-    host: &SampleHost,
+    host: &LocalTools,
     scheduler: &Scheduler,
 ) -> Result<serde_json::Value> {
     let mut line = String::new();
@@ -117,6 +134,29 @@ fn handle(
         return Err("invalid local session token".into());
     }
     let (target, change) = match request.command {
+        ClientCommand::Chat {
+            command_id,
+            conversation,
+            profile,
+            model,
+            text,
+        } => {
+            if host.provider.is_none() {
+                return Err("此执行器未接入桌面模型服务。".into());
+            }
+            if text.trim().is_empty() || text.len() > 24_000 {
+                return Err("每条消息限 24,000 UTF-8 字节，且不能为空。".into());
+            }
+            scheduler.health()?;
+            let task = kernel.submit_in_context(
+                &chat::context(&conversation)?,
+                &command_id,
+                &text,
+                &[Selection { profile, model }.grant()?],
+            )?;
+            scheduler.wake();
+            return Ok(serde_json::json!({"task":task}));
+        }
         ClientCommand::Submit {
             command_id,
             pause_before_write,
@@ -154,18 +194,44 @@ fn handle(
             if after == Some(cursor) {
                 return Ok(serde_json::json!({ "cursor": cursor }));
             }
-            let tasks = kernel.list()?;
+            let mut tasks = kernel.list()?;
+            for item in &mut tasks {
+                if item.context.as_ref().is_some_and(chat::is_chat) {
+                    item.goal = item.goal.chars().take(80).collect();
+                }
+            }
             let selected = task
                 .filter(|id| tasks.iter().any(|t| &t.id == id))
                 .map(|id| kernel.snapshot(&id).map(local_snapshot))
                 .transpose()?;
+            let mut turns = Vec::new();
+            if let Some(task) = &selected
+                && let Some(ctx) = task.context.as_ref().filter(|c| chat::is_chat(c))
+            {
+                let mut bytes = 0;
+                for turn in kernel
+                    .history_in_context(ctx, &task.id, 32)?
+                    .into_iter()
+                    .rev()
+                {
+                    bytes += serde_json::to_vec(&turn)?.len();
+                    if bytes > 300_000 && !turns.is_empty() {
+                        break;
+                    }
+                    turns.push(turn);
+                }
+                turns.reverse();
+            }
             return Ok(
-                serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected }),
+                serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns }),
             );
         }
         ClientCommand::List => return Ok(serde_json::to_value(kernel.list()?)?),
         ClientCommand::ReadDraft { task, shared } => {
-            return Ok(host.read_artifact(&kernel.snapshot(&task)?, shared)?.into());
+            return Ok(host
+                .sample
+                .read_artifact(&kernel.snapshot(&task)?, shared)?
+                .into());
         }
         ClientCommand::Decide {
             target,
