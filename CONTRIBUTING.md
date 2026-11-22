@@ -4,7 +4,16 @@
 
 一次提交解决一个可以独立说明和验证的问题。行为变更、对应的回归用例和受影响的使用说明放在一起。依赖变更时一并提交 `Cargo.lock`。
 
-提交标题沿用仓库的 `type(scope): 摘要` 格式，范围可省略。常用类型有 `feat`、`fix`、`test`、`docs`、`refactor` 和 `ci`。摘要写清发生了什么，例如 `fix(demo): 正确读取 Windows 客户端的中文输出` 或 `docs: 记录重启后的查询方式`。提交说明和 PR 可以使用中文或英文。
+Git 提交消息统一使用英文 Conventional Commits。标题采用 `type(scope): description`，范围可省略。用英文祈使句说明这次改动做了什么。可选的正文、页脚及 `BREAKING CHANGE:` 说明也使用英文。使用 squash merge 时，最终写入历史的标题和正文遵循同一约定。
+
+```text
+fix(demo): decode client output as UTF-8
+
+Read native stdout as UTF-8 so Windows PowerShell can parse the task
+receipt when the console uses a different code page.
+```
+
+功能用 `feat`，修复用 `fix`，其他常见类型有 `test`、`docs`、`refactor` 和 `ci`。省略范围的例子是 `docs: explain how to reconnect after a restart`。
 
 PR 描述写明触发条件、用户可见的结果，以及实际运行的检查。修复问题时给出能复现它的输入。改变任务语义、持久化或授权时，在同一项改动中更新对应的[运行约定](docs/task-lifecycle.md)或 ADR。
 
