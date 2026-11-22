@@ -73,17 +73,21 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 ./scripts/desktop.ps1
 ```
 
-桌面版使用一体化标题栏和可收起的会话侧栏。拖动顶栏空白处可移动窗口，按 `Ctrl+K` 按名称或委托内容切换会话，右上角可切换深浅外观。
+桌面版使用一体化标题栏和可收起的会话侧栏。拖动顶栏空白处可移动窗口，按 `Ctrl+K` 按名称或委托内容搜索会话。点击搜索框外部、右上角的关闭按钮或按 `Esc` 都能退出搜索。窗口右上角可切换深浅外观。
 
 #### 设置模型和连接
 
-- **模型 API**　打开右上角齿轮的「模型 API」，填写服务名称、兼容 Chat Completions 的基础地址（包括服务要求的 API 路径）和 API Key。本机回环服务支持 HTTP 和免密钥连接。手动逐行填写模型 ID，或保存服务、点「获取模型列表」、再保存。在输入框左下角选择模型后即可发消息。切换模型对下一轮生效，该服务会收到本会话最近已完成的问答。新对话从空历史开始。「本地固定模型」可以离线运行下方样例。
-- **QQ 机器人**　进入「QQ 机器人」保存测试应用的 AppID 和 AppSecret，点「验证凭据」。已获准单聊事件和 WebSocket 的应用可点「开始私聊测试」，用测试成员的 QQ 向机器人发送面板口令，查看原私聊返回的草稿。只有 Webhook 权限的应用需要公网可达的 HTTPS 接收端。当前桌面面板提供 WebSocket 试接，公网回调接收端需另行部署和接入。[QQ 身份和访问凭证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html) · [腾讯官方适配器的接入方式](https://github.com/tencent-connect/openclaw-qqbot)
+左侧会话栏底部的「设置」打开独立面板。左栏可搜索和切换分类，右侧编辑对应内容。关闭面板后继续原来的对话。
+
+- **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。回到对话，点发送按钮左侧的模型名称即可切换。所选服务会收到下一条消息和本会话最近已完成的问答。新对话从空历史开始。
+- **QQ 机器人**　本机私聊测试使用 WebSocket。用测试应用在 QQ 开放平台选择 WebSocket 接入并保存，开通单聊事件并添加测试成员。在 Lunima 保存 AppID 和 AppSecret，点「验证凭据」和「开始私聊测试」。用测试成员 QQ 在 150 秒内把面板口令私聊发给机器人，Lunima 会生成一份比较草稿并回复到原私聊。如果开放平台选择 Webhook，腾讯会把事件推送到所填公网 HTTPS 路径，由部署在那里的程序完成回调校验、验签和处理。博客域名可以承载该路径；目前桌面测试只监听 WebSocket。[QQ 身份和访问凭证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html) · [腾讯的两种接入方式](https://github.com/tencent-connect/openclaw-qqbot/blob/main/README.zh.md#webhook-传输模式)
 - **Gmail**　启用 Google Cloud 项目的 Gmail API，在「Gmail」导入桌面应用 OAuth 客户端 JSON。选择读取、整理或代发，保存并在系统浏览器授权。读取可查看最近五封的主题与发件人，整理可标为已读或归档。代发需要核对收件人、主题和正文后确认，每份预览只能发送一次。[Google 桌面授权流程](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
 连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 私聊试接、Gmail 面板操作各自使用相应授权。
 
-点「比较两份方案」，发送后打开草稿。点击稿内的来源可以查看当时读到的原文。私稿交付就算完成，拒绝附带的分享建议仍保留私稿。另开对话选择「生成并分享」，先核对目标路径和全文，再确认写入。拒绝这次交付会让委托等待改口或取消。
+OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/inference/go/openai/v1`，模型 ID 为 `deepseek-v4.1-flash`。Lunima 为同一对话发送稳定的会话标识。若该模型被工作区的地域策略拦截，可在 OpenCode 控制台查看「Settings → Privacy → Regions」中是否允许 Global。[OpenCode Go 官方说明](https://opencode.ai/docs/console/go/)
+
+选择「本地示例模型」后，在输入框左下的「示例任务」里点「比较两份方案」，发送后打开草稿。点击稿内的来源可以查看当时读到的原文。私稿交付就算完成，拒绝附带的分享建议仍保留私稿。另开对话选择「生成并分享」，先核对目标路径和全文，再确认写入。拒绝这次交付会让委托等待改口或取消。
 
 点「核实乙的离线能力」，Lunima 读完两份材料后，会询问登录成功后断网的实际体验。在输入框直接回复，收到的私稿会把你的原话列在「用户补充」中。等待时可以另开一项委托，关闭窗口后也能回来回答同一个问题。已有旧版后台执行器的工作区会沿用它支持的委托，新版可以在独立工作区立即试用。
 

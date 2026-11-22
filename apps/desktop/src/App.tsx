@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FileText, MessageSquare, SquarePen } from 'lucide-react'
+import { ChevronRight, MessageSquare, Settings, SquarePen } from 'lucide-react'
 import WindowBar from './WindowBar'
 import ConversationSearch from './ConversationSearch'
 import { chatRoom, labels, modelForTurn, question, request, source, title, type Command, type Snapshot, type Summary } from './client'
@@ -33,6 +33,7 @@ export default function App() {
   const activeId = useRef(work.id)
   activeId.current = work.id
   const room = chatRoom(task)
+  const generating = Boolean(room && (task?.state === 'accepted' || task?.state === 'running'))
   const store = work.info ? 'models:' + work.info.workspace : null
   const scope = room ?? task?.id ?? 'new'
   const previousModel = modelForTurn(work.turns.at(-1))
@@ -117,7 +118,7 @@ export default function App() {
     if (task && !room && normalize(text) === normalize(question)) return mutate(key('explain'), id => ({ Explain: target(id) }))
     const template = work.info.templates.find(t => [t.prompt, t.title].some(s => normalize(s) === normalize(text)))
     if (!template) {
-      setNotice('本地固定模型支持下方样例。自由对话请在输入框左下角选择已配置的 API 模型。')
+      setNotice(profiles.some(p => p.models.length) ? '当前使用本地示例模型。自由对话请从发送按钮旁选择模型。' : '可从「示例任务」选择本地委托。自由对话请先在侧栏的「设置」中添加模型服务。')
       return false
     }
     return mutate('submit:' + template.goal, id => ({ Submit: { command_id: id, goal: template.goal } }), true)
@@ -165,34 +166,32 @@ export default function App() {
     } }))
   }
   return <div className="workbench">
-    <WindowBar rail={rail} toggleRail={() => setRail(!rail)} search={() => { if (!busy) setSearching(true) }}
-      settings={() => setSettings('models')} error={setNotice}/>
+    <WindowBar rail={rail} toggleRail={() => setRail(!rail)} search={() => { if (!busy) setSearching(true) }} error={setNotice}/>
     <div className={'shell' + (rail ? ' rail-open' : '')}>
     {rail && <><button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>
       <aside aria-label="会话侧栏">
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
         <h2 className="rail-label">最近对话</h2>
-        <nav aria-label="最近对话">{rooms.length === 0 ? <small className="no-history">还没有委托</small> : rooms.map(t =>
+        <nav aria-label="最近对话">{rooms.length === 0 ? <small className="no-history">还没有对话</small> : rooms.map(t =>
           <button key={t.id} className={'history' + (work.id === t.id || (room && chatRoom(t) === room) ? ' selected' : '')} aria-current={work.id === t.id || (room && chatRoom(t) === room) ? 'page' : undefined}
             onClick={() => choose(t.id)} disabled={busy}><MessageSquare size={15}/><span>{chatRoom(t) ? t.goal : title(t.goal)}</span>
               {t.state === 'waiting' && <i className="waiting-dot" title="等待回应"/>}</button>)}</nav>
-        <div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
+        <footer className="sidebar-footer"><div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
           本地执行器<span>{work.connection}</span></div>
+          <button className="settings-entry" aria-haspopup="dialog" onClick={() => setSettings('models')}><Settings size={17}/>设置</button></footer>
       </aside></>}
-    <main><header className="top"><span className="crumb">对话</span><ChevronRight size={13}/>
+    <main className={!work.id ? 'chat-empty' : undefined}><header className="top"><span className="crumb">对话</span><ChevronRight size={13}/>
       <h1>{roomTitle ?? (task ? title(task.goal) : work.id ? '读取委托中' : '新对话')}</h1>
       {task && <span className={'task-state state-' + task.state}>{openInput ? '等你补充' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
         {task && room ? <ChatConversation turns={work.turns} task={task} actions={actions} busy={busy}/> : task ? <Conversation task={task} actions={actions} busy={busy}/> :
-          !work.id && activeProfile ? <section className="welcome"><i className="moon welcome-moon"/><h2>和 Lunima 聊聊</h2><p>{activeProfile.name} · {modelId}</p></section> : !work.id && <section className="welcome">
-          <i className="moon welcome-moon"/><h2>从一份比较稿开始</h2>
-          <p>我可以帮你读甲、乙两份本地材料，比较费用和离线能力，并留下每条判断的出处。</p>
-          <div className="welcome-files"><span><FileText size={14}/>甲方案.md</span><span><FileText size={14}/>乙方案.md</span></div></section>}</div>
-      <Composer key={openInput?.id ?? room ?? work.id ?? 'new'} templates={work.info?.templates ?? []} busy={busy || Boolean(work.id && !task) || Boolean(room && (task?.state === 'accepted' || task?.state === 'running'))}
-        profiles={profiles} selectedModel={selectedModel} chooseModel={chooseModel} configure={() => setSettings('models')} supportsChat={Boolean(work.info?.supports_chat)}
+          !work.id && <section className="welcome"><i className="moon welcome-moon" aria-hidden="true"/><h2>今天想做什么？</h2></section>}</div>
+      <Composer key={openInput?.id ?? room ?? work.id ?? 'new'} templates={work.info?.templates ?? []} busy={busy || Boolean(work.id && !task) || generating}
+        stop={generating ? actions.cancel : undefined}
+        profiles={profiles} selectedModel={selectedModel} chooseModel={chooseModel} supportsChat={Boolean(work.info?.supports_chat)}
         notice={notice} problem={work.problem || (work.info && !work.info.supports_chat && profiles.some(p => p.models.length) ?
           '当前工作区的后台执行器只支持固定模型。可在新工作区试用，或等现有委托完成后重启 Windows，再打开 Lunima。' : '')}
-        awaitingReply={Boolean(openInput)} inConversation={Boolean(task)} onSend={send} clearNotice={() => setNotice('')}/>
+        awaitingReply={Boolean(openInput)} onSend={send} clearNotice={() => setNotice('')}/>
     </main></div>
     {searching && <ConversationSearch tasks={rooms} choose={choose} close={() => setSearching(false)}/>}
     {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings} changed={next => setProfiles(next.models)} close={() => setSettings(null)}/></Suspense>}

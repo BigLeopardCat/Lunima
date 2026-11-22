@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { Copy, Minus, Moon, PanelLeft, Search, Settings, Square, Sun, X } from 'lucide-react'
+import { Copy, Minus, Moon, PanelLeft, Search, Square, Sun, X } from 'lucide-react'
 
 const nativeWindow = getCurrentWindow()
-export default function WindowBar({ rail, toggleRail, search, settings, error }: {
-  rail: boolean; toggleRail: () => void; search: () => void; settings: () => void; error: (message: string) => void
+export default function WindowBar({ rail, toggleRail, search, error }: {
+  rail: boolean; toggleRail: () => void; search: () => void; error: (message: string) => void
 }) {
   const [maximized, setMaximized] = useState(false)
   const [light, setLight] = useState(() => localStorage.getItem('theme') === 'light')
@@ -27,7 +27,6 @@ export default function WindowBar({ rail, toggleRail, search, settings, error }:
     <button className="switcher-trigger" title="搜索或切换对话 (Ctrl+K)" onClick={search} aria-label="搜索对话">
       <Search size={14}/><span>搜索或切换对话</span><kbd>Ctrl K</kbd></button>
     <div className="drag-space" data-tauri-drag-region/>
-    <button className="chrome-tool" aria-label="连接设置" title="连接设置" onClick={settings}><Settings size={15}/></button>
     <button className="chrome-tool theme-tool" aria-label={light ? '切换为深色' : '切换为浅色'} title={light ? '深色外观' : '浅色外观'}
       onClick={() => setLight(!light)}>{light ? <Moon size={15}/> : <Sun size={15}/>}</button>
     <div className="window-buttons">

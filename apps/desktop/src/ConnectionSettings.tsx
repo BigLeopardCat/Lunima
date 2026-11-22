@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, Cpu, Mail, MessagesSquare, X } from 'lucide-react'
+import { Cpu, Mail, MessagesSquare, Search, X } from 'lucide-react'
 import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type Provider, type SettingsTab } from './integrationClient'
 import ModelSettings from './ModelSettings'
+import Modal from './Modal'
 import './connections.css'
 
 const emptyMail: MailDraft = { to: '', subject: '', body: '' }
 const initialAccess: MailAccess = { mailbox: 'read', send: false }
+const categories = [
+  { id: 'models', name: '模型服务', short: '模型', group: '对话', keywords: 'API Key 凭据 自定义', icon: Cpu },
+  { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret', icon: MessagesSquare },
+  { id: 'gmail', name: 'Gmail', short: 'Gmail', group: '集成', keywords: 'Google 邮箱 邮件 OAuth', icon: Mail },
+] as const
 
 export default function ConnectionSettings({ close, initialTab, changed }: { close: () => void; initialTab: SettingsTab; changed: (value: Connections) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const working = useRef(false)
   const pending = useRef<Provider | null>(null)
   const [tab, setTab] = useState<SettingsTab>(initialTab)
+  const [query, setQuery] = useState('')
+  const scroll = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<Connections | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -30,19 +37,17 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
   function apply(next: Connections) {
     setState(next)
     changed(next)
-    setAppId(next.qq?.app_id ?? '')
-    setAccess(next.gmail?.access ?? initialAccess)
   }
   useEffect(() => {
-    const d = dialog.current
-    d?.showModal()
     let alive = true
-    integrate<Connections>({ action: 'status' }).then(value => { if (alive) apply(value) })
+    integrate<Connections>({ action: 'status' }).then(value => {
+      if (!alive) return
+      apply(value); setAppId(value.qq?.app_id ?? ''); setAccess(value.gmail?.access ?? initialAccess)
+    })
       .catch(e => { if (alive) setError(String(e)) })
     return () => {
       alive = false
       if (pending.current) void integrate({ action: 'cancel', provider: pending.current }).catch(() => {})
-      d?.close()
     }
   }, [])
   async function run(work: () => Promise<void>, cancellable: Provider | null = null) {
@@ -53,13 +58,17 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
     try { await work() } catch (e) { setError(String(e)) }
     finally { working.current = false; pending.current = null; setBusy(false); setPhrase('') }
   }
-  function select(next: SettingsTab) { setTab(next); setError(''); setNotice('') }
+  function select(next: SettingsTab) {
+    setTab(next); setError(''); setNotice('')
+    if (scroll.current) scroll.current.scrollTop = 0
+  }
   function clearFile() { setFile(null); if (fileInput.current) fileInput.current.value = '' }
   function disconnect() {
     if (tab === 'models') return
     void run(async () => {
       apply(await integrate<Connections>({ action: 'disconnect', provider: tab }))
-      setSecret(''); clearFile(); setInbox(null); setPreview(null); setDraft(emptyMail); setComposing(false)
+      if (tab === 'qq') { setAppId(''); setSecret('') }
+      else { setAccess(initialAccess); clearFile(); setInbox(null); setPreview(null); setDraft(emptyMail); setComposing(false) }
       setNotice('已移除本机的连接配置。')
     })
   }
@@ -67,25 +76,32 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
   const qq = state?.qq, gmail = state?.gmail
   const inputChanged = Boolean(file) || access.mailbox !== gmail?.access.mailbox || access.send !== gmail?.access.send
   const qqChanged = Boolean(secret) || appId !== qq?.app_id
-  const status = tab === 'qq' ? (qq?.verified_at ? '凭据已验证' : qq ? '已保存' : '未配置')
-    : gmail?.authorized ? '已授权' : gmail ? '待授权' : '未配置'
   const stop = () => { if (pending.current) void integrate({ action: 'cancel', provider: pending.current }).catch(e => setError(String(e))) }
+  const matches = categories.filter(item => (item.name + item.group + item.keywords).toLowerCase().includes(query.trim().toLowerCase()))
 
-  return <dialog ref={dialog} className="connections" aria-labelledby="settings-title" onCancel={close}>
-    <header className="settings-header"><h2 id="settings-title">连接设置</h2>
-      <button onClick={close} aria-label="关闭连接设置"><X size={17}/></button></header>
-    <div className="settings-layout">
-      <nav className="settings-nav" aria-label="选择连接">
-        {([{ id: 'models', name: '模型 API', icon: Cpu }, { id: 'qq', name: 'QQ 机器人', icon: MessagesSquare }, { id: 'gmail', name: 'Gmail', icon: Mail }] as const).map(item =>
-          <button key={item.id} disabled={busy} aria-pressed={tab === item.id} onClick={() => select(item.id)}>
-            <item.icon size={16}/>{item.name}<ChevronRight size={13}/></button>)}
-      </nav>
-      <section className="settings-content" aria-busy={busy}>
-        {tab === 'models' ? (state ? <ModelSettings profiles={state.models} apply={apply}/> : <p role="status">{error || '读取配置中…'}</p>) : <>
-        <div className="provider-heading"><h3>{tab === 'qq' ? 'QQ 机器人' : 'Gmail'}</h3>
-          <span className={'connection-state' + ((tab === 'qq' ? qq?.verified_at : gmail?.authorized) ? ' connected' : '')}>{status}</span></div>
-        {tab === 'qq' ? <>
-          <p className="field-help">使用 QQ 开放平台的机器人应用。私聊测试通过应用获准的 WebSocket 接收事件。</p>
+  return <Modal className="connections" label="设置" close={close}>
+    <div className="settings-sidebar">
+      <h2>设置</h2>
+      <label className="settings-search"><Search size={15}/><input type="search" aria-label="搜索设置" placeholder="搜索"
+        value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy && matches[0]) select(matches[0].id)
+        }}/></label>
+      <nav className="settings-nav" aria-label="设置分类">{(['对话', '集成'] as const).map(group => {
+        const items = matches.filter(item => item.group === group)
+        return items.length > 0 && <div key={group}><h3>{group}</h3>{items.map(item =>
+          <button key={item.id} type="button" disabled={busy} aria-label={item.name} title={item.name} aria-current={tab === item.id ? 'page' : undefined}
+            onClick={() => select(item.id)}><item.icon size={16}/><span className="category-name">{item.name}</span><span className="category-short">{item.short}</span></button>)}</div>
+      })}{!matches.length && <p className="no-settings" role="status">无匹配项</p>}</nav>
+    </div>
+    <button className="settings-close" type="button" title="关闭设置" aria-label="关闭设置" onClick={close}><X size={17}/></button>
+    <div className="settings-scroll" ref={scroll} aria-busy={busy}>
+      <div className="settings-content">
+        <section hidden={tab !== 'models'} aria-label="模型服务设置">
+          {state ? <ModelSettings profiles={state.models} apply={apply} busy={busy} run={run} notify={setNotice}/> : !error && <p role="status">读取配置中…</p>}
+        </section>
+        <section hidden={tab !== 'qq'} aria-label="QQ 机器人设置">
+          <div className="provider-heading"><h3>QQ 机器人</h3><span className={'connection-state' + (qq?.verified_at ? ' connected' : '')}>{qq?.verified_at ? '凭据已验证' : qq ? '已保存' : '未配置'}</span></div>
+          <p className="field-help">在 QQ 开放平台为测试应用选择 WebSocket 并保存。本机通过长连接接收单聊事件。选择 Webhook 时，消息会发往你配置的 HTTPS 回调服务。</p>
           <form onSubmit={e => { e.preventDefault(); void run(async () => {
             apply(await integrate<Connections>({ action: 'save_qq', app_id: appId, secret })); setSecret(''); setNotice('QQ 配置已保存。')
           }) }}>
@@ -98,7 +114,7 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
               })}>验证凭据</button></div>
           </form>
           {qq && <div className="connection-tools"><h4>测试私聊</h4>
-            <p className="field-help">用沙箱测试成员账号给机器人发送一次性口令，Lunima 会把比较草稿回复到同一私聊。</p>
+            <p className="field-help">开始后，用测试成员 QQ 在 150 秒内私聊发送面板口令。Lunima 会把比较草稿回复到同一私聊。</p>
             {phrase ? <p className="test-phrase">测试口令 <code>{phrase}</code></p> :
               <button disabled={busy || !qq.verified_at || qqChanged} onClick={() => void run(async () => {
                 const code = 'Lunima ' + crypto.randomUUID().slice(0, 8)
@@ -107,7 +123,9 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
                 setNotice(receipt.message)
               }, 'qq')}>开始私聊测试</button>}
           </div>}
-        </> : <>
+        </section>
+        <section hidden={tab !== 'gmail'} aria-label="Gmail 设置">
+          <div className="provider-heading"><h3>Gmail</h3><span className={'connection-state' + (gmail?.authorized ? ' connected' : '')}>{gmail?.authorized ? '已授权' : gmail ? '待授权' : '未配置'}</span></div>
           <p className="field-help">{gmail?.email ?? '导入已启用 Gmail API 的 Google Cloud 桌面应用客户端，然后用系统浏览器授权。'}</p>
           <form onSubmit={e => { e.preventDefault(); void run(async () => {
             if (file && file.size > 65536) throw Error('OAuth 客户端文件过大。')
@@ -148,12 +166,11 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
                   setDraft(emptyMail); setNotice('Gmail 已确认发送，邮件编号 ' + receipt.id)
                 })}>确认发送</button><button disabled={busy} onClick={() => setPreview(null)}>返回编辑</button></div></section>}
           </div>}
-        </>}
+        </section>
         {busy && pending.current && <button className="stop-connection" onClick={stop}>停止等待</button>}
         {error ? <p className="connection-feedback" role="alert">{error}</p> : notice && <p className="connection-feedback" role="status">{notice}</p>}
-        {(tab === 'qq' ? qq : gmail) && <button className="disconnect" disabled={busy} onClick={disconnect}>移除本机连接</button>}
-        </>}
-      </section>
+        {((tab === 'qq' && qq) || (tab === 'gmail' && gmail)) && <button className="disconnect" disabled={busy} onClick={disconnect}>移除本机连接</button>}
+      </div>
     </div>
-  </dialog>
+  </Modal>
 }
