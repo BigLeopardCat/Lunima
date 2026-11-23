@@ -1,9 +1,10 @@
-import { chatRoom, modelForTurn, type Command, type Snapshot, type SteeringMode, type Workspace } from './client'
+import { chatRoom, modelForTurn, type ActionReview, type Command, type Snapshot, type SteeringMode, type Workspace } from './client'
 
 const active = (task: Snapshot) => ['accepted', 'running', 'waiting'].includes(task.state)
 const plain = (text: string) => text.trim().replace(/^请(?:帮我)?\s*/u, '').replace(/[。！.!]+$/u, '').trim()
 const pendingQuestion = (task: Snapshot) => task.input_requests?.find(r => r.state === 'pending')
 const pendingDelivery = (task: Snapshot) => task.delivery?.state === 'pending' ? task.delivery : undefined
+export const review = (task: Snapshot) => task.waiting_on?.find((w): w is ActionReview => w.kind === 'action_approval' || w.kind === 'action_declined')
 export const waitingReceipts = (task: Snapshot) => (task.pending_receipts ?? []).filter(p =>
   p.evidence || task.waiting_on?.some(w => 'operation' in w && w.operation === p.operation))
 export const atCheckpoint = (task: Snapshot) => task.state === 'waiting' &&
@@ -13,12 +14,12 @@ export const atCheckpoint = (task: Snapshot) => task.state === 'waiting' &&
 // on the same goal is fine. Answering a different person, question or approval is not.
 export function inputAddress(task: Snapshot | null, version: number) {
   if (!task || (!active(task) && !pendingDelivery(task))) return 'message'
-  return JSON.stringify([task.id, version, pendingQuestion(task)?.id, pendingDelivery(task)?.id,
+  return JSON.stringify([task.id, version, pendingQuestion(task)?.id, pendingDelivery(task)?.id, review(task)?.request,
     Boolean(atCheckpoint(task)), waitingReceipts(task).map(p => p.operation).sort()])
 }
 
 type Control = Extract<Command, { Cancel: unknown } | { Reply: unknown } |
-  { Recheck: unknown } | { Prioritize: unknown } |
+  { Recheck: unknown } | { Prioritize: unknown } | { ReviewAction: unknown } |
   { ChangePlan: unknown }>
 type Intent =
   | { kind: 'control'; command: (commandId: string) => Control }
@@ -46,6 +47,12 @@ export function routeMessage(task: Snapshot | null, version: number, workspace: 
     if (!chatRoom(task) || !modelForTurn(task)) return notice('这条历史记录仅供查看。可以新建对话继续。')
     if (delivery) return notice('这项交付需要在发起请求的宿主中核对。')
     if (running) {
+      const approval = review(task)
+      if (approval?.kind === 'action_approval') {
+        if (/^(?:确认执行|同意执行|批准执行)$/u.test(text)) return control(id => ({ ReviewAction: { target: target(id), request: approval.request, choice: 'Approve' } }))
+        if (/^(?:拒绝执行|不同意执行)$/u.test(text)) return control(id => ({ ReviewAction: { target: target(id), request: approval.request, choice: 'Decline' } }))
+        if (!replaces(text)) return notice('回复「确认执行」或「拒绝执行」，也可以修改目标。')
+      }
       if (/^(?:优先处理(?:这项任务)?|把这项任务优先处理|恢复普通优先级)$/u.test(text) && workspace.supports_collaboration) {
         return control(id => ({ Prioritize: { target: target(id), urgent: text !== '恢复普通优先级' } }))
       }

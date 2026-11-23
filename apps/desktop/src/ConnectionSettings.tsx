@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Cpu, Mail, MessagesSquare, Search, SlidersHorizontal, Users, X } from 'lucide-react'
 import AgentSettings from './AgentSettings'
-import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type Provider, type SettingsTab } from './integrationClient'
+import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type SettingsTab } from './integrationClient'
 import ModelSettings from './ModelSettings'
 import Modal from './Modal'
+import QqPluginSettings from './QqPluginSettings'
 import type { Collaboration } from './chatAttachments'
 import type { Summary } from './client'
 import './connections.css'
@@ -14,7 +15,7 @@ const categories = [
   { id: 'models', name: '模型服务', short: '模型', group: '对话', keywords: 'API Key 凭据 自定义', icon: Cpu },
   { id: 'agent', name: '智能体', short: '智能体', group: '对话', keywords: '系统提示词 系统指令 角色 行为', icon: SlidersHorizontal },
   { id: 'collaboration', name: '本轮协作', short: '协作', group: '对话', keywords: '权限 委派 对话 授权 后续 跟进', icon: Users },
-  { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret', icon: MessagesSquare },
+  { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret 插件 事件 订阅 权限', icon: MessagesSquare },
   { id: 'gmail', name: 'Gmail', short: 'Gmail', group: '集成', keywords: 'Google 邮箱 邮件 OAuth', icon: Mail },
 ] as const
 
@@ -24,7 +25,7 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
   canCollaborate: boolean; conversationName: string; peerRooms: Summary[]
 }) {
   const working = useRef(false)
-  const pending = useRef<Provider | null>(null)
+  const pending = useRef(false)
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [query, setQuery] = useState('')
   const scroll = useRef<HTMLDivElement>(null)
@@ -32,9 +33,6 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
-  const [appId, setAppId] = useState('')
-  const [secret, setSecret] = useState('')
-  const [phrase, setPhrase] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const [access, setAccess] = useState<MailAccess>(initialAccess)
@@ -51,21 +49,21 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
     let alive = true
     integrate<Connections>({ action: 'status' }).then(value => {
       if (!alive) return
-      apply(value); setAppId(value.qq?.app_id ?? ''); setAccess(value.gmail?.access ?? initialAccess)
+      apply(value); setAccess(value.gmail?.access ?? initialAccess)
     })
       .catch(e => { if (alive) setError(String(e)) })
     return () => {
       alive = false
-      if (pending.current) void integrate({ action: 'cancel', provider: pending.current }).catch(() => {})
+      if (pending.current) void integrate({ action: 'cancel', provider: 'gmail' }).catch(() => {})
     }
   }, [])
-  async function run(work: () => Promise<void>, cancellable: Provider | null = null) {
+  async function run(work: () => Promise<void>, cancellable = false) {
     if (working.current) return
     working.current = true
     pending.current = cancellable
     setBusy(true); setNotice(''); setError('')
     try { await work() } catch (e) { setError(String(e)) }
-    finally { working.current = false; pending.current = null; setBusy(false); setPhrase('') }
+    finally { working.current = false; pending.current = false; setBusy(false) }
   }
   function select(next: SettingsTab) {
     setTab(next); setError(''); setNotice('')
@@ -73,20 +71,17 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
   }
   function clearFile() { setFile(null); if (fileInput.current) fileInput.current.value = '' }
   function disconnect() {
-    if (tab !== 'qq' && tab !== 'gmail') return
     void run(async () => {
-      apply(await integrate<Connections>({ action: 'disconnect', provider: tab }))
-      if (tab === 'qq') { setAppId(''); setSecret('') }
-      else { setAccess(initialAccess); clearFile(); setInbox(null); setPreview(null); setDraft(emptyMail); setComposing(false) }
+      apply(await integrate<Connections>({ action: 'disconnect', provider: 'gmail' }))
+      setAccess(initialAccess); clearFile(); setInbox(null); setPreview(null); setDraft(emptyMail); setComposing(false)
       setNotice('已移除本机的连接配置。')
     })
   }
   async function loadInbox() { setInbox((await integrate<{ messages: MailRow[] }>({ action: 'inbox' })).messages) }
-  const qq = state?.qq, gmail = state?.gmail
+  const gmail = state?.gmail
   const canSignIn = Boolean(state?.gmail_default_client || gmail || file)
   const inputChanged = Boolean(file) || access.mailbox !== gmail?.access.mailbox || access.send !== gmail?.access.send
-  const qqChanged = Boolean(secret) || appId !== qq?.app_id
-  const stop = () => { if (pending.current) void integrate({ action: 'cancel', provider: pending.current }).catch(e => setError(String(e))) }
+  const stop = () => { if (pending.current) void integrate({ action: 'cancel', provider: 'gmail' }).catch(e => setError(String(e))) }
   const matches = categories.filter(item => (item.name + item.group + item.keywords).toLowerCase().includes(query.trim().toLowerCase()))
 
   return <Modal className="connections" label="设置" close={close}>
@@ -127,29 +122,8 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
           </div>}
         </section>
         <section hidden={tab !== 'qq'} aria-label="QQ 机器人设置">
-          <div className="provider-heading"><h3>QQ 机器人</h3><span className={'connection-state' + (qq?.verified_at ? ' connected' : '')}>{qq?.verified_at ? '凭据已验证' : qq ? '已保存' : '未配置'}</span></div>
-          <p className="field-help">在 QQ 开放平台为测试应用选择 WebSocket 并保存。本机通过长连接接收单聊事件。选择 Webhook 时，消息会发往你配置的 HTTPS 回调服务。</p>
-          <form onSubmit={e => { e.preventDefault(); void run(async () => {
-            apply(await integrate<Connections>({ action: 'save_qq', app_id: appId, secret })); setSecret(''); setNotice('QQ 配置已保存。')
-          }) }}>
-            <label>AppID<input value={appId} onChange={e => setAppId(e.target.value)} inputMode="numeric" autoComplete="off" required/></label>
-            <label>AppSecret<input type="password" value={secret} onChange={e => setSecret(e.target.value)}
-              autoComplete="new-password" placeholder={qq ? '输入新密钥以替换已保存的密钥' : '输入机器人密钥'} required/></label>
-            <div className="settings-actions"><button className="primary" disabled={busy || !state || !secret || !appId.trim()}>保存 QQ 配置</button>
-              <button type="button" disabled={busy || !qq || qqChanged} onClick={() => void run(async () => {
-                apply(await integrate<Connections>({ action: 'verify_qq' })); setNotice('腾讯已签发此机器人的访问凭据。')
-              })}>验证凭据</button></div>
-          </form>
-          {qq && <div className="connection-tools"><h4>测试私聊</h4>
-            <p className="field-help">开始后，用测试成员 QQ 在 150 秒内私聊发送面板口令。Lunima 会在同一私聊回复这串口令，确认消息收发正常。</p>
-            {phrase ? <p className="test-phrase">测试口令 <code>{phrase}</code></p> :
-              <button disabled={busy || !qq.verified_at || qqChanged} onClick={() => void run(async () => {
-                const code = 'Lunima ' + crypto.randomUUID().slice(0, 8)
-                setPhrase(code)
-                const receipt = await integrate<{ message: string }>({ action: 'try_qq', phrase: code })
-                setNotice(receipt.message)
-              }, 'qq')}>开始私聊测试</button>}
-          </div>}
+          {state ? <QqPluginSettings connections={state} active={tab === 'qq'} busy={busy} apply={apply} run={run} notify={setNotice}/> :
+            <><div className="provider-heading"><h3>QQ 机器人</h3></div>{!error && <p role="status">读取配置中…</p>}</>}
         </section>
         <section hidden={tab !== 'gmail'} aria-label="Gmail 设置">
           <div className="provider-heading"><h3>Gmail</h3><span className={'connection-state' + (gmail?.authorized ? ' connected' : '')}>{gmail?.authorized ? '已连接' : '未登录'}</span></div>
@@ -160,7 +134,7 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
             setNotice('请在系统浏览器完成 Google 授权。')
             const next = await integrate<Connections>({ action: 'authorize_gmail', client_json: raw, access })
             apply(next); clearFile(); setInbox(null); setPreview(null); setDraft(emptyMail); setComposing(false); setNotice('Google 账号已连接。')
-          }, 'gmail') }}>
+          }, true) }}>
             <label>邮箱权限<select disabled={busy} aria-label="邮箱权限" value={access.mailbox} onChange={e => setAccess({ ...access, mailbox: e.target.value as MailAccess['mailbox'] })}>
               <option value="read">读取收件箱</option><option value="manage">读取与整理邮件</option><option value="none">关闭邮箱读取</option></select></label>
             <label className="check-field"><input type="checkbox" disabled={busy} checked={access.send} onChange={e => setAccess({ ...access, send: e.target.checked })}/>允许核对后代发邮件</label>
@@ -198,8 +172,8 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
           </div>}
         </section>
         {busy && pending.current && <button className="stop-connection" onClick={stop}>停止等待</button>}
-        {error ? <p className="connection-feedback" role="alert">{error}</p> : notice && <p className="connection-feedback" role="status">{notice}</p>}
-        {((tab === 'qq' && qq) || (tab === 'gmail' && gmail)) && <button className="disconnect" disabled={busy} onClick={disconnect}>移除本机连接</button>}
+        {(error || notice) && <p className={'connection-feedback' + (tab === 'qq' ? ' qq-feedback' : '')} role={error ? 'alert' : 'status'}>{error || notice}</p>}
+        {tab === 'gmail' && gmail && <button className="disconnect" disabled={busy} onClick={disconnect}>移除本机连接</button>}
       </div>
     </div>
   </Modal>

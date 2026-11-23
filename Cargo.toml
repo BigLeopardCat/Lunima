@@ -4,6 +4,7 @@ members = [
     "crates/lunima-local",
     "crates/lunima-attachment-api",
     "crates/lunima-document-plugin",
+    "crates/lunima-qq-plugin",
     "apps/desktop/src-tauri",
 ]
 exclude = ["sdk/python/native"]
@@ -12,6 +13,7 @@ default-members = [
     "crates/lunima-local",
     "crates/lunima-attachment-api",
     "crates/lunima-document-plugin",
+    "crates/lunima-qq-plugin",
 ]
 resolver = "3"
 

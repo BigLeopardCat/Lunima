@@ -61,10 +61,10 @@ export function withAttachments(draft: Draft, additions: DraftAttachment[]): Dra
   return { ...draft, attachments, attachmentProblem: problems.join(' ') }
 }
 
-function base64(file: File) {
+export function fileBase64(file: File) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
-    reader.onerror = () => reject(Error(`无法读取 ${file.name}。`))
+    reader.onerror = reader.onabort = () => reject(Error(`无法读取 ${file.name}。`))
     reader.onload = () => {
       const result = String(reader.result)
       resolve(result.slice(result.indexOf(',') + 1))
@@ -74,5 +74,5 @@ function base64(file: File) {
 }
 
 export async function stageChatAttachment(conversation: string, file: File) {
-  return invoke<ChatAttachment>('stage_chat_attachment', { conversation, name: file.name, data: await base64(file) })
+  return invoke<ChatAttachment>('stage_chat_attachment', { conversation, name: file.name, data: await fileBase64(file) })
 }

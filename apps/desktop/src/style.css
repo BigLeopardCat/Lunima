@@ -112,6 +112,9 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .model-reply { font-size: 15px; line-height: 1.78; overflow-wrap: anywhere; }
 .model-reply > * { margin: 0 0 .65em; }
 .model-reply > :last-child { margin-bottom: 0; }
+.plugin-review { border-left: 2px solid var(--accent); padding-left: 14px; }
+.plugin-review > p { color: var(--muted); font-size: 13px; }
+.plugin-review pre { max-height: 18rem; white-space: pre-wrap; }
 .model-reply :is(h1,h2,h3,h4) { font-size: 1.1em; margin-top: 1em; }
 .model-reply > :first-child { margin-top: 0; }
 .model-reply :is(ol,ul) { padding-left: 1.6em; }

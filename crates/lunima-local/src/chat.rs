@@ -16,6 +16,7 @@ pub(crate) const LEGACY_TASK: &str =
     "此任务来自旧版演示，可查看记录或取消。请在设置中配置模型 API 后新建对话。";
 pub const TENANT: &str = "lunima-desktop";
 pub const SUBJECT: &str = "workspace-owner";
+pub(crate) const EXTERNAL_TENANT_PREFIX: &str = "lunima-desktop.external.";
 pub const MAX_ATTACHMENT_BYTES: usize = crate::attachment_reader::MAX_ATTACHMENT_BYTES;
 pub use chat_attachments::{
     Attachment, AttachmentRef, stage as stage_attachment, stage_bytes as stage_attachment_bytes,
@@ -128,8 +129,16 @@ pub fn is_chat(c: &TaskContext) -> bool {
     c.tenant == TENANT && c.subject == SUBJECT
 }
 
+pub(crate) fn is_external(c: &TaskContext) -> bool {
+    c.tenant.starts_with(EXTERNAL_TENANT_PREFIX)
+}
+
+fn is_model_chat(c: &TaskContext) -> bool {
+    is_chat(c) || is_external(c)
+}
+
 pub(crate) fn has_api_model(task: &Snapshot) -> bool {
-    task.context.as_ref().is_some_and(is_chat)
+    task.context.as_ref().is_some_and(is_model_chat)
         && task
             .grants
             .iter()
@@ -145,7 +154,7 @@ impl Model for LocalTools {
             return Err(LEGACY_TASK.into());
         }
         if task.grants.iter().any(|g| g.tool == team::PUBLISH) {
-            return team::next(task);
+            return team::next(task, &self.plugins);
         }
         if let Some(answer) = task.observations.last() {
             return Ok(Decision::Complete(answer.output.clone()));
@@ -170,6 +179,7 @@ pub(crate) enum Backend {
 
 pub(crate) struct LocalTools {
     pub backend: Backend,
+    pub plugins: crate::plugins::WorkspacePlugins,
     pub database: Database,
     pub root: PathBuf,
     pub receipts: PathBuf,
@@ -368,6 +378,23 @@ impl LocalTools {
             )
             .optional()?)
     }
+
+    fn record_response(&self, operation: &str, response: Result<String>) -> Result<String> {
+        let (ok, text) = match response {
+            Ok(text) => (true, text),
+            Err(e) if e.is::<Rejected>() => (false, e.to_string()),
+            Err(e) => return Err(e),
+        };
+        self.receipts()?.execute(
+            "INSERT INTO replies VALUES(?1,?2,?3)",
+            params![operation, ok, text],
+        )?;
+        if ok {
+            Ok(text)
+        } else {
+            Err(Rejected(text).into())
+        }
+    }
 }
 
 impl Host for LocalTools {
@@ -379,7 +406,11 @@ impl Host for LocalTools {
             Backend::Demo(sample) => sample.supports(action),
             Backend::Api(_) => matches!(
                 action.tool.as_str(),
-                TOOL | team::PLAN | team::PUBLISH | team::FOLLOW
+                TOOL | team::PLAN
+                    | team::PUBLISH
+                    | team::FOLLOW
+                    | crate::plugins::READ
+                    | crate::plugins::WRITE
             ),
         }
     }
@@ -400,12 +431,27 @@ impl Host for LocalTools {
             self.check_planner(call)?;
             return Ok(action.input.clone());
         }
+        if matches!(
+            action.tool.as_str(),
+            crate::plugins::READ | crate::plugins::WRITE
+        ) {
+            self.check_planner(call)?;
+            if let Some((ok, text)) = self.receipt(call.operation)? {
+                return if ok {
+                    Ok(text)
+                } else {
+                    Err(Rejected(text).into())
+                };
+            }
+            let result = crate::plugins::execute(&self.plugins, call.operation, action);
+            return self.record_response(call.operation, result);
+        }
         if action.tool != TOOL && action.tool != team::PLAN {
             return Err(LEGACY_TASK.into());
         }
         let ctx = call
             .context
-            .filter(|c| is_chat(c))
+            .filter(|c| is_model_chat(c))
             .ok_or("缺少模型对话上下文。")?;
         if let Some((ok, text)) = self.receipt(call.operation)? {
             return if ok {
@@ -484,20 +530,7 @@ impl Host for LocalTools {
                     }
                     None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
                 });
-        let (ok, text) = match response {
-            Ok(text) => (true, text),
-            Err(e) if e.is::<Rejected>() => (false, e.to_string()),
-            Err(e) => return Err(e),
-        };
-        self.receipts()?.execute(
-            "INSERT INTO replies VALUES(?1,?2,?3)",
-            params![call.operation, ok, text],
-        )?;
-        if ok {
-            Ok(text)
-        } else {
-            Err(Rejected(text).into())
-        }
+        self.record_response(call.operation, response)
     }
     fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
         if matches!(self.backend, Backend::Api(_))
@@ -532,6 +565,17 @@ impl Host for LocalTools {
         }
         if action.tool == team::PUBLISH {
             return Ok(Reconciliation::SafeToRetry);
+        }
+        if matches!(
+            action.tool.as_str(),
+            crate::plugins::READ | crate::plugins::WRITE
+        ) {
+            return Ok(match self.receipt(operation)? {
+                Some((true, value)) => Reconciliation::Applied(value),
+                Some((false, _)) => Reconciliation::SafeToRetry,
+                None if action.tool == crate::plugins::READ => Reconciliation::SafeToRetry,
+                None => return crate::plugins::reconcile(&self.plugins, operation, action),
+            });
         }
         if action.tool != TOOL && action.tool != team::PLAN {
             return Ok(Reconciliation::Unknown(LEGACY_TASK.into()));

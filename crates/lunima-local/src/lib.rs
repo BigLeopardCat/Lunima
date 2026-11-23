@@ -4,6 +4,7 @@ pub mod chat;
 mod chat_attachments;
 pub mod executor;
 mod legacy;
+pub mod plugins;
 pub mod protocol;
 pub mod sample;
 pub mod team;

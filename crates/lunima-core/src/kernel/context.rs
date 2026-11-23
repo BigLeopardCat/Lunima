@@ -112,6 +112,26 @@ impl Kernel {
         self.submit_with_options_in_context(context, command, goal, grants, TaskOptions::default())
     }
 
+    /// Recover the ID of a previously committed submission without admitting new work.
+    pub fn submitted_task_in_context(
+        &self,
+        context: &TaskContext,
+        command: &str,
+    ) -> Result<Option<String>> {
+        self.db.optional(
+            "SELECT t.id FROM tasks t JOIN task_context c ON c.task=t.id WHERE t.command=?1
+             AND c.tenant=?2 AND c.subject=?3 AND c.conversation=?4 AND c.agent=?5",
+            params![
+                context.command(command)?,
+                context.tenant,
+                context.subject,
+                context.conversation,
+                context.agent
+            ],
+            |row| row.get(0),
+        )
+    }
+
     pub fn submit_with_options_in_context(
         &mut self,
         context: &TaskContext,

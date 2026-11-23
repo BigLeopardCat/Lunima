@@ -202,7 +202,7 @@ try {
     & node $probe verify $binary $directory
     if ($LASTEXITCODE -ne 0) { throw 'The upgraded application did not restore the previous data.' }
     CheckStartPage $new '修复 Lunima' 'installer-repair'
-    Write-Output "$previousVersion -> $($installed.DisplayVersion): in-place upgrade preserved the private draft, selected chat, theme, model profile, QQ configuration and Gmail client."
+    Write-Output "$previousVersion -> $($installed.DisplayVersion): in-place upgrade preserved the draft, selected chat, theme, model profile, QQ configuration and Gmail client."
 } finally {
     if ($upgrade -and !$upgrade.HasExited) { $upgrade.Kill(); $upgrade.WaitForExit() }
     $uninstaller = Join-Path $destination 'uninstall.exe'

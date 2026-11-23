@@ -5,10 +5,31 @@ export type SettingsTab = Provider | 'models' | 'collaboration' | 'agent'
 export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }
+export type QqEvent = 'c2c' | 'group' | 'channel' | 'guild_direct'
+export type QqEventIntent = 'guilds' | 'guild_members' | 'guild_messages' | 'guild_reactions' | 'message_audit' | 'forums' | 'audio' | 'interaction'
+export type QqRecentEvent = { kind: string; event_id: string | null; received_at: number; source?: { kind: string; id: string } | null }
+export type QqScope = { kind: QqEvent; id: string }
+export type QqUpload = { id: string; name: string; size_bytes: number; expires_at: number }
+export type QqConnectionState = 'disabled' | 'starting' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+export interface QqConfiguration {
+  app_id: string; verified_at: number | null; enabled: boolean; profile: string | null; model: string | null
+  scopes: QqScope[]; subscriptions: QqEvent[]; allow_images: boolean; event_intents: QqEventIntent[]; recent_events: QqRecentEvent[]
+  state: QqConnectionState; detail: string | null; updated_at: number | null
+  targets: QqScope[]; uploads: QqUpload[]; upload_revision: string | null
+}
+export type QqCommand =
+  | { action: 'install_qq' | 'remove_qq' | 'verify_qq' }
+  | { action: 'set_qq_enabled'; enabled: boolean }
+  | { action: 'stage_qq_media'; name: string; data: string; revision: string }
+  | { action: 'remove_qq_media'; id: string }
+  | { action: 'save_qq'; app_id: string; secret: string | null; profile: string | null; model: string | null; scopes: QqScope[]; subscriptions: QqEvent[]; allow_images: boolean; event_intents: QqEventIntent[] }
+  | { action: 'disconnect'; provider: 'qq' }
 export interface Connections {
-  instructions: { text: string; revision: string | null }
+  instructions: { text: string; revision: string | null; default_text: string }
   models: ModelProfile[]
-  qq: { app_id: string; verified_at: number | null } | null
+  qq_available: boolean
+  qq_installed: boolean
+  qq: QqConfiguration | null
   gmail: { client_id: string; access: MailAccess; email: string | null; authorized: boolean } | null
   gmail_default_client: boolean
 }
@@ -16,17 +37,15 @@ export type MailRow = { id: string; from: string; subject: string; unread: boole
 export type MailDraft = { to: string; subject: string; body: string }
 export type MailPreview = MailDraft & { id: string; from: string }
 
-type Command =
+type Command = QqCommand
   | { action: 'save_instructions'; text: string; previous: string | null }
   | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] | null }
   | { action: 'remove_model' | 'discover_models'; id: string }
-  | { action: 'status' | 'verify_qq' | 'inbox' }
+  | { action: 'status' | 'inbox' }
   | { action: 'authorize_gmail'; client_json: string | null; access: MailAccess }
-  | { action: 'save_qq'; app_id: string; secret: string }
-  | { action: 'try_qq'; phrase: string }
   | { action: 'save_gmail'; client_json: string | null; access: MailAccess }
   | { action: 'modify_message'; id: string; operation: 'archive' | 'read' }
   | ({ action: 'preview_mail' } & MailDraft) | { action: 'send_mail'; preview: string }
-  | { action: 'cancel' | 'disconnect'; provider: Provider }
+  | { action: 'cancel' | 'disconnect'; provider: 'gmail' }
 
 export const integrate = <T,>(command: Command) => invoke<T>('integration', { command })

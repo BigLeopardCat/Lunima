@@ -75,3 +75,29 @@ export async function stopTestExecutor(workspace) {
     try { process.kill(pid) } catch (error) { if (error.code !== 'ESRCH') throw error }
   }
 }
+
+export async function startFixtureExecutor(fixture, workspace) {
+  const worker = spawn(path.resolve(fixture), ['--ignored', '--exact', 'api_worker'], {
+    env: { ...process.env, LUNIMA_API_TEST_ROOT: workspace }, windowsHide: true,
+    stdio: ['ignore', 'ignore', 'inherit'],
+  })
+  await once(worker, 'spawn')
+  async function stop() {
+    if (worker.exitCode !== null || worker.signalCode !== null) return
+    const exited = once(worker, 'exit')
+    worker.kill()
+    await exited
+  }
+  const deadline = Date.now() + 15000
+  try {
+    while (true) {
+      if (worker.exitCode !== null) throw Error('Fixture worker exited during startup')
+      try { await callTestExecutor(workspace, 'Ping'); return stop }
+      catch (error) { if (Date.now() > deadline) throw error }
+      await sleep(80)
+    }
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}

@@ -2,6 +2,7 @@
 use crate::{
     chat::{self, Backend, ChatProvider, LocalTools, Selection},
     chat_attachments,
+    plugins::{WorkspacePlugin, WorkspacePlugins},
     protocol::{Choice, ClientCommand, Endpoint, Request, Response},
     sample::{self, SampleFault, SampleHost},
     team,
@@ -21,29 +22,66 @@ use std::{
     time::Duration,
 };
 
+mod external_chat;
+pub use external_chat::{ExternalChats, ExternalConversation};
+
 pub fn serve_demo(
     root: &Path,
     append_only: bool,
     fault: Option<SampleFault>,
     workers: usize,
 ) -> Result<()> {
-    serve(root, workers, || {
-        Ok(Backend::Demo(SampleHost::with_options(
-            root,
-            append_only,
-            fault,
-        )?))
-    })
+    serve(
+        root,
+        workers,
+        WorkspacePlugins::default(),
+        || {
+            Ok(Backend::Demo(SampleHost::with_options(
+                root,
+                append_only,
+                fault,
+            )?))
+        },
+        |_, _| Ok(()),
+    )
 }
 
 pub fn serve_desktop(root: &Path, workers: usize, provider: Arc<dyn ChatProvider>) -> Result<()> {
-    serve(root, workers, || Ok(Backend::Api(provider)))
+    serve_desktop_with(root, workers, provider, Vec::new(), |_| Ok(()))
+}
+
+/// Register workspace plugins independently of the model provider. The startup
+/// callback runs after the executor lock is acquired and must spawn long-lived work.
+pub fn serve_desktop_with(
+    root: &Path,
+    workers: usize,
+    provider: Arc<dyn ChatProvider>,
+    plugins: Vec<Arc<dyn WorkspacePlugin>>,
+    start: impl FnOnce(ExternalChats) -> Result<()>,
+) -> Result<()> {
+    let extension_provider = provider.clone();
+    serve(
+        root,
+        workers,
+        WorkspacePlugins::new(plugins)?,
+        || Ok(Backend::Api(provider)),
+        |database, scheduler| {
+            start(ExternalChats::new(
+                database,
+                scheduler,
+                extension_provider,
+                root.to_path_buf(),
+            ))
+        },
+    )
 }
 
 fn serve(
     root: &Path,
     workers: usize,
+    plugins: WorkspacePlugins,
     make_backend: impl FnOnce() -> Result<Backend>,
+    start: impl FnOnce(Database, Scheduler) -> Result<()>,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
@@ -56,6 +94,7 @@ fn serve(
     let database = Database::sqlite(root.join("state.sqlite"));
     let host = Arc::new(LocalTools {
         backend: make_backend()?,
+        plugins,
         database: database.clone(),
         root: root.to_path_buf(),
         receipts: root.join("model-receipts.sqlite"),
@@ -85,6 +124,7 @@ fn serve(
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
     };
+    start(database.clone(), scheduler.clone())?;
     // Clients use publication of endpoint.json as the readiness signal.
     let pending_endpoint = root.join("endpoint.json.tmp");
     fs::write(&pending_endpoint, serde_json::to_vec(&endpoint)?)?;
@@ -255,6 +295,25 @@ fn handle(
                 100,
             )?)?);
         }
+        ClientCommand::ReviewAction {
+            target,
+            request,
+            choice,
+        } => {
+            let ctx = owned_chat(kernel, &target.task)?;
+            let receipt = kernel.control_in_context(
+                &ctx,
+                &target.task,
+                &target.command_id,
+                target.version,
+                Control::ReviewAction {
+                    request,
+                    allow: matches!(choice, Choice::Approve),
+                },
+            )?;
+            scheduler.wake();
+            return Ok(serde_json::to_value(receipt)?);
+        }
         ClientCommand::MarkRead { task, sequence } => {
             let ctx = owned_chat(kernel, &task)?;
             kernel.read_notification(&ctx, &task, sequence)?;
@@ -423,6 +482,17 @@ fn handle(
             } else {
                 vec![selection.grant()?]
             };
+            if !attached {
+                crate::plugins::grant_enabled(kernel, &ctx, &host.plugins, &mut grants)?;
+                if !coordinated && grants.iter().any(|g| g.tool == crate::plugins::READ) {
+                    let model = grants
+                        .iter_mut()
+                        .find(|g| g.tool == chat::TOOL)
+                        .ok_or(chat::LEGACY_TASK)?;
+                    model.tool = team::PLAN.into();
+                    grants.push(team::publish_grant());
+                }
+            }
             grants.extend(chat_attachments::grants(&host.root, &ctx, &attachment_ids)?);
             if memory_topic.len() > 16 {
                 return Err("每轮最多可选择 16 个记忆话题。".into());
@@ -490,6 +560,7 @@ fn handle(
                 return Ok(serde_json::json!({ "cursor": cursor }));
             }
             let mut tasks = kernel.visible_tasks()?;
+            tasks.retain(|item| !item.context.as_ref().is_some_and(chat::is_external));
             for item in &mut tasks {
                 if item.context.as_ref().is_some_and(chat::is_chat) {
                     item.goal = item.goal.chars().take(80).collect();
@@ -526,9 +597,18 @@ fn handle(
                 serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns,"inbox":inbox }),
             );
         }
-        ClientCommand::List => return Ok(serde_json::to_value(kernel.list()?)?),
+        ClientCommand::List => {
+            let mut tasks = kernel.list()?;
+            tasks.retain(|item| !item.context.as_ref().is_some_and(chat::is_external));
+            return Ok(serde_json::to_value(tasks)?);
+        }
         ClientCommand::ReadDraft { task, shared } => {
-            return Ok(sample::read_artifact(&host.root, &kernel.snapshot(&task)?, shared)?.into());
+            return Ok(sample::read_artifact(
+                &host.root,
+                &desktop_snapshot(kernel, &task)?,
+                shared,
+            )?
+            .into());
         }
         ClientCommand::Decide {
             target,
@@ -542,9 +622,9 @@ fn handle(
             },
         ),
         ClientCommand::Show { task } => {
-            return Ok(serde_json::to_value(local_snapshot(
-                kernel.snapshot(&task)?,
-            ))?);
+            return Ok(serde_json::to_value(local_snapshot(desktop_snapshot(
+                kernel, &task,
+            )?))?);
         }
         ClientCommand::Recheck { task, operation } => {
             return Ok(serde_json::to_value(local_snapshot(
@@ -552,7 +632,7 @@ fn handle(
             ))?);
         }
         ClientCommand::Events { task, after } => {
-            kernel.snapshot(&task)?;
+            desktop_snapshot(kernel, &task)?;
             return Ok(serde_json::to_value(kernel.events(&task, after)?)?);
         }
         ClientCommand::Revise { target, goal } => {
@@ -573,6 +653,7 @@ fn handle(
         ClientCommand::Cancel(target) => (target, Control::Cancel),
         ClientCommand::Release(target) => (target, Control::Release),
     };
+    desktop_snapshot(kernel, &target.task)?;
     let receipt = kernel.control(&target.task, &target.command_id, target.version, change)?;
     scheduler.wake();
     Ok(serde_json::to_value(receipt)?)
@@ -586,8 +667,16 @@ fn owned_chat(kernel: &mut Kernel, id: &str) -> Result<TaskContext> {
         .ok_or_else(|| "找不到当前工作区的对话。".into())
 }
 
+fn desktop_snapshot(kernel: &mut Kernel, task: &str) -> Result<Snapshot> {
+    let snapshot = kernel.snapshot(task)?;
+    if snapshot.context.as_ref().is_some_and(chat::is_external) {
+        return Err(lunima_core::CommandError::NotFound.into());
+    }
+    Ok(snapshot)
+}
+
 fn require_api_task(kernel: &mut Kernel, task: &str) -> Result<()> {
-    if !chat::has_api_model(&kernel.snapshot(task)?) {
+    if !chat::has_api_model(&desktop_snapshot(kernel, task)?) {
         return Err(chat::LEGACY_TASK.into());
     }
     Ok(())

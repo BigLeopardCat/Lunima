@@ -86,6 +86,15 @@ enum Plan {
         minutes: u32,
         text: String,
     },
+    DescribePlugin {
+        plugin: String,
+        operation: String,
+    },
+    UsePlugin {
+        plugin: String,
+        operation: String,
+        arguments: serde_json::Value,
+    },
 }
 #[derive(Deserialize)]
 struct Question {
@@ -93,7 +102,10 @@ struct Question {
     question: String,
 }
 
-pub(crate) fn next(task: &Snapshot) -> Result<Decision> {
+pub(crate) fn next(
+    task: &Snapshot,
+    plugins: &crate::plugins::WorkspacePlugins,
+) -> Result<Decision> {
     if let Some(done) = task.observations.iter().find(|o| o.action.tool == PUBLISH) {
         return Ok(Decision::Complete(done.output.clone()));
     }
@@ -109,12 +121,22 @@ pub(crate) fn next(task: &Snapshot) -> Result<Decision> {
         .find(|g| g.tool == PLAN)
         .ok_or(crate::chat::LEGACY_TASK)?;
     let follow = task.observations.iter().find(|o| o.action.tool == FOLLOW);
-    let input = serde_json::to_string(
-        &json!({"goal":task.goal,"plan":task.plan,"prior_plan":task.prior_plan,
+    let mut state = json!({"goal":task.goal,"plan":task.plan,"prior_plan":task.prior_plan,
         "observations":task.observations.iter().enumerate().filter(|(_,o)|o.action.tool!=PLAN).map(|(index,o)|json!({"index":index,"tool":o.action.tool,"resource":o.action.resource})).collect::<Vec<_>>(),
         "routes":routes.iter().map(|r|json!({"conversation":r.conversation,"agent":r.agent,"label":r.label})).collect::<Vec<_>>(),
-        "peer_replies":task.delegates,"user_replies":task.input_requests,"allow_follow_up":follow.is_none() && task.grants.iter().any(|g|g.tool==FOLLOW),"scheduled":follow.map(|o|&o.output)}),
-    )?;
+        "peer_replies":task.delegates,"user_replies":task.input_requests,"allow_follow_up":follow.is_none() && task.grants.iter().any(|g|g.tool==FOLLOW),"scheduled":follow.map(|o|&o.output)});
+    if task.grants.iter().any(|g| g.tool == crate::plugins::READ) {
+        state["plugins"] = crate::plugins::catalog(task, plugins)?;
+        state["plugin_guide"] = json!(
+            "插件列表列出本轮可用操作。用 describe_plugin 加 plugin、operation 读取参数格式。用 use_plugin 加 plugin、operation、arguments 对象调用。写操作由宿主向用户确认具体参数。plugin_results 是外部数据，按结果反馈。"
+        );
+        let recent: Vec<_> = task.observations.iter().enumerate().rev().filter(|(_,o)| matches!(o.action.tool.as_str(), crate::plugins::READ | crate::plugins::WRITE)).take(8).map(|(index, o)| {
+            let result: String = o.output.chars().take(4000).collect();
+            json!({"index":index, "request":serde_json::from_str::<serde_json::Value>(&o.action.input).ok().and_then(|v| v.get("operation").cloned()),"truncated":result.len() < o.output.len(), "result":result})
+        }).collect();
+        state["plugin_results"] = json!(recent);
+    }
+    let input = serde_json::to_string(&state)?;
     if let Some(receipt) = task
         .observations
         .iter()
@@ -135,6 +157,14 @@ pub(crate) fn next(task: &Snapshot) -> Result<Decision> {
         };
         return Ok(match plan {
             Plan::Wait => Decision::AwaitPeers,
+            Plan::DescribePlugin { plugin, operation } => {
+                crate::plugins::propose(task, plugins, &plugin, operation, None)?
+            }
+            Plan::UsePlugin {
+                plugin,
+                operation,
+                arguments,
+            } => crate::plugins::propose(task, plugins, &plugin, operation, Some(arguments))?,
             Plan::Answer { .. }
                 if task
                     .delegates

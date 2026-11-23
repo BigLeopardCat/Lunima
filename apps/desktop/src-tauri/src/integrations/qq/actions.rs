@@ -1,0 +1,281 @@
+use super::{Vault, plugin};
+use lunima_local::{Result, chat::Rejected, plugins::WorkspacePlugin};
+use lunima_qq_plugin::{
+    MediaFileType, Operation, QqClient, QqReceipt, QqReply, QqTarget, operation, operations,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    io::Cursor,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const MEDIA: [&str; 4] = [
+    "media.staged",
+    "media.upload_file",
+    "media.upload_markdown_image",
+    "media.send_channel_image",
+];
+
+pub(crate) struct QqOperations {
+    root: PathBuf,
+}
+
+impl QqOperations {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FileType {
+    Image,
+    Video,
+    Voice,
+    File,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "operation", content = "arguments", deny_unknown_fields)]
+enum Media {
+    #[serde(rename = "media.staged")]
+    Staged {},
+    #[serde(rename = "media.upload_file")]
+    Upload {
+        upload_id: Uuid,
+        target: QqTarget,
+        file_type: FileType,
+    },
+    #[serde(rename = "media.upload_markdown_image")]
+    Markdown { upload_id: Uuid },
+    #[serde(rename = "media.send_channel_image")]
+    Channel {
+        upload_id: Uuid,
+        channel_id: String,
+        #[serde(default)]
+        content: String,
+        msg_id: Option<String>,
+        event_id: Option<String>,
+    },
+}
+
+impl Media {
+    fn parse(name: &str, arguments: &Value) -> Result<Self> {
+        let parsed: Self = serde_json::from_value(json!({"operation":name,"arguments":arguments}))?;
+        match &parsed {
+            Self::Upload { target, .. }
+                if !matches!(target, QqTarget::C2c(_) | QqTarget::Group(_))
+                    || !valid_id(target.id()) =>
+            {
+                return Err("请选择有效的单聊或群聊目标。".into());
+            }
+            Self::Channel {
+                channel_id,
+                content,
+                msg_id,
+                event_id,
+                ..
+            } if !valid_id(channel_id)
+                || content.chars().count() > lunima_qq_plugin::MAX_TEXT_CHARS
+                || msg_id.is_some() && event_id.is_some()
+                || [msg_id, event_id]
+                    .into_iter()
+                    .flatten()
+                    .any(|id| !valid_id(id)) =>
+            {
+                return Err("频道消息目标、回复标识或正文无效。".into());
+            }
+            _ => {}
+        }
+        Ok(parsed)
+    }
+
+    fn execute(self, root: &Path, epoch: &str, client: &QqClient) -> Result<String> {
+        let id = match &self {
+            Self::Staged {} => {
+                let list = plugin::list_uploads(root, epoch)?;
+                let ids: Vec<_> = list
+                    .as_array()
+                    .ok_or("素材列表无效。")?
+                    .iter()
+                    .filter_map(|file| file["id"].as_str())
+                    .collect();
+                return Ok(json!({"upload_ids": ids}).to_string());
+            }
+            Self::Upload { upload_id, .. }
+            | Self::Markdown { upload_id }
+            | Self::Channel { upload_id, .. } => upload_id,
+        };
+        let (name, bytes) = plugin::read_upload(root, epoch, &id.to_string())
+            .map_err(|e| Rejected(e.to_string()))?;
+        let result = match self {
+            Self::Upload {
+                target, file_type, ..
+            } => {
+                let file_type = match file_type {
+                    FileType::Image => MediaFileType::Image,
+                    FileType::Video => MediaFileType::Video,
+                    FileType::Voice => MediaFileType::Voice,
+                    FileType::File => MediaFileType::File,
+                };
+                client.upload_chunked(&target, file_type, &name, Cursor::new(bytes))
+            }
+            Self::Markdown { .. } => client.upload_markdown_image(&name, bytes),
+            Self::Channel {
+                channel_id,
+                content,
+                msg_id,
+                event_id,
+                ..
+            } => {
+                let reply = if let Some(id) = msg_id {
+                    QqReply::Message { id, sequence: 1 }
+                } else if let Some(id) = event_id {
+                    QqReply::Event { id }
+                } else {
+                    QqReply::Proactive
+                };
+                client.send_channel_image(&channel_id, &name, &bytes, &content, reply)
+            }
+            Self::Staged {} => unreachable!(),
+        };
+        receipt(result)
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn receipt(result: std::result::Result<QqReceipt, lunima_qq_plugin::QqError>) -> Result<String> {
+    let receipt = result.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+        if e.is_unknown_outcome() {
+            Box::new(e)
+        } else {
+            Box::new(Rejected(e.to_string()))
+        }
+    })?;
+    Ok(json!({"data":receipt.data,"trace_id":receipt.trace_id}).to_string())
+}
+
+fn registered(name: &str) -> Result<&'static Operation> {
+    operation(name).ok_or_else(|| Rejected("QQ 未注册此操作。".into()).into())
+}
+
+impl WorkspacePlugin for QqOperations {
+    fn id(&self) -> &'static str {
+        "qq"
+    }
+
+    fn active_revision(&self) -> Result<Option<String>> {
+        plugin::native_epoch(&Vault::open(&self.root)?)
+    }
+
+    fn operations(&self) -> Vec<&'static str> {
+        operations().iter().map(|op| op.name).chain(MEDIA).collect()
+    }
+
+    fn describe(&self, name: &str) -> Result<Value> {
+        let example = match name {
+            "media.staged" => json!({}),
+            "media.upload_file" => {
+                json!({"upload_id":"UUID","target":{"scope":"c2c or group","id":"QQ openid"},"file_type":"image, video, voice or file"})
+            }
+            "media.upload_markdown_image" => json!({"upload_id":"UUID"}),
+            "media.send_channel_image" => {
+                json!({"upload_id":"UUID","channel_id":"channel ID","content":"optional text","msg_id":"optional original message ID (or event_id)"})
+            }
+            _ => return Ok(serde_json::to_value(registered(name)?)?),
+        };
+        Ok(
+            json!({"operation":name,"arguments":example,"source":"Use the upload_id of the file chosen by the user in QQ settings."}),
+        )
+    }
+
+    fn is_write(&self, name: &str, arguments: &Value) -> Result<bool> {
+        if MEDIA.contains(&name) {
+            return Ok(!matches!(Media::parse(name, arguments)?, Media::Staged {}));
+        }
+        let op = registered(name)?;
+        op.validate(arguments)?;
+        Ok(op.is_write())
+    }
+
+    fn execute(
+        &self,
+        revision: &str,
+        _operation_id: &str,
+        name: &str,
+        arguments: Value,
+    ) -> Result<String> {
+        // Authorization failures happen before the network callback. A lost QQ receipt must stay unknown.
+        let mut dispatched = false;
+        let result = plugin::with_native_client(&self.root, revision, |client| {
+            if MEDIA.contains(&name) {
+                let media = Media::parse(name, &arguments)?;
+                dispatched = true;
+                return media.execute(&self.root, revision, client);
+            }
+            dispatched = true;
+            receipt(client.execute(name, arguments))
+        });
+        result.map_err(|e| {
+            if dispatched {
+                e
+            } else {
+                Box::new(Rejected(e.to_string()))
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_proposals_accept_only_staged_ids_and_scoped_destinations() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let host = QqOperations::new(root.path().into());
+        assert!(host.active_revision()?.is_none());
+        for name in host.operations() {
+            assert!(host.describe(name)?.is_object());
+        }
+        let id = Uuid::new_v4();
+        assert!(!host.is_write("media.staged", &json!({}))?);
+        assert!(host.is_write("media.upload_markdown_image", &json!({"upload_id":id}))?);
+        assert!(host.is_write(
+            "media.upload_file",
+            &json!({"upload_id":id,"target":{"scope":"group","id":"g1"},"file_type":"file"})
+        )?);
+        assert!(host.is_write(
+            "media.send_channel_image",
+            &json!({"upload_id":id,"channel_id":"c1","msg_id":"m1"})
+        )?);
+        assert!(
+            host.is_write("media.upload_file", &json!({"path":"C:/local.png"}))
+                .is_err()
+        );
+        assert!(
+            host.is_write(
+                "media.upload_markdown_image",
+                &json!({"upload_id":id,"path":"C:/local.png"})
+            )
+            .is_err()
+        );
+        assert!(
+            host.is_write(
+                "media.send_channel_image",
+                &json!({"upload_id":id,"channel_id":"../me"})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+}

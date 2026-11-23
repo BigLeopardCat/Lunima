@@ -105,7 +105,23 @@ fn contract(db: &Database) -> Result<()> {
             .grant()?,
         );
     }
+    assert_eq!(k.submitted_task_in_context(&owner, "submit")?, None);
     let root = k.submit_in_context(&owner, "submit", "root", &grants)?;
+    assert_eq!(
+        k.submitted_task_in_context(&owner, "submit")?.as_deref(),
+        Some(root.as_str())
+    );
+    assert_eq!(k.submitted_task_in_context(&peer("alpha"), "submit")?, None);
+    assert_eq!(
+        k.submitted_task_in_context(
+            &TaskContext {
+                subject: "other".into(),
+                ..owner.clone()
+            },
+            "submit"
+        )?,
+        None
+    );
     drain(&mut k)?;
     let pending = k.snapshot_in_context(&owner, &root)?;
     assert_eq!(pending.state, "waiting");

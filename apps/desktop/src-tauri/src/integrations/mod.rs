@@ -1,7 +1,7 @@
 mod agent;
 mod gmail;
 pub(crate) mod models;
-mod qq;
+pub(crate) mod qq;
 #[cfg(test)]
 mod tests;
 mod vault;
@@ -25,30 +25,14 @@ pub enum Provider {
     Gmail,
 }
 
-impl Provider {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Qq => "qq",
-            Self::Gmail => "gmail",
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct Activities {
-    qq: AtomicU64,
     gmail: AtomicU64,
 }
 
 impl Activities {
-    fn counter(&self, provider: Provider) -> &AtomicU64 {
-        match provider {
-            Provider::Qq => &self.qq,
-            Provider::Gmail => &self.gmail,
-        }
-    }
-    fn start(&self, provider: Provider) -> impl Fn() -> Result<()> + '_ {
-        let counter = self.counter(provider);
+    fn start(&self) -> impl Fn() -> Result<()> + '_ {
+        let counter = &self.gmail;
         let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
         move || {
             if counter.load(Ordering::SeqCst) == generation {
@@ -58,8 +42,8 @@ impl Activities {
             }
         }
     }
-    fn cancel(&self, provider: Provider) {
-        self.counter(provider).fetch_add(1, Ordering::SeqCst);
+    fn cancel(&self) {
+        self.gmail.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -85,12 +69,22 @@ pub enum Action {
         id: String,
     },
     SaveQq {
-        app_id: String,
-        secret: String,
+        #[serde(flatten)]
+        setup: qq::Setup,
     },
+    InstallQq,
+    RemoveQq,
     VerifyQq,
-    TryQq {
-        phrase: String,
+    SetQqEnabled {
+        enabled: bool,
+    },
+    StageQqMedia {
+        name: String,
+        data: String,
+        revision: String,
+    },
+    RemoveQqMedia {
+        id: String,
     },
     SaveGmail {
         client_json: Option<String>,
@@ -147,9 +141,10 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn status(vault: &Vault) -> Result<Value> {
+fn status(root: &Path, vault: &Vault) -> Result<Value> {
+    let (qq_installed, qq) = qq::settings(root, vault)?;
     Ok(
-        json!({"qq": qq::summary(vault)?, "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?, "instructions":agent::load(vault)?}),
+        json!({"qq_available": cfg!(feature = "qq-plugin"), "qq_installed": qq_installed, "qq": qq, "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?, "instructions":agent::load(vault)?}),
     )
 }
 
@@ -171,19 +166,32 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
         }
         Action::RemoveModel { id } => vault.remove(&models::storage_key(&id)?)?,
         Action::DiscoverModels { id } => return models::discover(&vault, &http()?, &id),
-        Action::SaveQq { app_id, secret } => {
-            activities.cancel(Provider::Qq);
-            qq::save(&vault, &app_id, &secret)?;
+        Action::SaveQq { setup } => qq::run(root, &vault, qq::Command::Save(setup))?,
+        Action::InstallQq => qq::run(root, &vault, qq::Command::Install)?,
+        Action::RemoveQq => qq::run(root, &vault, qq::Command::Remove)?,
+        Action::VerifyQq => qq::run(root, &vault, qq::Command::Verify)?,
+        Action::SetQqEnabled { enabled } => {
+            qq::run(root, &vault, qq::Command::SetEnabled(enabled))?
         }
-        Action::VerifyQq => qq::verify(&vault, &http()?)?,
-        Action::TryQq { phrase } => {
-            return qq::trial(&vault, &http()?, &phrase, activities.start(Provider::Qq));
-        }
+        Action::StageQqMedia {
+            name,
+            data,
+            revision,
+        } => qq::run(
+            root,
+            &vault,
+            qq::Command::StageMedia {
+                name,
+                data,
+                revision,
+            },
+        )?,
+        Action::RemoveQqMedia { id } => qq::run(root, &vault, qq::Command::RemoveMedia { id })?,
         Action::SaveGmail {
             client_json,
             access,
         } => {
-            activities.cancel(Provider::Gmail);
+            activities.cancel();
             vault.remove("gmail_consent")?;
             gmail::save(&vault, client_json.as_deref(), access)?;
         }
@@ -195,7 +203,7 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
             &http()?,
             client_json.as_deref(),
             access,
-            activities.start(Provider::Gmail),
+            activities.start(),
         )?,
         Action::Inbox => return gmail::inbox(&vault, &http()?),
         Action::ModifyMessage { id, operation } => {
@@ -205,22 +213,22 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
             return gmail::preview(&vault, &to, &subject, &body);
         }
         Action::SendMail { preview } => return gmail::send(&vault, &http()?, &preview),
-        Action::Cancel { provider } => {
-            activities.cancel(provider);
-            if matches!(provider, Provider::Gmail) {
+        Action::Cancel { provider } => match provider {
+            Provider::Qq => qq::run(root, &vault, qq::Command::SetEnabled(false))?,
+            Provider::Gmail => {
+                activities.cancel();
                 vault.remove("gmail_consent")?;
             }
-        }
-        Action::Disconnect { provider } => {
-            activities.cancel(provider);
-            if matches!(provider, Provider::Gmail) {
+        },
+        Action::Disconnect { provider } => match provider {
+            Provider::Qq => qq::run(root, &vault, qq::Command::Disconnect)?,
+            Provider::Gmail => {
+                activities.cancel();
                 vault.remove("gmail_consent")?;
-            }
-            vault.remove(provider.key())?;
-            if matches!(provider, Provider::Gmail) {
+                vault.remove("gmail")?;
                 vault.remove("mail_preview")?;
             }
-        }
+        },
     }
-    status(&vault)
+    status(root, &vault)
 }

@@ -1,10 +1,20 @@
 import { lazy, Suspense } from 'react'
 import { chatRoom, labels, modelForTurn, type Snapshot, type Summary, type Turn } from './client'
 import { DeliveryCard, type Actions } from './Conversation'
-import { waitingReceipts } from './conversationInput'
+import { review, waitingReceipts } from './conversationInput'
 import { SentAttachments } from './AttachmentList'
 
 const ChatMarkdown = lazy(() => import('./ChatMarkdown'))
+
+function reviewPreview(input: string) {
+  try {
+    const call = JSON.parse(input)
+    if (typeof call?.operation === 'string') {
+      return { name: call.operation, detail: JSON.stringify(call.arguments ?? {}, null, 2) }
+    }
+  } catch { /* Old host actions may use plain text. */ }
+  return { name: '', detail: input }
+}
 
 interface Props {
   turns: Turn[]
@@ -22,6 +32,8 @@ export default function ChatConversation({ turns, task, rooms, actions }: Props)
     const askingUser = questions?.some(q => q.state === 'pending')
     const waitingForPeers = waiting && task.delegates?.some(d => ['accepted', 'running', 'waiting'].includes(d.state))
     const receipts = waiting ? waitingReceipts(task) : []
+    const approval = waiting ? review(task) : undefined
+    const preview = approval && reviewPreview(approval.action.input)
     const originalGoal = turn.original_goal ?? turn.goal
     return <section key={turn.id} className="exchange">
       {turn.origin === 'finding' ? <small className="turn-origin">Lunima 的发现</small> :
@@ -45,7 +57,13 @@ export default function ChatConversation({ turns, task, rooms, actions }: Props)
         {turn.artifact ? <Suspense fallback={<div className="plain-reply">{turn.artifact}</div>}><ChatMarkdown text={turn.artifact}/></Suspense> :
           pending && current && task.progress ? <div className="plain-reply">{task.progress}</div> :
           pending ? <p className="reply-progress" role="status"><i aria-hidden="true"/>{modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}</p> :
-          !askingUser && !receipts.length && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
+          !askingUser && !receipts.length && !approval && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
+        {approval && preview && <section className="plugin-review" aria-label="插件操作确认">
+          <strong>{approval.kind === 'action_approval' ? '请确认这次插件操作' : '已拒绝这次插件操作'}</strong>
+          {preview.name && <div>{preview.name}</div>}
+          <pre>{preview.detail}</pre>
+          <p>{approval.kind === 'action_approval' ? '回复「确认执行」或「拒绝执行」。' : '可以修改目标或取消本轮。'}</p>
+        </section>}
         {current && task.requested_by && <button className="link" onClick={() => actions.select(task.requested_by!)}>查看发起对话</button>}
         {current && task.delegates?.map(d => <button className="delegate-row" key={d.task} onClick={() => actions.select(d.task)}>
           <strong>{d.agent === 'Lunima' ? rooms.find(r => chatRoom(r) === d.conversation)?.goal ?? d.agent : d.agent}</strong>

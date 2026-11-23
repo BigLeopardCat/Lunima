@@ -58,10 +58,36 @@
 .service-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .service-row svg, .service-add svg { flex: none; color: var(--muted); }
 .service-add { width: auto; margin-top: 8px; padding: 8px 6px; }
-.test-phrase, .connection-feedback { margin-top: 12px; overflow-wrap: anywhere; }
-.test-phrase code { user-select: all; color: var(--accent); }
-.connection-feedback { font-size: 13px; }
+.qq-status { display: flex; flex-wrap: wrap; column-gap: 28px; row-gap: 5px; margin: 0 0 6px; font-size: 13px; }
+.qq-status div { display: flex; align-items: baseline; gap: 8px; }
+.qq-status dt { color: var(--muted); }
+.qq-status dd { margin: 0; }
+.qq-help { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.qq-lifecycle { margin-top: 10px; }
+.qq-lifecycle > p { margin-top: 6px; }
+.qq-form-section { min-width: 0; display: grid; gap: 9px; padding-top: 13px; margin-top: 5px; border-top: 1px solid var(--line); }
+.qq-form-section:first-child { margin-top: 15px; }
+.settings-content .qq-form-section h4 { margin: 0; }
+.qq-fields { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px; }
+.qq-source-entry { grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr) auto; }
+.qq-subscriptions { min-width: 0; display: flex; flex-wrap: wrap; gap: 7px 16px; padding: 0; margin: 0; border: 0; }
+.qq-subscriptions legend { padding: 0; margin-bottom: 7px; font-size: 14px; font-weight: 600; }
+.qq-sources { display: grid; gap: 4px; list-style: none; padding: 0; margin: 0; }
+.qq-sources li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.qq-sources button { flex: none; }
+.qq-sources code, .qq-events code { color: var(--muted); user-select: all; }
+.qq-advanced { margin-block: 6px; font-size: 13px; }
+.qq-advanced summary { cursor: pointer; width: fit-content; }
+.qq-advanced .qq-help, .qq-advanced fieldset { margin-top: 8px; }
+.qq-media > label, .qq-media .qq-sources { margin-top: 8px; }
+.qq-media .qq-sources li { border-top: 1px solid var(--line); padding-block: 6px; }
+.qq-media .qq-sources li > div { min-width: 0; display: grid; gap: 2px; }
+.qq-media .qq-sources small { color: var(--muted); }
+.qq-events { list-style: none; padding: 0; margin: 8px 0 0; }
+.qq-events li { display: flex; flex-wrap: wrap; gap: 3px 12px; padding: 5px 0; border-top: 1px solid var(--line); }
+.connection-feedback { margin-top: 12px; overflow-wrap: anywhere; font-size: 13px; }
 .connection-feedback[role=alert] { color: var(--warning); }
+.qq-feedback { position: sticky; bottom: 0; padding: 8px 0; background: var(--panel); }
 .disconnect { display: block; color: var(--muted); background: transparent; border: 0; margin: 15px 0 0; padding: 2px 0; }
 .stop-connection { margin-top: 10px; }
 .inbox-list { list-style: none; margin: 10px 0; padding: 0; }
@@ -83,4 +109,6 @@
   .settings-close { top: 5px; right: 5px; }
   .settings-content { padding: 39px 14px 24px; }
   .settings-content .field-help { margin-bottom: 18px; }
+  .qq-fields { grid-template-columns: minmax(0, 1fr); }
+  .qq-source-entry button { justify-self: start; }
 }

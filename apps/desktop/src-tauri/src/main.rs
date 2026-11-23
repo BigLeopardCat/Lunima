@@ -154,10 +154,18 @@ fn run() -> Result<()> {
     if options.executor {
         let root = options.workspace.as_deref().unwrap();
         notifications::start_worker(root.to_path_buf());
-        return executor::serve_desktop(
+        let plugins: Vec<Arc<dyn lunima_local::plugins::WorkspacePlugin>> = vec![
+            #[cfg(feature = "qq-plugin")]
+            Arc::new(integrations::qq::actions::QqOperations::new(
+                root.to_path_buf(),
+            )),
+        ];
+        return executor::serve_desktop_with(
             root,
             2,
             Arc::new(integrations::models::Provider::new(root.to_path_buf())?),
+            plugins,
+            |chats| integrations::qq::start(root, chats),
         );
     }
     tauri::Builder::default()

@@ -70,6 +70,7 @@ def main():
         "AGENTS*.md",
         "docs/**/*.md",
         "sdk/python/README*.md",
+        "apps/desktop/*.md",
         "sdk/python/docs/**/*.md",
         "examples/**/README*.md",
     )

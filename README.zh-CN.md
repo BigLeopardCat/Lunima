@@ -95,11 +95,11 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 点击窗口最左侧活动栏底部的齿轮打开设置。收起会话列表时齿轮仍可用。设置面板左侧切换分类，右侧编辑对应内容。
 
 - **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。回到对话，点发送按钮左侧的模型名称即可切换。所选服务会收到下一条消息和本会话最近已完成的问答。新对话从空历史开始。
-- **智能体**　在设置里编辑本工作区的系统指令。保存后随下一次模型请求发送，切换服务或重启仍沿用。清空并保存即可恢复默认。
-- **QQ 机器人**　本机私聊测试使用 WebSocket。用测试应用在 QQ 开放平台选择 WebSocket 接入并保存，开通单聊事件并添加测试成员。在 Lunima 保存 AppID 和 AppSecret，点「验证凭据」和「开始私聊测试」。用测试成员 QQ 在 150 秒内把面板口令私聊发给机器人，回到原私聊查看连通性确认。Webhook 方式由部署在公网 HTTPS 路径的服务完成校验、验签和事件处理。[QQ 身份和访问凭证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html) · [腾讯的两种接入方式](https://github.com/tencent-connect/openclaw-qqbot/blob/main/README.zh.md#webhook-传输模式)
+- **智能体**　桌面和 QQ 默认沿用泠月喵的人设。在这里保存自定义系统指令，或恢复泠月喵。已有指令在升级、切换模型和重启后继续生效。Python 宿主可以按身份配置自己的指令。[系统指令](sdk/python/docs/policies.zh-CN.md)
+- **QQ 机器人**　安装工作区插件，保存并验证凭据，启用 WebSocket 连接。选择模型、订阅事件并逐个授权可以回复的会话后，即可用 QQ 测试账号对话。也可以在桌面对话里让 Agent 操作自己的机器人。[接入步骤、权限与离线验收](apps/desktop/qq-bot.zh-CN.md)
 - **Gmail**　选择读取、整理或代发权限，点「使用 Google 账号登录」，在系统浏览器选择账号并同意授权。带有发行方客户端的安装包和已有配置均可直接登录。自建版本可在「自定义 OAuth 客户端」选择已启用 Gmail API 的桌面客户端 JSON。取消选择会留在 Gmail 设置，取消授权会保留此前的连接。发送邮件仍需核对收件人、主题和正文。[Google 桌面授权流程](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
-连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 私聊试接、Gmail 面板操作各自使用相应授权。
+连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 和 Gmail 各自使用相应授权。
 
 #### 多智能体与主动跟进
 

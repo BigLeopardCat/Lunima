@@ -68,6 +68,16 @@ pub fn stage_bytes(
     bytes: &[u8],
 ) -> Result<AttachmentRef> {
     let ctx = super::chat::context(conversation)?;
+    stage_bytes_in_context(root, &ctx, Uuid::new_v4(), name, bytes)
+}
+
+pub(crate) fn stage_bytes_in_context(
+    root: &Path,
+    ctx: &TaskContext,
+    id: Uuid,
+    name: &str,
+    bytes: &[u8],
+) -> Result<AttachmentRef> {
     let name = name.trim();
     if name.is_empty()
         || name.len() > 255
@@ -91,14 +101,15 @@ pub fn stage_bytes(
         AttachmentContent::Image { mime_type } => (mime_type, false, None, Some(bytes)),
     };
     let reference = AttachmentRef {
-        id: Uuid::new_v4().to_string(),
+        id: id.to_string(),
         name: name.into(),
         media_type: media_type.into(),
         size_bytes: bytes.len(),
         truncated,
     };
     open(root)?.execute(
-        "INSERT INTO chat_attachments VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+        "INSERT INTO chat_attachments VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+        ON CONFLICT(id) DO NOTHING",
         params![
             reference.id,
             ctx.tenant,

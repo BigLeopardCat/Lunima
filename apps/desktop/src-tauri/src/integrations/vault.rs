@@ -6,6 +6,16 @@ use uuid::Uuid;
 
 pub(super) struct Vault(Connection);
 
+#[cfg(feature = "qq-plugin")]
+pub(super) fn protect_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    crypt(bytes, true)
+}
+
+#[cfg(feature = "qq-plugin")]
+pub(super) fn read_protected_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    crypt(bytes, false)
+}
+
 impl Vault {
     pub fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root)?;
@@ -84,6 +94,15 @@ impl Vault {
     pub fn remove(&self, name: &str) -> Result<()> {
         self.0
             .execute("DELETE FROM secrets WHERE name=?1", [name])?;
+        Ok(())
+    }
+
+    #[cfg(feature = "qq-plugin")]
+    pub fn remove_qq(&self, uninstall: bool) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM secrets WHERE name='qq' OR (?1 AND name='qq_plugin_installed')",
+            [uninstall],
+        )?;
         Ok(())
     }
 

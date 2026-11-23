@@ -226,10 +226,10 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
     let request = || rx.recv_timeout(Duration::from_secs(5));
     let prior = send("prior", &room, "vision", "prior plain text", vec![], false)?;
     assert_eq!(wait_turn(root.path(), &prior)?["state"], "completed");
-    assert_eq!(
-        request()?["messages"],
-        json!([{ "role":"user", "content":"prior plain text" }])
-    );
+    let first_turn = request()?;
+    assert_eq!(first_turn["messages"][0]["role"], "system");
+    assert!(first_turn["messages"][0]["content"].as_str().unwrap().contains("泠月喵"));
+    assert_eq!(first_turn["messages"][1], json!({"role":"user", "content":"prior plain text"}));
 
     let image = chat::stage_attachment(root.path(), &room, "clipboard.png", PNG)?;
     let source =
@@ -270,17 +270,19 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
     assert!(!completed.to_string().contains(PNG));
     let first = request()?;
     let messages = first["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 3);
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["role"], "system");
+    assert!(messages[0]["content"].as_str().unwrap().contains("泠月喵"));
     assert_eq!(
-        messages[0],
+        messages[1],
         json!({"role":"user", "content":"prior plain text"})
     );
     assert_eq!(
-        messages[1],
+        messages[2],
         json!({"role":"assistant", "content":"model reply"})
     );
-    let parts = messages[2]["content"].as_array().unwrap();
-    assert_eq!(messages[2]["role"], "user");
+    let parts = messages[3]["content"].as_array().unwrap();
+    assert_eq!(messages[3]["role"], "user");
     assert!(parts.iter().any(|p| p["type"] == "image_url"
         && p["image_url"]["url"] == format!("data:image/png;base64,{PNG}")));
     assert!(parts.iter().any(|p| {
@@ -322,8 +324,8 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
     )?;
     assert_eq!(wait_turn(root.path(), &continued)?["state"], "completed");
     let follow = request()?;
-    assert_eq!(follow["messages"][2], messages[2]);
-    assert_eq!(follow["messages"][4]["content"], "继续核对附件");
+    assert_eq!(follow["messages"][3], messages[3]);
+    assert_eq!(follow["messages"][5]["content"], "继续核对附件");
 
     let unrelated = send(
         "unrelated",
@@ -336,7 +338,7 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
     assert_eq!(wait_turn(root.path(), &unrelated)?["state"], "completed");
     assert_eq!(
         request()?["messages"],
-        json!([{ "role":"user", "content":"unrelated plain text" }])
+        json!([messages[0], { "role":"user", "content":"unrelated plain text" }])
     );
     let switched = send(
         "new-model",

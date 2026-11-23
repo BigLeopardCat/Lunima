@@ -441,7 +441,7 @@ impl Provider {
         if attached.next().is_some() {
             return Err(Rejected("附件与当前模型消息不匹配。".into()).into());
         }
-        let instructions = super::agent::load(&vault)?.text;
+        let instructions = super::agent::load(&vault)?.effective();
         if !instructions.is_empty() {
             // Preserve the provider's single leading system message and the original file indices.
             if let Some(WireMessage {

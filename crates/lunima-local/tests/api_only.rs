@@ -1,9 +1,11 @@
 use lunima_core::{
-    Action, Database, Decision, FollowUp, FollowUpState, Host, Kernel, Model, Result, Snapshot,
+    Action, Database, Decision, FollowUp, FollowUpState, Host, Kernel, Model, Reconciliation,
+    Result, Snapshot,
 };
 use lunima_local::{
     chat::{self, ChatProvider, Message, Selection},
-    executor::serve_desktop,
+    executor::serve_desktop_with,
+    plugins::WorkspacePlugin,
     protocol::{self, ClientCommand},
     sample::{self, FixedModel, SampleHost},
     team,
@@ -11,7 +13,7 @@ use lunima_local::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
     thread,
@@ -20,6 +22,90 @@ use std::{
 use uuid::Uuid;
 
 struct EchoApi;
+
+struct FixturePlugin {
+    root: PathBuf,
+    id: &'static str,
+}
+
+impl WorkspacePlugin for FixturePlugin {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn active_revision(&self) -> Result<Option<String>> {
+        match fs::read_to_string(self.root.join(format!("plugin.{}", self.id))) {
+            Ok(epoch) => Ok(Some(epoch)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn operations(&self) -> Vec<&'static str> {
+        vec!["read", "send"]
+    }
+    fn describe(&self, operation: &str) -> Result<Value> {
+        Ok(json!({"name":operation,"body":["content"]}))
+    }
+    fn is_write(&self, operation: &str, _arguments: &Value) -> Result<bool> {
+        match operation {
+            "read" => Ok(false),
+            "send" => Ok(true),
+            _ => Err("unregistered fixture action".into()),
+        }
+    }
+    fn execute(
+        &self,
+        _revision: &str,
+        operation_id: &str,
+        operation: &str,
+        args: Value,
+    ) -> Result<String> {
+        use std::io::Write;
+        if operation == "send" {
+            let content = args["body"]["content"]
+                .as_str()
+                .ok_or("fixture needs text")?;
+            writeln!(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(self.root.join("sent"))?,
+                "{operation_id} {content}"
+            )?;
+            if content == "recover this write" {
+                return Err("fixture receipt was lost".into());
+            }
+        }
+        if self.id == "independent" {
+            return Ok("independent receipt".into());
+        }
+        Ok("platform-receipt".into())
+    }
+
+    fn reconcile(
+        &self,
+        _revision: &str,
+        operation_id: &str,
+        operation: &str,
+        args: &Value,
+    ) -> Result<Reconciliation> {
+        if operation == "send" && self.root.join("receipt-visible").exists() {
+            let content = args["body"]["content"]
+                .as_str()
+                .ok_or("fixture needs text")?;
+            let original = format!("{operation_id} {content}");
+            if fs::read_to_string(self.root.join("sent"))?
+                .lines()
+                .any(|line| line == original)
+            {
+                return Ok(Reconciliation::Applied("recovered provider receipt".into()));
+            }
+        }
+        Ok(Reconciliation::Unknown(
+            "fixture receipt is not visible".into(),
+        ))
+    }
+}
+
 impl ChatProvider for EchoApi {
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String> {
         assert_eq!(selection.model, "api-fixture");
@@ -28,6 +114,49 @@ impl ChatProvider for EchoApi {
                 .iter()
                 .all(|message| !message.content.contains("must-stay-local"))
         );
+        if let Ok(state) = serde_json::from_str::<Value>(&messages.last().unwrap().content) {
+            let goal = state["goal"].as_str().unwrap_or_default();
+            if matches!(goal, "use both plugins" | "use independent plugin alone") {
+                assert_eq!(state["plugins"]["independent"], json!(["read", "send"]));
+                assert_eq!(
+                    state["plugins"].get("fixture").is_some(),
+                    goal == "use both plugins"
+                );
+                return Ok(if let Some(receipt) = state["plugin_results"].get(0) {
+                    json!({"action":"answer","text":receipt["result"]})
+                } else {
+                    json!({"action":"use_plugin","plugin":"independent","operation":"read","arguments":{}})
+                }.to_string());
+            }
+            if goal == "recover a plugin write" {
+                return Ok(if let Some(receipt) = state["plugin_results"].get(0) {
+                    json!({"action":"answer","text":receipt["result"]})
+                } else {
+                    json!({"action":"use_plugin","plugin":"fixture","operation":"send","arguments":{"body":{"content":"recover this write"}}})
+                }.to_string());
+            }
+            if goal != "exercise an installed plugin" {
+                return Ok(format!(
+                    "provider returned {}",
+                    messages.last().unwrap().content
+                ));
+            }
+            assert_eq!(state["plugins"]["fixture"], json!(["read", "send"]));
+            let plan = match state["plugin_results"].as_array().unwrap().len() {
+                0 => json!({"action":"describe_plugin","plugin":"fixture","operation":"send"}),
+                1 => {
+                    json!({"action":"use_plugin","plugin":"fixture","operation":"read","arguments":{}})
+                }
+                2 => {
+                    json!({"action":"use_plugin","plugin":"fixture","operation":"send","arguments":{"body":{"content":"review this"}}})
+                }
+                _ => {
+                    assert_eq!(state["plugin_results"][0]["result"], "platform-receipt");
+                    json!({"action":"answer","text":"confirmed by platform"})
+                }
+            };
+            return Ok(plan.to_string());
+        }
         Ok(format!(
             "provider returned {}",
             messages.last().unwrap().content
@@ -58,11 +187,18 @@ impl Host for OldReminder {
 #[test]
 #[ignore = "spawned as an independent API worker by the transport test"]
 fn api_worker() -> Result<()> {
-    serve_desktop(
-        Path::new(&std::env::var_os("LUNIMA_API_TEST_ROOT").unwrap()),
-        2,
-        Arc::new(EchoApi),
-    )
+    let root = PathBuf::from(std::env::var_os("LUNIMA_API_TEST_ROOT").unwrap());
+    let plugins: Vec<Arc<dyn WorkspacePlugin>> = ["fixture", "independent"]
+        .into_iter()
+        .filter(|id| !root.join(format!("omit.{id}")).exists())
+        .map(|id| {
+            Arc::new(FixturePlugin {
+                root: root.clone(),
+                id,
+            }) as Arc<dyn WorkspacePlugin>
+        })
+        .collect();
+    serve_desktop_with(&root, 2, Arc::new(EchoApi), plugins, |_| Ok(()))
 }
 
 struct Worker(Child);
@@ -107,6 +243,15 @@ impl Worker {
 fn call(root: &Path, command: Value) -> Result<Value> {
     protocol::desktop_call(root, serde_json::from_value(command)?)
 }
+
+fn submit_chat(root: &Path, text: &str) -> Result<String> {
+    let reply = call(
+        root,
+        json!({"Chat":{"command_id":Uuid::new_v4().to_string(),"conversation":Uuid::new_v4().to_string(),"profile":Uuid::new_v4().to_string(),"model":"api-fixture","text":text}}),
+    )?;
+    Ok(reply["task"].as_str().unwrap().into())
+}
+
 fn wait(kernel: &mut Kernel, task: &str, state: &str) -> Result<lunima_core::Snapshot> {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
@@ -119,6 +264,150 @@ fn wait(kernel: &mut Kernel, task: &str, state: &str) -> Result<lunima_core::Sna
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn owner_chat_reads_then_reviews_exact_plugin_write_across_restart_and_revocation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::write(root.join("plugin.fixture"), "first-installation")?;
+    let worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let submit = || submit_chat(root, "exercise an installed plugin");
+    let pending = |kernel: &mut Kernel, task: &str| -> Result<String> {
+        let view = wait(kernel, task, "waiting")?;
+        let Some(lunima_core::WaitReason::ActionApproval {
+            request, action, ..
+        }) = view.waiting_on.first()
+        else {
+            return Err("missing plugin approval".into());
+        };
+        assert_eq!(action.tool, "plugin.write");
+        assert_eq!(
+            serde_json::from_str::<Value>(&action.input)?["arguments"]["body"]["content"],
+            "review this"
+        );
+        Ok(request.clone())
+    };
+    let review = |task: &str, request: &str, id: &str, choice: &str| {
+        call(
+            root,
+            json!({"ReviewAction":{"target":{"task":task,"command_id":id,"version":1},"request":request,"choice":choice}}),
+        )
+    };
+    let approved = submit()?;
+    let first = pending(&mut kernel, &approved)?;
+    let declined = submit()?;
+    let second = pending(&mut kernel, &declined)?;
+    assert!(review(&declined, &first, "wrong-task", "Approve").is_err());
+    review(&declined, &second, "declined", "Decline")?;
+    assert!(!root.join("sent").exists());
+    drop(worker);
+    let _replacement = Worker::start(root, true)?;
+    review(&approved, &first, "approved", "Approve")?;
+    assert_eq!(
+        wait(&mut kernel, &approved, "completed")?
+            .artifact
+            .as_deref(),
+        Some("confirmed by platform")
+    );
+    review(&approved, &first, "approved", "Approve")?;
+    let revoked = submit()?;
+    let third = pending(&mut kernel, &revoked)?;
+    fs::write(root.join("plugin.fixture"), "second-installation")?;
+    review(&revoked, &third, "stale", "Approve")?;
+    assert!(
+        wait(&mut kernel, &revoked, "failed")?
+            .problem
+            .unwrap()
+            .contains("授权已变更")
+    );
+    assert_eq!(fs::read_to_string(root.join("sent"))?.lines().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn disabled_or_replaced_plugin_leaves_other_plugin_available() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let fixture = root.join("plugin.fixture");
+    fs::write(&fixture, "initial installation")?;
+    fs::write(root.join("plugin.independent"), "independent installation")?;
+    let worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let check = |kernel: &mut Kernel, goal| -> Result<()> {
+        let task = submit_chat(root, goal)?;
+        let snapshot = wait(kernel, &task, "completed")?;
+        assert_eq!(snapshot.artifact.as_deref(), Some("independent receipt"));
+        assert!(
+            !snapshot
+                .waiting_on
+                .iter()
+                .any(|reason| matches!(reason, lunima_core::WaitReason::ActionApproval { .. }))
+        );
+        Ok(())
+    };
+    check(&mut kernel, "use both plugins")?;
+    fs::remove_file(&fixture)?;
+    check(&mut kernel, "use independent plugin alone")?;
+    fs::write(&fixture, "replacement installation")?;
+    drop(worker);
+    let omit = root.join("omit.fixture");
+    fs::write(&omit, "excluded from registry")?;
+    let worker = Worker::start(root, true)?;
+    check(&mut kernel, "use independent plugin alone")?;
+    drop(worker);
+    fs::remove_file(omit)?;
+    let _worker = Worker::start(root, true)?;
+    check(&mut kernel, "use both plugins")?;
+    assert!(!root.join("sent").exists());
+    Ok(())
+}
+
+#[test]
+fn plugin_reconciliation_uses_original_operation_id_after_executor_restart() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    fs::write(root.join("plugin.fixture"), "original installation")?;
+    let worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let task = submit_chat(root, "recover a plugin write")?;
+    let review = wait(&mut kernel, &task, "waiting")?;
+    let Some(lunima_core::WaitReason::ActionApproval { request, .. }) = review.waiting_on.first()
+    else {
+        return Err("missing approval for fixture write".into());
+    };
+    assert!(!root.join("sent").exists());
+    call(
+        root,
+        json!({"ReviewAction":{"target":{"task":task,"command_id":"approve-recovery-test","version":1},"request":request,"choice":"Approve"}}),
+    )?;
+    let pending = wait(&mut kernel, &task, "waiting")?;
+    let receipt = pending
+        .pending_receipts
+        .first()
+        .ok_or("missing durable receipt")?;
+    assert!(
+        receipt
+            .evidence
+            .as_deref()
+            .is_some_and(|evidence| evidence.contains("fixture receipt was lost"))
+    );
+    let operation = &receipt.operation;
+    let expected_send = format!("{operation} recover this write\n");
+    assert_eq!(fs::read_to_string(root.join("sent"))?, expected_send);
+
+    drop(worker);
+    let _replacement = Worker::start(root, true)?;
+    fs::write(root.join("receipt-visible"), "visible")?;
+    call(root, json!({"Recheck":{"task":task,"operation":operation}}))?;
+    let finished = wait(&mut kernel, &task, "completed")?;
+    assert_eq!(
+        finished.artifact.as_deref(),
+        Some("recovered provider receipt")
+    );
+    assert_eq!(fs::read_to_string(root.join("sent"))?, expected_send);
+    Ok(())
 }
 
 #[test]

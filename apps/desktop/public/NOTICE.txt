@@ -1,6 +1,9 @@
 Conversation styles adapted from Saudade Blog Agent.
 https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/frontend/public/live2d-widgets/chat-ui.css
 
+The default text persona draws on Lingyue Miao in the same project.
+https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/agent/products/blog/persona.py
+
 MIT License
 
 Copyright (c) 2026 BigLeopardCat

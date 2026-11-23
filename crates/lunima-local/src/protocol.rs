@@ -135,6 +135,15 @@ pub enum ClientCommand {
         text: String,
     },
     Ping,
+    /// Review the exact workspace plugin call shown by a coordinated chat.
+    ReviewAction {
+        #[command(flatten)]
+        target: TaskControl,
+        #[arg(long)]
+        request: String,
+        #[arg(value_enum)]
+        choice: Choice,
+    },
     Watch {
         #[arg(long)]
         after: Option<i64>,

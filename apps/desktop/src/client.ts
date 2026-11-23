@@ -28,11 +28,13 @@ export interface Delivery {
   id: string; task: string; action: Action; purpose: string; required: boolean
   state: 'pending' | 'approved' | 'declined' | 'withdrawn'; executor: string | null; result: string | null
 }
+export interface ActionReview { kind: 'action_approval' | 'action_declined'; request: string; action: Action }
 export interface Snapshot extends Summary {
   grants: Turn['grants']
   artifact: string | null; problem: string | null; cursor: number; delivery?: Delivery
   observations: { action: Action; output: string }[]
   waiting_on?: ({ kind: 'receipt_review' | 'prior_operation'; operation: string } |
+    ActionReview |
     { kind: 'before_dispatch' | 'delivery_approval' | 'delivery_declined' | 'user_input' | 'peer_replies' })[]
   pending_receipts?: { operation: string; action: Action; evidence?: string }[]
   answers?: { question: string; text: string; version: number }[]
@@ -66,6 +68,7 @@ export type Command =
   | { Show: { task: string } }
   | { ReadDraft: { task: string; shared: boolean } }
   | { Reply: { target: Target; request: string; text: string } }
+  | { ReviewAction: { target: Target; request: string; choice: 'Approve' | 'Decline' } }
   | { Cancel: Target }
   | { Recheck: { task: string; operation: string } }
 
