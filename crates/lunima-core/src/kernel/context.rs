@@ -2,7 +2,19 @@ use super::{
     Kernel,
     storage::{Db, params},
 };
-use crate::{Control, ControlReceipt, Event, Grant, Result, Snapshot, TaskContext, TaskOptions};
+use crate::{
+    Control, ControlReceipt, ConversationPage, ConversationTurn, Event, Grant, Result, Snapshot,
+    TaskContext, TaskOptions,
+};
+
+// Both host history APIs use the same visibility rules for private research and published findings.
+const VISIBLE_TURNS: &str = "FROM task_context c JOIN tasks t ON t.id=c.task
+    LEFT JOIN follow_ups f ON f.task=t.id LEFT JOIN agent_requests a ON a.child=t.id
+    LEFT JOIN background_checks b ON b.task=t.id
+    WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
+    AND (b.task IS NULL OR b.published=1)";
+const TURN_ORIGIN: &str = "CASE WHEN b.published=1 THEN 'finding'
+    WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END";
 
 pub(super) fn get(db: &Db, id: &str) -> Result<Option<TaskContext>> {
     db.optional(
@@ -146,14 +158,10 @@ impl Kernel {
     ) -> Result<Vec<crate::ContextEntry>> {
         self.authorize(ctx, through)?;
         let mut rows = self.db.all(
-            "SELECT t.id,CASE WHEN b.published=1 THEN '' ELSE t.goal END,t.state,t.artifact,t.problem,t.grants,
-               CASE WHEN b.published=1 THEN 'finding' WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END,
-               CASE WHEN EXISTS (SELECT 1 FROM task_steering s WHERE s.task=t.id) THEN t.submission END,t.version
-             FROM task_context c JOIN tasks t ON t.id=c.task LEFT JOIN follow_ups f ON f.task=t.id LEFT JOIN agent_requests a ON a.child=t.id
-             LEFT JOIN background_checks b ON b.task=t.id
-             WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
-               AND (b.task IS NULL OR b.published=1)
-               AND t.rowid<=(SELECT rowid FROM tasks WHERE id=?5) ORDER BY t.rowid DESC LIMIT ?6",
+            &format!("SELECT t.id,CASE WHEN b.published=1 THEN '' ELSE t.goal END,t.state,t.artifact,t.problem,t.grants,
+               {TURN_ORIGIN}, CASE WHEN b.task IS NULL AND EXISTS (SELECT 1 FROM task_steering s WHERE s.task=t.id)
+               THEN t.submission END,t.version {VISIBLE_TURNS}
+               AND t.rowid<=(SELECT rowid FROM tasks WHERE id=?5) ORDER BY t.rowid DESC LIMIT ?6"),
             params![ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, through, limit.clamp(1,100)],
             |r| {
                 let id:String=r.get(0)?;
@@ -170,6 +178,61 @@ impl Kernel {
         )?;
         rows.reverse();
         Ok(rows)
+    }
+
+    /// Restore visible turns for an authenticated host. A cursor belongs to this exact context.
+    pub fn conversation_history(
+        &mut self,
+        ctx: &TaskContext,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<ConversationPage> {
+        if !(1..=100).contains(&limit) {
+            return Err("history limit must be between 1 and 100".into());
+        }
+        let tx = self.db.read()?;
+        let upper = match before {
+            Some(id) => tx.one(
+                &format!("SELECT t.rowid {VISIBLE_TURNS} AND t.id=?5"),
+                params![ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, id],
+                |row| row.get::<i64>(0),
+            )?,
+            None => i64::MAX,
+        };
+        let mut turns = tx.all(
+            &format!(
+                "SELECT t.id,t.version,t.state,{TURN_ORIGIN},
+                CASE WHEN b.task IS NULL THEN t.goal END,t.artifact {VISIBLE_TURNS}
+                AND t.rowid<?5 ORDER BY t.rowid DESC LIMIT ?6"
+            ),
+            params![
+                ctx.tenant,
+                ctx.subject,
+                ctx.conversation,
+                ctx.agent,
+                upper,
+                limit as i64 + 1
+            ],
+            |row| {
+                Ok(ConversationTurn {
+                    id: row.get(0)?,
+                    version: row.get(1)?,
+                    state: row.get(2)?,
+                    origin: row.get(3)?,
+                    goal: row.get(4)?,
+                    artifact: row.get(5)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        let next_before = if turns.len() > limit {
+            turns.truncate(limit);
+            turns.last().map(|turn| turn.id.clone())
+        } else {
+            None
+        };
+        turns.reverse();
+        Ok(ConversationPage { turns, next_before })
     }
     pub fn event_page_in_context(
         &self,

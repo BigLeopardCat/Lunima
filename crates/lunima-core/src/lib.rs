@@ -7,6 +7,8 @@ mod kernel;
 pub use kernel::{Database, Kernel, Runtime, Scheduler};
 
 use serde::{Deserialize, Serialize};
+mod registry;
+pub use registry::ToolRegistry;
 mod memory;
 pub use memory::{MemoryChange, MemoryEntry};
 
@@ -242,6 +244,25 @@ pub struct ContextEntry {
     pub steering: Vec<SteeringMessage>,
 }
 
+/// A visible turn suitable for restoring a host's conversation view.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConversationTurn {
+    pub id: String,
+    pub version: i64,
+    pub state: String,
+    pub origin: String,
+    /// Background findings expose only their published message.
+    pub goal: Option<String>,
+    pub artifact: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConversationPage {
+    /// Chronological order within the page. Prepend older pages when loading more.
+    pub turns: Vec<ConversationTurn>,
+    pub next_before: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PendingReceipt {
     pub operation: String,
@@ -301,6 +322,33 @@ pub trait Model {
     fn next(&self, task: &Snapshot) -> Result<Decision>;
 }
 
+/// Judge a proposed artifact against a snapshot of the current goal. Validation may run again
+/// after recovery. It runs outside storage transactions and must have no external side effects.
+/// A rejection fails only the proposing goal version.
+pub trait CompletionPolicy: Send + Sync {
+    fn validate(&self, task: &Snapshot, candidate: &str) -> Result<()>;
+}
+
+impl<F: Fn(&Snapshot, &str) -> Result<()> + Send + Sync> CompletionPolicy for F {
+    fn validate(&self, task: &Snapshot, candidate: &str) -> Result<()> {
+        self(task, candidate)
+    }
+}
+
+/// Default contract for hosts that deliver an observed tool result verbatim.
+#[derive(Debug, Default)]
+pub struct ObservedOutput;
+
+impl CompletionPolicy for ObservedOutput {
+    fn validate(&self, task: &Snapshot, candidate: &str) -> Result<()> {
+        if task.observations.iter().any(|o| o.output == candidate) {
+            Ok(())
+        } else {
+            Err("completion requires an observed tool receipt".into())
+        }
+    }
+}
+
 /// Stable identity supplied to the host when executing or reconciling an action.
 pub struct ToolCall<'a> {
     pub operation: &'a str,
@@ -309,6 +357,11 @@ pub struct ToolCall<'a> {
     pub context: Option<&'a TaskContext>,
 }
 pub trait Host {
+    /// Inspect local capability metadata before dispatch. Hosts with dynamic routing may accept
+    /// all names. Resource authorization remains a separate kernel check.
+    fn supports(&self, _action: &Action) -> bool {
+        true
+    }
     /// A newer goal may advance while this operation is still in flight. Opt in for independent
     /// reads or model inference. External writes use the conservative default.
     fn can_overlap_revision(&self, _action: &Action) -> bool {

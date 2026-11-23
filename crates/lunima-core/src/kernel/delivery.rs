@@ -2,7 +2,7 @@ use super::{
     Kernel, event,
     storage::{Db, Transaction, params},
 };
-use crate::{Delivery, DeliveryRequest, Grant, Result, Snapshot};
+use crate::{CompletionPolicy, Delivery, DeliveryRequest, Grant, Result, Snapshot};
 use uuid::Uuid;
 
 pub(super) fn requirement(db: &Db, task: &str, version: i64) -> Result<Option<Grant>> {
@@ -67,15 +67,10 @@ impl Kernel {
         &mut self,
         task: &Snapshot,
         request: DeliveryRequest,
+        completion: &dyn CompletionPolicy,
     ) -> Result<()> {
         super::plan::check_finished(task)?;
-        if !task
-            .observations
-            .iter()
-            .any(|o| o.output == request.artifact)
-        {
-            return Err("delivery requires an observed artifact".into());
-        }
+        completion.validate(task, &request.artifact)?;
         if request.purpose.trim().is_empty() || request.action.resource.trim().is_empty() {
             return Err("delivery requires a purpose and destination".into());
         }

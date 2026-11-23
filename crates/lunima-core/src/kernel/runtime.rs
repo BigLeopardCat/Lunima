@@ -3,7 +3,7 @@ use super::{
     Database, Kernel,
     storage::{OwnerLock, params},
 };
-use crate::{Event, Host, Model, Result, TaskContext};
+use crate::{CompletionPolicy, Event, Host, Model, ObservedOutput, Result, TaskContext};
 use std::{
     collections::HashSet,
     sync::{
@@ -227,7 +227,13 @@ impl Scheduler {
         };
         session.recheck(id, operation, host)
     }
-    fn run(&self, mut session: Kernel, model: &impl Model, host: &impl Host) -> Result<()> {
+    fn run(
+        &self,
+        mut session: Kernel,
+        model: &impl Model,
+        host: &impl Host,
+        completion: &dyn CompletionPolicy,
+    ) -> Result<()> {
         loop {
             let id = {
                 let mut q = self.0.queue.lock().unwrap();
@@ -244,7 +250,7 @@ impl Scheduler {
                 }
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session.step(&id.0, id.1, model, host, &|| self.changed())
+                session.step(&id.0, id.1, model, host, completion, &|| self.changed())
             }))
             .unwrap_or_else(|_| Err("worker panicked; restart to reconcile its operation".into()));
             let mut q = self.0.queue.lock().unwrap();
@@ -268,6 +274,20 @@ impl Runtime {
         model: Arc<M>,
         host: Arc<H>,
         slots: usize,
+    ) -> Result<Self> {
+        Self::start_with_completion(database, model, host, slots, Arc::new(ObservedOutput))
+    }
+
+    /// Start bounded workers with a host-selected validator for proposed artifacts.
+    pub fn start_with_completion<
+        M: Model + Send + Sync + 'static,
+        H: Host + Send + Sync + 'static,
+    >(
+        database: &Database,
+        model: Arc<M>,
+        host: Arc<H>,
+        slots: usize,
+        completion: Arc<dyn CompletionPolicy>,
     ) -> Result<Self> {
         if !(1..=256).contains(&slots) {
             return Err("worker count must be between 1 and 256".into());
@@ -304,9 +324,9 @@ impl Runtime {
             runner.run_follow_ups(timer_session, changes)
         })?;
         for (i, session) in sessions.into_iter().enumerate() {
-            let (m, h) = (model.clone(), host.clone());
+            let (m, h, policy) = (model.clone(), host.clone(), completion.clone());
             runtime.spawn(format!("lunima-worker-{i}"), move |runner| {
-                runner.run(session, &*m, &*h)
+                runner.run(session, &*m, &*h, &*policy)
             })?;
         }
         Ok(runtime)

@@ -1,7 +1,8 @@
 //! Persistent execution shared by all hosts and storage backends.
 use crate::{
-    Action, Answer, CommandError, Control, Decision, Event, Grant, Host, Model, PendingReceipt,
-    Reconciliation, Result, Snapshot, TaskContext, TaskOptions, TaskSummary, ToolCall,
+    Action, Answer, CommandError, CompletionPolicy, Control, Decision, Event, Grant, Host, Model,
+    ObservedOutput, PendingReceipt, Reconciliation, Result, Snapshot, TaskContext, TaskOptions,
+    TaskSummary, ToolCall,
 };
 use serde::Deserialize;
 #[cfg(feature = "sqlite")]
@@ -307,10 +308,20 @@ impl Kernel {
 
     /// Advance a manually driven, single-owner kernel by one step. Use Runtime for concurrent hosting.
     pub fn tick(&mut self, model: &impl Model, host: &impl Host) -> Result<bool> {
+        self.tick_with_completion(model, host, &ObservedOutput)
+    }
+
+    /// Advance one step with the same artifact policy used by a concurrent runtime.
+    pub fn tick_with_completion(
+        &mut self,
+        model: &impl Model,
+        host: &impl Host,
+        completion: &dyn CompletionPolicy,
+    ) -> Result<bool> {
         let Some((_, id, version)) = self.ready(0, 1)?.into_iter().next() else {
             return Ok(false);
         };
-        self.step(&id, version, model, host, &|| {})?;
+        self.step(&id, version, model, host, completion, &|| {})?;
         Ok(true)
     }
 
@@ -320,6 +331,7 @@ impl Kernel {
         claimed_version: i64,
         model: &impl Model,
         host: &impl Host,
+        completion: &dyn CompletionPolicy,
         dispatched: &impl Fn(),
     ) -> Result<()> {
         let mut task = self.snapshot(id)?;
@@ -339,7 +351,7 @@ impl Kernel {
             return Ok(());
         }
         let version = task.version;
-        if let Err(error) = self.advance(task, model, host, dispatched) {
+        if let Err(error) = self.advance(task, model, host, completion, dispatched) {
             // A storage failure after tool execution must leave the durable
             // dispatch recoverable when the executor is restarted.
             if error.downcast_ref::<StorageError>().is_some() {
@@ -364,6 +376,7 @@ impl Kernel {
         task: Snapshot,
         model: &impl Model,
         host: &impl Host,
+        completion: &dyn CompletionPolicy,
         dispatched: &impl Fn(),
     ) -> Result<()> {
         let pending = task
@@ -383,7 +396,9 @@ impl Kernel {
             (pending.action.clone(), Some(pending.operation.as_str()))
         } else if let Some(delivery) = task.delivery.as_ref().filter(|d| d.authorizes(&task.id)) {
             if let Some(output) = &delivery.result {
-                return self.complete(&task, output);
+                // The proposed content already passed the host policy. The final artifact here
+                // is the receipt of the approved external operation.
+                return self.complete(&task, output, &ObservedOutput);
             }
             (delivery.action.clone(), None)
         } else {
@@ -402,19 +417,21 @@ impl Kernel {
                 .iter()
                 .any(|peer| matches!(peer.state.as_str(), "accepted" | "running" | "waiting"));
             match decision {
+                Decision::Complete(_)
+                | Decision::RequestInput(_)
+                | Decision::Delegate(_)
+                | Decision::RequestDelivery(_)
+                | Decision::AwaitPeers
+                    if task.background_check =>
+                {
+                    return Err("background checks can only dispatch granted tools or conclude their research".into());
+                }
                 Decision::AwaitPeers => return self.await_peers(&task),
                 Decision::Complete(_) | Decision::RequestDelivery(_) if pending_peers => {
                     return self.await_peers(&task);
                 }
                 Decision::UpdatePlan(plan) => return self.update_plan(&task, plan),
                 Decision::ConcludeCheck(finding) => return self.conclude_check(&task, finding),
-                Decision::RequestInput(_)
-                | Decision::Delegate(_)
-                | Decision::RequestDelivery(_)
-                    if task.background_check =>
-                {
-                    return Err("background checks can only dispatch granted tools or conclude their research".into());
-                }
                 Decision::Act(ref action)
                     if matches!(
                         action.tool.as_str(),
@@ -423,14 +440,19 @@ impl Kernel {
                 {
                     return Err("this capability is interpreted by the kernel".into());
                 }
-                Decision::Complete(artifact) => return self.complete(&task, &artifact),
+                Decision::Complete(artifact) => return self.complete(&task, &artifact, completion),
                 Decision::Act(action) => (action, None),
-                Decision::RequestDelivery(request) => return self.request_delivery(&task, request),
+                Decision::RequestDelivery(request) => {
+                    return self.request_delivery(&task, request, completion);
+                }
                 Decision::RequestInput(question) => return self.request_input(&task, &question),
                 Decision::Delegate(questions) => return self.delegate(&task, &questions),
             }
         };
-        let overlap = host.can_overlap_revision(&action);
+        // Read provider metadata outside the transaction. None means no installed capability.
+        let overlap = host
+            .supports(&action)
+            .then(|| host.can_overlap_revision(&action));
         let Some(operation) = self.dispatch(&task, &action, retry, overlap)? else {
             return Ok(());
         };
@@ -475,7 +497,7 @@ impl Kernel {
         task: &Snapshot,
         action: &Action,
         retry: Option<&str>,
-        overlap: bool,
+        overlap: Option<bool>,
     ) -> Result<Option<String>> {
         let tx = self.db.write(Some(&task.id), None)?;
         let (version, state, json): (i64, String, String) = tx.one(
@@ -496,6 +518,7 @@ impl Kernel {
         {
             return Err("action outside host grant".into());
         }
+        let overlap = overlap.ok_or_else(|| format!("tool is unavailable: {}", action.tool))?;
         if let Some(operation) = retry {
             if delivery.as_ref().is_some_and(|d| d.id != operation) {
                 return Err("delivery operation does not match the approved request".into());
@@ -549,11 +572,14 @@ impl Kernel {
         Ok(Some(operation))
     }
 
-    fn complete(&mut self, task: &Snapshot, artifact: &str) -> Result<()> {
+    fn complete(
+        &mut self,
+        task: &Snapshot,
+        artifact: &str,
+        completion: &dyn CompletionPolicy,
+    ) -> Result<()> {
         plan::check_finished(task)?;
-        if !task.observations.iter().any(|o| o.output == artifact) {
-            return Err("completion requires an observed tool receipt".into());
-        }
+        completion.validate(task, artifact)?;
         let tx = self.db.write(Some(&task.id), None)?;
         if delivery::requirement(&tx, &task.id, task.version)?.is_some()
             && !delivery::get(&tx, &task.id, task.version)?
