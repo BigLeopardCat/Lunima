@@ -42,6 +42,14 @@ registry.include(tools())
 
 `Tool(..., resources=("document", "archive"))` 将工具的可用资源固定为这两个名字。构造工具时会复制名单。资源标识是非空字符串，区分大小写，首尾空白和控制字符无效。每个名字完整匹配，例如 `"files/*"` 只匹配这串文字。省略 `resources` 沿用由任务授权约束资源的行为。传入空集合会停用所有新派发，同时可以保留原操作的回执查询。动作需要同时满足工具资源范围和任务授权。范围不匹配时，Core 在记录派发、触发工具审批和调用 Python 之前结束该动作。
 
+## 结构化参数与回执
+
+给 Python 的 `Tool` 提供 `ToolDefinition(description, input_schema, effect, receipt)`。参数使用 JSON Schema，回执说明写清成功调用能证明什么。例如，收件箱读取可以说明结果是否包含已确认发出的回复。Rust 在开启 `structured-tools` 特性后使用 `ToolRegistry::register_structured`。模型在 `task["tools"]` 中看到本任务获准使用的工具、资源及其描述。
+
+用 `Decision.call(name, resource, arguments)` 提交 JSON 参数。提议有误时，`tool_feedback` 给出有数量上限的 JSON Pointer 路径及要求，例如 `/body/content` 和 `required field`。模型可以在审批、派发前修正提议。连续第三次无效提议会让当前目标版本失败。修正后的写入仍需满足宿主配置的审批要求。已经派发的写入在超时或重启后沿用原操作编号核实回执。
+
+MCP 客户端默认直接传递 JSON，并使用远端公布的参数模式。自定义参数映射可通过 `MCPToolBinding.definition` 描述本地输入。每个绑定的授权、审批与回执核实由宿主配置。插件作者可以给 `lunima.testing.check_tool_contract` 提供一个无效输入、一个有效输入和回执判定函数。它执行一次获批的测试操作，返回供插件作者与独立账本核对的操作编号。[提供方测试](../tests/test_tool_contract.py) · [MCP 测试](../tests/test_mcp.py)
+
 ## 独立发行工具包
 
 假设上面的 `tools` 工厂位于自己的 Python 包 `my_text_tools`。在该包的 `pyproject.toml` 中声明标准 entry point。

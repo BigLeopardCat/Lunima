@@ -2,6 +2,8 @@
 
 #[path = "agent_runtime/approval.rs"]
 mod approval;
+#[path = "agent_runtime/limits.rs"]
+mod limits;
 
 use lunima_core::{
     Action, Control, Database, Decision, Finding, FollowUp, FollowUpState, Grant, Host, Kernel,
@@ -660,6 +662,7 @@ fn contract(db: &Database) -> Result<()> {
         agent: "Lunima".into(),
         conversation: "original".into(),
     };
+    limits::contract(db, &ctx)?;
     memory(db, &ctx)?;
     plans(db, &ctx)?;
     checks(db, &ctx)?;

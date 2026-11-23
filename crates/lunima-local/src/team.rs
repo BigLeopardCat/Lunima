@@ -297,18 +297,41 @@ pub(crate) fn next(
                         trace(root, task, name, status);
                         return Ok(decision);
                     }
-                    Err(_) => {
+                    Err(error) => {
                         trace(root, task, PLAN, crate::diagnostics::Status::Rejected);
-                        "该动作不在本轮授权范围内、参数有误，或已有回执。按 plugins 与 plugin_results 修正，或用 answer 说明情况。"
+                        if let Some(invalid) =
+                            error.downcast_ref::<crate::plugins::InvalidArguments>()
+                        {
+                            json!({"code":"invalid_arguments","issues":invalid.0})
+                        } else {
+                            json!(
+                                "该动作不在本轮授权范围内、参数有误，或已有回执。按 plugins 与 plugin_results 修正，或用 answer 说明情况。"
+                            )
+                        }
                     }
                 }
             }
             Output::Invalid => {
                 trace(root, task, PLAN, crate::diagnostics::Status::ParseError);
-                "上一次决策格式无效。请提交一个完整决策。describe_plugin 的 operation 必须是操作名字符串，不能当作 use_plugin 的内嵌动作。"
+                json!(
+                    "上一次决策格式无效。请提交一个完整决策。describe_plugin 的 operation 必须是操作名字符串，不能当作 use_plugin 的内嵌动作。"
+                )
             }
         };
         state["decision_feedback"] = json!({"attempt":attempt+1,"message":feedback});
+    }
+    if let Some(issues) = state["decision_feedback"]["message"]["issues"].as_array() {
+        let fields: Vec<_> = issues
+            .iter()
+            .filter_map(|issue| issue["path"].as_str())
+            .filter(|path| !path.is_empty())
+            .take(4)
+            .collect();
+        if !fields.is_empty() {
+            return Err(
+                format!("工具参数校验失败，请核对这些字段：{}。", fields.join("、")).into(),
+            );
+        }
     }
     Err("模型连续返回无效决策。本轮未执行无效调用，请重试。".into())
 }

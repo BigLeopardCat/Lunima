@@ -3,12 +3,11 @@ use super::{
     storage::{Db, Row, params},
 };
 use crate::{CommandError, FollowUp, FollowUpState, Grant, Result, TaskContext, TaskOptions};
-use std::time::Duration;
 use uuid::Uuid;
 
 // A fixed tuple encoding keeps the persisted identity unambiguous, even when a host
 // uses punctuation inside an ID or TaskContext gains unrelated fields in the future.
-fn event_key(ctx: &TaskContext, source: &str, event_id: &str) -> Result<String> {
+pub(super) fn event_key(ctx: &TaskContext, source: &str, event_id: &str) -> Result<String> {
     let parts = [
         ctx.tenant.as_str(),
         &ctx.subject,
@@ -58,7 +57,7 @@ fn load(db: &Db, key: &str) -> Result<Option<Stored>> {
     )
 }
 
-fn receipt(db: &Db, key: &str) -> Result<FollowUpState> {
+pub(super) fn receipt(db: &Db, key: &str) -> Result<FollowUpState> {
     db.one(
         "SELECT state,task FROM follow_ups WHERE event_key=?1",
         params![key],
@@ -114,8 +113,33 @@ impl Kernel {
         if follow_up.goal.trim().is_empty() {
             return Err("follow-up goal must not be empty".into());
         }
-        let tx = self.db.write(None, Some(&key))?;
-        if let Some(previous) = load(&tx, &key)? {
+        let scope = super::initiative::scope_for_source(ctx, &follow_up.source)?;
+        let tx = self
+            .db
+            .write(None, Some(scope.as_deref().unwrap_or(&key)))?;
+        if scope.is_some()
+            && tx.exists(
+                "SELECT 1 FROM interest_checks WHERE event_key=?1",
+                params![key],
+            )?
+        {
+            return Err(CommandError::Conflict(
+                "occurrence is registered under an interest".into(),
+            )
+            .into());
+        }
+        let state = Self::register_occurrence(&tx, &key, follow_up, background)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    pub(super) fn register_occurrence(
+        tx: &Db,
+        key: &str,
+        follow_up: &FollowUp,
+        background: bool,
+    ) -> Result<FollowUpState> {
+        if let Some(previous) = load(tx, key)? {
             let was_background = tx.exists(
                 "SELECT 1 FROM background_checks WHERE event_key=?1",
                 params![key],
@@ -148,7 +172,6 @@ impl Kernel {
                 params![key],
             )?;
         }
-        tx.commit()?;
         Ok(FollowUpState::Scheduled)
     }
 
@@ -169,12 +192,24 @@ impl Kernel {
         event_id: &str,
     ) -> Result<FollowUpState> {
         let key = event_key(ctx, source, event_id)?;
-        let tx = self.db.write(None, Some(&key))?;
+        let scope = super::initiative::scope_for_source(ctx, source)?;
+        let tx = self
+            .db
+            .write(None, Some(scope.as_deref().unwrap_or(&key)))?;
         tx.execute(
             "UPDATE follow_ups SET state='cancelled' WHERE event_key=?1 AND state='scheduled'",
             params![key],
         )?;
         let result = receipt(&tx, &key)?;
+        if scope.is_some() {
+            tx.execute(
+                "UPDATE interest_checks SET decision='cancelled',decided_at_ms=?2
+                 WHERE event_key=?1 AND decision IS NULL AND EXISTS (
+                   SELECT 1 FROM follow_ups f LEFT JOIN tasks t ON t.id=f.task WHERE f.event_key=?1
+                     AND (f.state='cancelled' OR t.state IN ('accepted','running','waiting')))",
+                params![key, tx.unix_time_ms()?],
+            )?;
+        }
         if let FollowUpState::Fired { task } = &result
             && tx.exists("SELECT 1 FROM background_checks WHERE event_key=?1", params![key])?
             && tx.execute("UPDATE tasks SET state='cancelled',problem=NULL WHERE id=?1 AND state IN ('accepted','running','waiting')", params![task])? == 1
@@ -197,11 +232,6 @@ impl Kernel {
     }
 
     pub(super) fn fire_follow_up(&mut self, key: &str) -> Result<FollowUpState> {
-        let tx = self.db.write(None, Some(key))?;
-        let pending = load(&tx, key)?.ok_or(CommandError::NotFound)?;
-        if pending.state != FollowUpState::Scheduled || pending.due_at_ms > tx.unix_time_ms()? {
-            return Ok(pending.state);
-        }
         let [tenant, subject, conversation, agent, source, event_id]: [String; 6] =
             serde_json::from_str(key)?;
         let ctx = TaskContext {
@@ -210,6 +240,12 @@ impl Kernel {
             conversation,
             agent,
         };
+        let scope = super::initiative::scope_for_source(&ctx, &source)?;
+        let tx = self.db.write(None, Some(scope.as_deref().unwrap_or(key)))?;
+        let pending = load(&tx, key)?.ok_or(CommandError::NotFound)?;
+        if pending.state != FollowUpState::Scheduled || pending.due_at_ms > tx.unix_time_ms()? {
+            return Ok(pending.state);
+        }
         let command = format!("follow-up/{}", Uuid::new_v4());
         let task = insert_task(
             &tx,
@@ -240,16 +276,11 @@ impl Kernel {
         Ok(FollowUpState::Fired { task })
     }
 
-    pub(super) fn next_follow_up(&self) -> Result<Option<(String, Duration)>> {
-        let next = self.db.optional(
+    pub(super) fn next_follow_up(&self) -> Result<Option<(String, i64)>> {
+        self.db.optional(
             "SELECT event_key,due_at_ms FROM follow_ups WHERE state='scheduled' ORDER BY due_at_ms LIMIT 1",
             params![],
             |row| Ok((row.get::<String>(0)?, row.get::<i64>(1)?)),
-        )?;
-        next.map(|(key, due_at_ms)| {
-            let remaining = due_at_ms.saturating_sub(self.db.unix_time_ms()?).max(0);
-            Ok((key, Duration::from_millis(remaining as u64)))
-        })
-        .transpose()
+        )
     }
 }

@@ -9,8 +9,14 @@ pub use kernel::{Database, Kernel, Runtime, Scheduler};
 use serde::{Deserialize, Serialize};
 mod registry;
 pub use registry::ToolRegistry;
+mod tool_contract;
+#[cfg(feature = "structured-tools")]
+pub use tool_contract::CompiledTool;
+pub use tool_contract::{FieldIssue, GrantedTool, ToolDefinition, ToolEffect, ToolFeedback};
 mod memory;
 pub use memory::{MemoryChange, MemoryEntry};
+mod initiative;
+pub use initiative::{ContactPolicy, ContactReceipt, Interest, InterestState, QuietHours};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -163,6 +169,13 @@ pub struct Observation {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WaitReason {
+    ExecutionLimit {
+        reason: String,
+    },
+    Timer {
+        key: String,
+        due_at_ms: i64,
+    },
     PriorOperation {
         operation: String,
     },
@@ -208,6 +221,13 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<Grant>,
     pub observations: Vec<Observation>,
+    /// Resolved by the host for the current model invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<GrantedTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_feedback: Option<ToolFeedback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ExecutionLimits>,
     #[serde(default)]
     pub background_check: bool,
     /// User-confirmed memories explicitly authorized for this task, refreshed on every snapshot.
@@ -233,6 +253,9 @@ pub struct Snapshot {
     pub progress: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_on: Vec<WaitReason>,
+    /// Timed steps in the current goal version, including the time each resumed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timers: Vec<TaskTimer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<TaskPlan>,
     /// Previous plan offered as a reference after the user adds to the goal.
@@ -240,6 +263,13 @@ pub struct Snapshot {
     pub prior_plan: Option<TaskPlan>,
     #[serde(default)]
     pub urgent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTimer {
+    pub key: String,
+    pub due_at_ms: i64,
+    pub elapsed_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -363,6 +393,11 @@ pub enum Decision {
     Delegate(Vec<AgentQuestion>),
     /// Suspend until the current group of delegated tasks settles, freeing the worker.
     AwaitPeers,
+    /// Resume this goal version at an absolute UTC deadline, releasing its worker while parked.
+    WaitUntil {
+        key: String,
+        due_at_ms: i64,
+    },
     /// Finish private research. Only a supported, authorized, new finding enters the inbox.
     ConcludeCheck(Option<Finding>),
     /// Publish the next revision of this goal's working plan. Execution still uses Act or Delegate.
@@ -408,6 +443,25 @@ pub struct ToolCall<'a> {
     pub context: Option<&'a TaskContext>,
 }
 pub trait Host {
+    /// Advertise a registered tool in the granted resource before the model supplies arguments.
+    /// Override this when dispatch support also depends on the proposed input.
+    fn supports_grant(&self, grant: &Grant) -> bool {
+        self.supports(&Action {
+            tool: grant.tool.clone(),
+            resource: grant.resource.clone(),
+            input: String::new(),
+        })
+    }
+
+    fn tool_definition(&self, _grant: &Grant) -> Option<&ToolDefinition> {
+        None
+    }
+
+    /// Pure pre-dispatch validation. Invalid proposals never consume an external operation ID.
+    fn validate_input(&self, _action: &Action) -> Vec<FieldIssue> {
+        Vec::new()
+    }
+
     /// Inspect local capability metadata before dispatch. Hosts with dynamic routing may accept
     /// all names. Resource authorization remains a separate kernel check.
     fn supports(&self, _action: &Action) -> bool {
@@ -443,8 +497,50 @@ pub struct TaskOptions<'a> {
     pub required_delivery: Option<&'a Grant>,
 }
 
+/// Host-selected limits on new dispatches. Reconciliation keeps the original operation ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionLimits {
+    /// Distinct operation IDs, including in-flight operations, across this task's goal versions.
+    pub max_tool_calls: Option<i64>,
+    /// Absolute Unix milliseconds on the database clock. Already admitted calls can return.
+    pub deadline_ms: Option<i64>,
+}
+
+/// Aggregate gauges and cumulative callback counters for one live scheduler owner.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeMetrics {
+    pub workers: usize,
+    pub occupied_slots: usize,
+    /// Runnable goal versions without an active worker claim at sampling time.
+    pub queued: i64,
+    pub model_slots: usize,
+    pub tool_slots: usize,
+    pub model_calls: u64,
+    pub tool_calls: u64,
+    pub model_time_ms: u64,
+    pub tool_time_ms: u64,
+}
+
+/// First-dispatch milestones scoped to one goal version. Times ending in `_at_ms` use
+/// the database clock. A missing milestone may be pending, interrupted, or unmeasured.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FirstDispatchTiming {
+    pub version: i64,
+    pub admitted_at_ms: Option<i64>,
+    /// First read of this version by a worker, before loading the rest of its task snapshot.
+    pub worker_started_at_ms: Option<i64>,
+    pub model_started_at_ms: Option<i64>,
+    pub model_finished_at_ms: Option<i64>,
+    pub model_elapsed_ms: Option<i64>,
+    /// `returned`, `timeout`, or `error` when the first callback returned.
+    pub model_outcome: Option<String>,
+    pub dispatched_at_ms: Option<i64>,
+    pub observed_at_ms: Option<i64>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Control {
+    SetLimits(ExecutionLimits),
     Steer {
         mode: SteeringMode,
         text: String,

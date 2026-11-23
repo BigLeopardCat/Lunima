@@ -24,6 +24,8 @@ struct Config {
     database: Store,
     workers: usize,
     tools: Vec<String>,
+    #[serde(default)]
+    definitions: HashMap<String, lunima_core::ToolDefinition>,
     resources: HashMap<String, HashSet<String>>,
     overlap: HashSet<String>,
     reconcile: HashSet<String>,
@@ -60,7 +62,7 @@ struct Review {
     operation: String,
 }
 
-fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
+fn serve(input: &mut impl BufRead, mut config: Config) -> Result<()> {
     if config.protocol != PROTOCOL {
         return Err("incompatible Lunima SDK protocol".into());
     }
@@ -75,7 +77,11 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
     ));
     let mut registry = ToolRegistry::new();
     for name in config.tools {
-        registry.register(name, bridge.clone())?;
+        if let Some(definition) = config.definitions.remove(&name) {
+            registry.register_structured(name, bridge.clone(), definition)?;
+        } else {
+            registry.register(name, bridge.clone())?;
+        }
     }
     let host = Arc::new(registry);
     let mut session = Kernel::session(&db)?;
@@ -158,6 +164,7 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
         let result: Result<Option<Value>> = (|| {
             scheduler.health()?;
             match msg["method"].as_str() {
+                Some("metrics") => Ok(Some(json!(scheduler.metrics(&session)?))),
                 Some("watch") => {
                     let after = msg["after"].as_u64().ok_or("missing activity generation")?;
                     watch

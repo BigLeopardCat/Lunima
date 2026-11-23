@@ -42,6 +42,14 @@ Constructing `Runtime(..., tools=registry)` takes a snapshot of the available to
 
 `Tool(..., resources=("document", "archive"))` restricts dispatch to those two resources. Construction copies the collection. Resource identifiers are nonempty, case-sensitive strings with no surrounding whitespace or control characters. Names match literally, so `"files/*"` matches only that identifier. With `resources` omitted, task grants determine resource access. An empty collection disables new dispatches while retaining the ability to look up old receipts. Both the tool's resource set and the task's grant must allow an action. Core rejects a mismatch before recording a dispatch, requesting approval, or calling Python.
 
+## Structured arguments and receipts
+
+Attach a `ToolDefinition(description, input_schema, effect, receipt)` to a Python `Tool`. Use a JSON Schema object for the arguments. The receipt description states what a successful call proves. A mailbox read, for example, can state whether confirmed replies are included. Rust providers use `ToolRegistry::register_structured` with the `structured-tools` feature. The model sees descriptions for the tool and resource pairs granted to its task in `task["tools"]`.
+
+Use `Decision.call(name, resource, arguments)` to propose JSON. A rejected proposal yields `tool_feedback` with a bounded list of JSON Pointer paths and expectations, such as `/body/content` and `required field`. The model can correct its proposal before approval and dispatch. The third consecutive invalid proposal fails the current goal version. A corrected write still needs the host's configured approval. A write already dispatched keeps its original operation ID for receipt lookup after a timeout or restart.
+
+The MCP client uses the remote input schema when its default argument mapper passes JSON through. A custom mapper can supply `MCPToolBinding.definition` for its local input shape. Hosts configure grants, approval and reconciliation for each binding. Provider authors can run `lunima.testing.check_tool_contract` with one invalid input, one valid input and a receipt predicate. It executes one approved fixture operation and returns the ID to compare with the provider's own ledger. [Working provider tests](../tests/test_tool_contract.py) · [MCP tests](../tests/test_mcp.py)
+
 ## Distributing a tool package
 
 If the `tools` factory above lives in a Python package named `my_text_tools`, declare a standard entry point in that package's `pyproject.toml`.

@@ -1,0 +1,14 @@
+{
+  "host_commit": "ec2fdffabbf7494a5b72993270db47f205de7bc0",
+  "host": "Saudade-Blog public note search, type=note, page=1, pageSize=10",
+  "corpus_sha256": "e3ae7ab80deb6d58566a12668ca104ddcd45faeee516b8f42b88f72182ac504f",
+  "provenance": "Operator-authored questions replayed by the independent blog host. An empty first result page is represented by null. The support router looked for an explicitly quoted article title. No private chat transcripts were retained.",
+  "cases": [
+    {"article":127, "query":"这个博客助手都能读哪些站内内容，它除了聊天还可以做什么？", "dispatched":false,"public_rank":null,"keyword":"项目全景","keyword_rank":1},
+    {"article":128, "query":"工具会一下子全部加载，还是在真正需要时再展开？", "dispatched":false,"public_rank":null,"keyword":"工具按需加载","keyword_rank":1},
+    {"article":129, "query":"只拿到几段摘录为什么不能当全文", "dispatched":false,"public_rank":1,"keyword":"证据完整性","keyword_rank":1},
+    {"article":130, "query":"请求超时后服务可能已经写成功了，再提交一次会不会执行两次？", "dispatched":false,"public_rank":null,"keyword":"未知结果恢复","keyword_rank":1},
+    {"article":131, "query":"怎么确认拿来安装的预构建产物确实来自指定的提交？", "dispatched":false,"public_rank":null,"keyword":"预构建产物","keyword_rank":1},
+    {"article":132, "query":"关掉页面后后台任务还会跑吗，完成了在哪里看回复？", "dispatched":false,"public_rank":null,"keyword":"结果回报","keyword_rank":1}
+  ]
+}

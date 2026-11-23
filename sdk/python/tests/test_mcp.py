@@ -113,6 +113,44 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
         async with self.stdio() as client:
             await self.check_lookup(client)
 
+    async def test_mcp_schema_repairs_both_read_and_write_before_contact(self):
+        async with self.stdio() as client:
+            imported = await bind_mcp_tools(
+                client.session,
+                {
+                    "catalog.find": MCPToolBinding("lookup", "public"),
+                    "document.change": MCPToolBinding("change", "sandbox"),
+                },
+            )
+            cases = {
+                "catalog.find": ("public", {"collection": "public", "text": "seed"}, "/text"),
+                "document.change": ("sandbox", {"value": "confirmed"}, "/value"),
+            }
+
+            def decide(task):
+                name = task["goal"]
+                resource, valid, path = cases[name]
+                self.assertEqual([item["tool"] for item in task["tools"]], [name])
+                self.assertEqual(
+                    task["tools"][0]["input_schema"], imported.definitions[name].input_schema
+                )
+                if task["observations"]:
+                    return Decision.complete(task["observations"][0]["output"])
+                if issue := task.get("tool_feedback"):
+                    self.assertIn(path, [i["path"] for i in issue["issues"]])
+                    return Decision.act(name, resource, json.dumps(valid))
+                return Decision.act(name, resource, "{}")
+
+            async with Runtime(**self.database, model=decide, tools=imported.registry) as runtime:
+                for name, (resource, _, _) in cases.items():
+                    task = await runtime.submit(self.ctx, name, grants=[Grant(name, resource)])
+                    self.assertEqual((await task.wait(timeout=10))["state"], "completed")
+                    kinds = [e["kind"] for e in await task.trace()]
+                    self.assertEqual(
+                        (kinds.count("tool_input_rejected"), kinds.count("dispatched")), (1, 1)
+                    )
+            self.assertEqual([entry["tool"] for entry in self.calls()], ["lookup", "change"])
+
     async def test_streamable_http_loopback(self):
         endpoint = self.directory / "port"
         process = await asyncio.create_subprocess_exec(

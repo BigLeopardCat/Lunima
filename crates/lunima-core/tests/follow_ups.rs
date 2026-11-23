@@ -17,6 +17,9 @@ use std::{
 const CHILD_DIR: &str = "LUNIMA_TEST_FOLLOW_UP_CHILD_DIR";
 const HOLD_SLOT: &str = "hold the only tool slot";
 
+#[path = "follow_ups/task_timer.rs"]
+mod task_timer;
+
 struct JobCheck;
 impl Model for JobCheck {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
@@ -183,7 +186,12 @@ fn verify_delivery(
 fn contract(test_name: &str, database: impl Fn(&Path) -> Result<Database>) -> Result<()> {
     if let Some(path) = std::env::var_os(CHILD_DIR) {
         let root = PathBuf::from(path);
-        let _runtime = start(&database(&root)?, &root)?;
+        let db = database(&root)?;
+        let _runtime = if root.join("task-timer-fixture").exists() {
+            task_timer::start_timer(&db, &root)?
+        } else {
+            start(&db, &root)?
+        };
         fs::write(root.join("ready"), "ready")?;
         thread::sleep(Duration::from_secs(40));
         return Err("child runtime was not stopped by its parent".into());
@@ -217,7 +225,8 @@ fn contract(test_name: &str, database: impl Fn(&Path) -> Result<Database>) -> Re
         kernel.deliver_follow_up(&ctx, &follow_up.source, &follow_up.event_id)?,
         FollowUpState::Fired { task: task.clone() },
     );
-    verify_delivery(&mut kernel, root, &ctx, &follow_up, &task)
+    verify_delivery(&mut kernel, root, &ctx, &follow_up, &task)?;
+    task_timer::contract(test_name, &database)
 }
 
 fn count_tasks(kernel: &Kernel, ctx: &TaskContext) -> Result<usize> {

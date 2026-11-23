@@ -410,6 +410,7 @@ fn reply_excerpts_only_include_confirmed_parts_and_follow_message_retention() ->
     record_sent_part(store.connection(), job.number, part.sequence, &part.content)?;
 
     let plain = recent(&store, &config, &Recent::default(), time)?;
+    assert_eq!(plain["includes_confirmed_replies"], false);
     assert!(
         plain["messages"][0]
             .get("confirmed_reply_excerpt")
@@ -425,6 +426,7 @@ fn reply_excerpts_only_include_confirmed_parts_and_follow_message_retention() ->
         with_reply["messages"][0]["confirmed_reply_excerpt"],
         "已收到的回复"
     );
+    assert_eq!(with_reply["includes_confirmed_replies"], true);
     let reply_count = || {
         store
             .connection()

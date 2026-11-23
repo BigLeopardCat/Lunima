@@ -6,6 +6,8 @@ Each case starts its own Python process, Lunima runtime, conversation, and tempo
 
 ## Run the baseline
 
+For model judgments about ambiguous requests, infeasible goals and proactive contact, see the five synthetic live cases and their separate durable-delivery tests. [Proactive contact](initiative.md)
+
 Install the wheel you want to evaluate in a virtual environment. Run these commands from the repository root. In an unpacked source distribution, the runner and its dataset are under `evals/`.
 
 ```console

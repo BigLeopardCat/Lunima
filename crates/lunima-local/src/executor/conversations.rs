@@ -251,5 +251,9 @@ fn erase(
           json_extract(event_key,'$[5]') IN (SELECT operation FROM actions WHERE task IN erasing))))",
         params![chat::TENANT,chat::SUBJECT,scoped,room])?;
     tx.execute_batch(include_str!("erase_conversation.sql"))?;
+    if scoped {
+        tx.execute("DELETE FROM interests WHERE json_extract(scope,'$[0]')=?1 AND json_extract(scope,'$[1]')=?2
+            AND json_extract(scope,'$[2]')=?3",params![chat::TENANT,chat::SUBJECT,room])?;
+    }
     Ok(())
 }

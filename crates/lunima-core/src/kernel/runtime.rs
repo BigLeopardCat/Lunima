@@ -1,6 +1,6 @@
 //! A single scheduler per database with independent, bounded model/tool workers.
 use super::{
-    Database, Kernel,
+    Database, Kernel, StepNotice,
     storage::{OwnerLock, params},
 };
 use crate::{CompletionPolicy, Event, Host, Model, ObservedOutput, Result, TaskContext};
@@ -8,6 +8,7 @@ use std::{
     collections::HashSet,
     sync::{
         Arc, Condvar, Mutex,
+        atomic::{AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -16,6 +17,51 @@ use std::{
 
 // Also discover commits made by a host that has no in-process scheduler handle.
 const RESCAN_INTERVAL: Duration = Duration::from_secs(2);
+
+enum Deadline {
+    FollowUp(String),
+    TaskTimer(String),
+}
+
+impl Deadline {
+    fn next(session: &Kernel) -> Result<Option<(Self, Duration)>> {
+        let follow_up = session
+            .next_follow_up()?
+            .map(|(key, due)| (Self::FollowUp(key), due));
+        let timer = session
+            .next_task_timer()?
+            .map(|(task, due)| (Self::TaskTimer(task), due));
+        let Some((deadline, due)) = follow_up
+            .into_iter()
+            .chain(timer)
+            .min_by_key(|(_, due)| *due)
+        else {
+            return Ok(None);
+        };
+        let delay = due.saturating_sub(session.db.unix_time_ms()?).max(0);
+        Ok(Some((deadline, Duration::from_millis(delay as u64))))
+    }
+
+    fn fire(self, session: &mut Kernel) -> Result<bool> {
+        match self {
+            Self::TaskTimer(task) => session.resume_due_timer(&task),
+            Self::FollowUp(key) => match session.fire_follow_up(&key) {
+                Ok(crate::FollowUpState::Fired { .. }) => Ok(true),
+                Ok(_) => Ok(false),
+                // The host may erase the conversation between the scan and this transaction.
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<crate::CommandError>(),
+                        Some(crate::CommandError::NotFound)
+                    ) =>
+                {
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            },
+        }
+    }
+}
 
 struct Queue {
     // This connection also holds the PostgreSQL session lock. Losing it stops admission.
@@ -56,7 +102,17 @@ struct Inner {
     ready: Condvar,
     timer_changed: SyncSender<()>,
     changes: (Mutex<u64>, Condvar),
+    // Each worker changes its callback phase with no database or scheduler lock.
+    phases: Vec<AtomicU8>,
+    model_calls: AtomicU64,
+    tool_calls: AtomicU64,
+    model_micros: AtomicU64,
+    tool_micros: AtomicU64,
 }
+
+const KERNEL: u8 = 0;
+const MODEL: u8 = 1;
+const TOOL: u8 = 2;
 struct Review<'a> {
     scheduler: &'a Scheduler,
     task: &'a str,
@@ -71,6 +127,61 @@ impl Drop for Review<'_> {
 #[derive(Clone)]
 pub struct Scheduler(Arc<Inner>);
 impl Scheduler {
+    /// Aggregate capacity for the trusted runtime owner. Uses the caller's DB connection
+    /// outside the claim lock. Counts and callback totals are sampled while workers continue.
+    pub fn metrics(&self, session: &Kernel) -> Result<crate::RuntimeMetrics> {
+        let (active, model_slots, tool_slots) = {
+            let q = self.0.queue.lock().unwrap();
+            let (mut models, mut tools) = (0, 0);
+            for phase in &self.0.phases {
+                match phase.load(Ordering::Relaxed) {
+                    MODEL => models += 1,
+                    TOOL => tools += 1,
+                    _ => {}
+                }
+            }
+            (q.active.clone(), models, tools)
+        };
+        Ok(crate::RuntimeMetrics {
+            workers: self.0.phases.len(),
+            occupied_slots: active.len(),
+            queued: session.queued(active)?,
+            model_slots,
+            tool_slots,
+            model_calls: self.0.model_calls.load(Ordering::Relaxed),
+            tool_calls: self.0.tool_calls.load(Ordering::Relaxed),
+            model_time_ms: self.0.model_micros.load(Ordering::Relaxed) / 1000,
+            tool_time_ms: self.0.tool_micros.load(Ordering::Relaxed) / 1000,
+        })
+    }
+
+    fn record_notice(&self, slot: usize, notice: StepNotice) {
+        let phase = &self.0.phases[slot];
+        match notice {
+            StepNotice::ModelStarted => phase.store(MODEL, Ordering::Relaxed),
+            StepNotice::Dispatched => {
+                phase.store(TOOL, Ordering::Relaxed);
+                self.changed();
+            }
+            StepNotice::ModelReturned(elapsed) => {
+                phase.store(KERNEL, Ordering::Relaxed);
+                self.0.model_calls.fetch_add(1, Ordering::Relaxed);
+                self.0.model_micros.fetch_add(
+                    u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+            }
+            StepNotice::ToolReturned(elapsed) => {
+                phase.store(KERNEL, Ordering::Relaxed);
+                self.0.tool_calls.fetch_add(1, Ordering::Relaxed);
+                self.0.tool_micros.fetch_add(
+                    u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+                    Ordering::Relaxed,
+                );
+            }
+            StepNotice::TimerScheduled => self.wake_follow_ups(),
+        }
+    }
     /// A completed or cancelled task can still have a worker reconciling its last operation.
     pub fn is_processing(&self, task: &str) -> bool {
         let queue = self.0.queue.lock().unwrap();
@@ -173,23 +284,15 @@ impl Scheduler {
         self.wake_follow_ups();
     }
 
-    fn run_follow_ups(&self, mut session: Kernel, changed: Receiver<()>) -> Result<()> {
+    fn run_deadlines(&self, mut session: Kernel, changed: Receiver<()>) -> Result<()> {
         loop {
             if self.0.queue.lock().unwrap().stopped {
                 return Ok(());
             }
-            let delay = match session.next_follow_up()? {
-                Some((key, remaining)) if remaining.is_zero() => {
-                    // A host may erase a conversation after the deadline scan but before
-                    // the timer acquires its write transaction. Continue with other rooms.
-                    match session.fire_follow_up(&key) {
-                        Ok(_) => self.wake(),
-                        Err(e)
-                            if matches!(
-                                e.downcast_ref::<crate::CommandError>(),
-                                Some(crate::CommandError::NotFound)
-                            ) => {}
-                        Err(e) => return Err(e),
+            let delay = match Deadline::next(&session)? {
+                Some((deadline, remaining)) if remaining.is_zero() => {
+                    if deadline.fire(&mut session)? {
+                        self.wake();
                     }
                     continue;
                 }
@@ -244,6 +347,7 @@ impl Scheduler {
     }
     fn run(
         &self,
+        slot: usize,
         mut session: Kernel,
         model: &impl Model,
         host: &impl Host,
@@ -265,10 +369,13 @@ impl Scheduler {
                 }
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                session.step(&id.0, id.1, model, host, completion, &|| self.changed())
+                session.step(&id.0, id.1, model, host, completion, &|notice| {
+                    self.record_notice(slot, notice)
+                })
             }))
             .unwrap_or_else(|_| Err("worker panicked; restart to reconcile its operation".into()));
             let mut q = self.0.queue.lock().unwrap();
+            self.0.phases[slot].store(KERNEL, Ordering::Relaxed);
             if result.is_err() {
                 q.stopped = true;
             }
@@ -324,6 +431,11 @@ impl Runtime {
             ready: Condvar::new(),
             timer_changed,
             changes: (Mutex::new(0), Condvar::new()),
+            phases: (0..slots).map(|_| AtomicU8::new(KERNEL)).collect(),
+            model_calls: AtomicU64::new(0),
+            tool_calls: AtomicU64::new(0),
+            model_micros: AtomicU64::new(0),
+            tool_micros: AtomicU64::new(0),
         }));
         let mut runtime = Self {
             scheduler,
@@ -335,13 +447,13 @@ impl Runtime {
         let sessions = (0..slots)
             .map(|_| Kernel::session(database))
             .collect::<Result<Vec<_>>>()?;
-        runtime.spawn("lunima-follow-ups".into(), move |runner| {
-            runner.run_follow_ups(timer_session, changes)
+        runtime.spawn("lunima-deadlines".into(), move |runner| {
+            runner.run_deadlines(timer_session, changes)
         })?;
         for (i, session) in sessions.into_iter().enumerate() {
             let (m, h, policy) = (model.clone(), host.clone(), completion.clone());
             runtime.spawn(format!("lunima-worker-{i}"), move |runner| {
-                runner.run(session, &*m, &*h, &*policy)
+                runner.run(i, session, &*m, &*h, &*policy)
             })?;
         }
         Ok(runtime)

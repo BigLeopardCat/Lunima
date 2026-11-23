@@ -1,6 +1,7 @@
 INSERT OR IGNORE INTO desktop_receipts_to_erase SELECT operation FROM actions WHERE task IN erasing;
 INSERT OR IGNORE INTO desktop_erased_follow_ups SELECT key FROM erasing_events;
 DELETE FROM background_checks WHERE task IN erasing OR event_key IN erasing_events;
+DELETE FROM interest_checks WHERE event_key IN erasing_events;
 DELETE FROM published_findings WHERE task IN erasing;
 DELETE FROM follow_ups WHERE event_key IN erasing_events;
 
@@ -22,6 +23,10 @@ DELETE FROM events WHERE task IN erasing;
 DELETE FROM checkpoints WHERE task IN erasing;
 DELETE FROM controls WHERE task IN erasing;
 DELETE FROM input_requests WHERE task IN erasing;
+DELETE FROM task_timers WHERE task IN erasing;
+DELETE FROM tool_feedback WHERE task IN erasing;
+DELETE FROM task_limits WHERE task IN erasing;
+DELETE FROM first_model_calls WHERE task IN erasing;
 DELETE FROM action_approvals WHERE task IN erasing;
 DELETE FROM delivery_requirements WHERE task IN erasing;
 DELETE FROM urgent_tasks WHERE task IN erasing;

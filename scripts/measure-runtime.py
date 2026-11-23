@@ -119,7 +119,22 @@ async def audit_receipts(case, task):
             old_receipt["sequence"] > control_seq, "original receipt was not recorded after control"
         )
     accepted = next(e for e in trace if e["kind"] == "accepted")
-    return dispatch[0]["occurred_at_ms"] - accepted["occurred_at_ms"]
+    timing = await task.timing(version=1)
+    check(timing["model_outcome"] == "returned", "first model callback did not return")
+    check(
+        timing["admitted_at_ms"] == accepted["occurred_at_ms"]
+        and timing["dispatched_at_ms"] == dispatch[0]["occurred_at_ms"],
+        "first-dispatch timing disagrees with the committed trace",
+    )
+    return {
+        "accept_to_first_dispatch_ms": timing["dispatched_at_ms"] - timing["admitted_at_ms"],
+        "admission_to_model_ms": timing["model_started_at_ms"] - timing["admitted_at_ms"],
+        "admission_to_worker_ms": timing["worker_started_at_ms"] - timing["admitted_at_ms"],
+        "worker_to_model_ms": timing["model_started_at_ms"] - timing["worker_started_at_ms"],
+        "first_model_elapsed_ms": timing["model_elapsed_ms"],
+        "model_return_to_dispatch_ms": timing["dispatched_at_ms"] - timing["model_finished_at_ms"],
+        "dispatch_to_receipt_ms": timing["observed_at_ms"] - timing["dispatched_at_ms"],
+    }
 
 
 async def mixed_load(database, workers, window, count):
@@ -183,12 +198,13 @@ async def mixed_load(database, workers, window, count):
             for _ in range(window):
                 group.create_task(client())
         duration = elapsed_ms(start)
-        first_dispatch = []
+        stages = {}
         after_ack = []
         before_ack = 0
         operations = set()
         for case, task in finished:
-            first_dispatch.append(await audit_receipts(case, task))
+            for name, value in (await audit_receipts(case, task)).items():
+                stages.setdefault(name, []).append(value)
             operations.update(case.operations.values())
             lag = (case.first_model - case.acknowledged) * 1000
             after_ack.append(max(0, lag))
@@ -199,6 +215,8 @@ async def mixed_load(database, workers, window, count):
             len(operations) == count + len(controls["revise"]),
             "operation ID reused across executions",
         )
+        metrics = await runtime.metrics()
+        check(metrics["tool_calls"] == len(operations), "runtime tool counter disagrees with host")
     return {
         "window": window,
         "tasks": count,
@@ -208,7 +226,8 @@ async def mixed_load(database, workers, window, count):
         "cancelled": len(controls["cancel"]),
         "revised": len(controls["revise"]),
         "tool_calls": len(operations),
-        "accept_to_first_dispatch_ms": distribution(first_dispatch),
+        **{name: distribution(samples) for name, samples in stages.items()},
+        "runtime_metrics": metrics,
         "submit_ack_to_first_model_ms": distribution(after_ack),
         "model_before_ack": before_ack,
         "cancel_ack_ms": distribution(controls["cancel"]),

@@ -77,6 +77,26 @@ CREATE TABLE IF NOT EXISTS follow_ups (
     CHECK ((state='fired' AND task IS NOT NULL) OR (state<>'fired' AND task IS NULL)));
 CREATE INDEX IF NOT EXISTS follow_ups_due ON follow_ups(due_at_ms) WHERE state='scheduled';
 
+CREATE TABLE IF NOT EXISTS task_timers (
+    task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, version BIGINT NOT NULL,
+    timer_key TEXT NOT NULL, due_at_ms BIGINT NOT NULL, elapsed_at_ms BIGINT,
+    PRIMARY KEY(task,version,timer_key));
+CREATE UNIQUE INDEX IF NOT EXISTS task_timers_pending ON task_timers(task,version) WHERE elapsed_at_ms IS NULL;
+CREATE INDEX IF NOT EXISTS task_timers_due ON task_timers(due_at_ms) WHERE elapsed_at_ms IS NULL;
+
+CREATE TABLE IF NOT EXISTS tool_feedback (
+    task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, version BIGINT NOT NULL,
+    feedback TEXT NOT NULL, PRIMARY KEY(task,version));
+
+CREATE TABLE IF NOT EXISTS task_limits (
+    task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    original TEXT NOT NULL, policy TEXT NOT NULL, held TEXT);
+CREATE INDEX IF NOT EXISTS actions_task_id ON actions(task);
+CREATE TABLE IF NOT EXISTS first_model_calls (
+    task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, version BIGINT NOT NULL,
+    worker_started_at_ms BIGINT, started_at_ms BIGINT, finished_at_ms BIGINT, elapsed_ms BIGINT, outcome TEXT,
+    PRIMARY KEY(task,version));
+
 CREATE TABLE IF NOT EXISTS agent_requests (
     child TEXT PRIMARY KEY REFERENCES tasks(id), parent TEXT NOT NULL REFERENCES tasks(id),
     version BIGINT NOT NULL, pending BIGINT NOT NULL, question TEXT NOT NULL);
@@ -106,6 +126,15 @@ CREATE TABLE IF NOT EXISTS background_checks (
 CREATE TABLE IF NOT EXISTS published_findings (
     scope TEXT NOT NULL, finding TEXT NOT NULL, task TEXT NOT NULL REFERENCES tasks(id),
     PRIMARY KEY(scope,finding));
+
+CREATE TABLE IF NOT EXISTS interests (
+    scope TEXT PRIMARY KEY, revision BIGINT NOT NULL, settings TEXT, last_contact_ms BIGINT);
+CREATE TABLE IF NOT EXISTS interest_checks (
+    event_key TEXT PRIMARY KEY REFERENCES follow_ups(event_key) ON DELETE CASCADE,
+    scope TEXT NOT NULL REFERENCES interests(scope) ON DELETE CASCADE, revision BIGINT NOT NULL,
+    decided_at_ms BIGINT, decision TEXT, evidence TEXT, observation_index BIGINT);
+CREATE INDEX IF NOT EXISTS interest_checks_pending ON interest_checks(scope) WHERE decision IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS interest_checks_published ON interest_checks(scope,evidence) WHERE decision='published';
 
 CREATE TABLE IF NOT EXISTS task_plans (
     task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL, revision BIGINT NOT NULL,

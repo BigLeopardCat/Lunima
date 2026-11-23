@@ -10,6 +10,8 @@ Open a scheduler owner with `async with Runtime(model=..., tools=..., sqlite=...
 
 `await runtime.submit(ctx, goal, grants=[...], command_id=...)` returns a `Task` after admission. Save the command ID for retries. Repeating the same submission in the same context returns the existing task. Reusing that ID with a different payload raises `Conflict`. Include the goal version you observed when changing state. A blank command ID raises `ValueError`.
 
+`Runtime(context_policy=ContextPolicy(...), ...)` supplies a bounded `ModelInput["context_items"]` array. A task can grant individual memory topics, its conversation history and specific document collections. Entries reference the current revision and source location. [Cited context and document retrieval](retrieval.md)
+
 ## Controls and intermediate states
 
 - `await task.snapshot()` returns a typed `Snapshot` containing the current version, observations, artifact, and event cursor. A snapshot also includes any plan, collaborators, progress, or reasons for waiting. The model proposes its next decision from this snapshot.

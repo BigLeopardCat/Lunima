@@ -1,7 +1,9 @@
 ﻿param(
     [Parameter(Mandatory)][string]$PreviousSource,
     [Parameter(Mandatory)][string]$PreviousBinary,
-    [string]$Screenshots
+    [string]$Screenshots,
+    [string]$PreviousSdkPython,
+    [string]$Report
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
@@ -173,12 +175,17 @@ try {
     $first = Start-Process -WindowStyle Hidden -FilePath $old -ArgumentList "/S /NS /D=$destination" -PassThru -Wait
     if ($first.ExitCode -ne 0 -or !(Test-Path -LiteralPath $binary)) { throw 'The old version did not install.' }
     $previousVersion = (Get-ItemProperty -LiteralPath $registration).DisplayVersion
+    if ($PreviousSdkPython) {
+        & $PreviousSdkPython (Join-Path $PSScriptRoot 'upgrade-policy.py') (Join-Path $directory 'workspace')
+        if ($LASTEXITCODE -ne 0) { throw 'The baseline wheel could not configure the approval policy.' }
+        $env:LUNIMA_UPGRADE_RUNTIME = '1'
+    }
     # The old executor intentionally outlives the seed process. Wait for node by
     # PID so redirected PowerShell output cannot keep the upgrade waiting for it.
     $seedProcess = Start-Process -WindowStyle Hidden -FilePath (Get-Command node).Source -ArgumentList @(
         ('"' + $probe + '"'), 'seed', ('"' + $binary + '"'), ('"' + $directory + '"')
-    ) -PassThru
-    if (!$seedProcess.WaitForExit(90000) -or $seedProcess.ExitCode -ne 0) { throw 'Could not create old-version data.' }
+    ) -RedirectStandardError (Join-Path $directory 'seed-error.txt') -PassThru
+    if (!$seedProcess.WaitForExit(90000) -or $seedProcess.ExitCode -ne 0) { throw ("Could not create old-version data. " + (Get-Content (Join-Path $directory 'seed-error.txt') -Raw)) }
     $endpointFile = Join-Path $directory 'workspace/endpoint.json'
     $previousPid = (Get-Content -LiteralPath $endpointFile -Raw | ConvertFrom-Json).pid
     $candidate = Get-Process -Id $previousPid
@@ -232,8 +239,20 @@ try {
     & node $probe verify $binary $directory $previousPid
     if ($LASTEXITCODE -ne 0) { throw 'The upgraded application did not restore the previous data.' }
     CheckStartPage $new '修复 Lunima' 'installer-repair'
+    if ($PreviousSdkPython -and $Report) {
+        $result = Get-Content (Join-Path $directory 'runtime-after.json') -Raw | ConvertFrom-Json
+        $result | Add-Member -NotePropertyName previous_version -NotePropertyValue $previousVersion
+        $result | Add-Member -NotePropertyName candidate_version -NotePropertyValue $installed.DisplayVersion
+        $result | Add-Member -NotePropertyName installed_file_version -NotePropertyValue (Get-Item -LiteralPath $binary).VersionInfo.FileVersion
+        $result | Add-Member -NotePropertyName installed_binary_sha256 -NotePropertyValue (Get-FileHash -LiteralPath $binary).Hash.ToLowerInvariant()
+        $installer = Join-Path $repo ("target/release/bundle/nsis/Lunima_" + $installed.DisplayVersion + "_x64-setup.exe")
+        $result | Add-Member -NotePropertyName installer_sha256 -NotePropertyValue (Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+        $result | Add-Member -NotePropertyName old_uninstaller_calls -NotePropertyValue 0
+        $result | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Report -Encoding utf8
+    }
     Write-Output "$previousVersion -> $($installed.DisplayVersion): in-place upgrade replaced the running executor and preserved the draft, selected chat, theme, model profile, QQ configuration and Gmail client."
 } finally {
+    if ($PreviousSdkPython) { Remove-Item Env:LUNIMA_UPGRADE_RUNTIME -ErrorAction SilentlyContinue }
     if ($upgrade -and !$upgrade.HasExited) { $upgrade.Kill(); $upgrade.WaitForExit() }
     if ($previousWorker -and !$previousWorker.HasExited) { $previousWorker.Kill(); $previousWorker.WaitForExit() }
     $uninstaller = Join-Path $destination 'uninstall.exe'
@@ -244,6 +263,15 @@ try {
         Remove-Item -LiteralPath $remembered
     }
     if ($product -match '^LunimaUpgradeQA-[0-9a-f]{32}$' -and (Resolve-Path -LiteralPath $directory).Path -eq [IO.Path]::Combine([IO.Path]::GetTempPath(), $product)) {
-        Remove-Item -LiteralPath $directory -Recurse -Force
+        # WebView2 can release the synthetic profile after the test window has exited.
+        for ($attempt = 0; $attempt -lt 20; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($attempt -eq 19) { Write-Warning "Temporary WebView profile still in use: $directory" }
+                Start-Sleep -Milliseconds 250
+            }
+        }
     }
 }

@@ -20,6 +20,8 @@ use uuid::Uuid;
 
 #[cfg(all(test, windows))]
 mod attachment_test;
+#[cfg(all(test, windows))]
+mod initiative_eval;
 
 #[derive(Serialize, Deserialize)]
 struct Profile {
@@ -468,7 +470,7 @@ impl Provider {
         selection: &Selection,
         messages: &[Message],
         attachments: &[MessageAttachments],
-        mut progress: Option<Progress<'_>>,
+        progress: Option<Progress<'_>>,
         planner: bool,
     ) -> Result<String> {
         let vault = Vault::open(&self.root)?;
@@ -514,6 +516,25 @@ impl Provider {
                 );
             }
         }
+        self.send_completion(
+            &profile,
+            conversation,
+            payload,
+            progress,
+            planner,
+            !attachments.is_empty(),
+        )
+    }
+
+    fn send_completion(
+        &self,
+        profile: &Profile,
+        conversation: &str,
+        mut payload: Completion<'_>,
+        mut progress: Option<Progress<'_>>,
+        planner: bool,
+        has_attachments: bool,
+    ) -> Result<String> {
         let action = if planner { "model.plan" } else { "model.reply" };
         let transport = |level, status| {
             Record::new(Domain::Model, level, Event::ModelTransport)
@@ -597,7 +618,7 @@ impl Provider {
                     }
                 }
             }
-            if !attachments.is_empty() && status.is_client_error() {
+            if has_attachments && status.is_client_error() {
                 reason.push_str("。请确认所选模型支持本轮请求及其中的附件类型。");
             }
             return if status.is_client_error() || status.is_redirection() {

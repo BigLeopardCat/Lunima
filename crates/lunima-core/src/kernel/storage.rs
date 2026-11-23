@@ -249,17 +249,18 @@ impl Db {
             #[cfg(feature = "sqlite")]
             Self::Sqlite(db) => {
                 db.execute_batch(schema)?;
-                for (name, sql_type) in [
-                    ("occurred_at_ms", "BIGINT"),
-                    ("goal_version", "BIGINT"),
-                    ("operation", "TEXT"),
+                for (table, name, sql_type) in [
+                    ("events", "occurred_at_ms", "BIGINT"),
+                    ("events", "goal_version", "BIGINT"),
+                    ("events", "operation", "TEXT"),
+                    ("first_model_calls", "worker_started_at_ms", "BIGINT"),
                 ] {
                     if !tx.exists(
-                        "SELECT 1 FROM pragma_table_info('events') WHERE name=?1",
-                        params![name],
+                        "SELECT 1 FROM pragma_table_info(?1) WHERE name=?2",
+                        params![table, name],
                     )? {
                         db.execute_batch(&format!(
-                            "ALTER TABLE events ADD COLUMN {name} {sql_type}"
+                            "ALTER TABLE {table} ADD COLUMN {name} {sql_type}"
                         ))?;
                     }
                 }
@@ -274,6 +275,7 @@ impl Db {
                 client.batch_execute(&schema)?;
                 client.batch_execute("ALTER TABLE events ADD COLUMN IF NOT EXISTS occurred_at_ms BIGINT,
                     ADD COLUMN IF NOT EXISTS goal_version BIGINT, ADD COLUMN IF NOT EXISTS operation TEXT")?;
+                client.batch_execute("ALTER TABLE first_model_calls ADD COLUMN IF NOT EXISTS worker_started_at_ms BIGINT")?;
                 client.batch_execute("CREATE INDEX IF NOT EXISTS tasks_ready_order ON tasks(rowid) WHERE state IN ('accepted','running')")?;
             }
         }

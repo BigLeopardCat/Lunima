@@ -59,6 +59,18 @@ impl Kernel {
         let active = matches!(state.as_str(), "accepted" | "running" | "waiting");
         let mut steering = None;
         let kind = match &change {
+            Control::SetLimits(limits) => {
+                if !active {
+                    return Err(crate::CommandError::Conflict(
+                        "limits require an active task".into(),
+                    )
+                    .into());
+                }
+                if super::limits::change(&tx, task, limits)? {
+                    state = "running".into();
+                }
+                "execution_limits_changed"
+            }
             Control::Steer { mode, text } => {
                 if !active {
                     return Err(crate::CommandError::Conflict(format!(
@@ -94,10 +106,14 @@ impl Kernel {
                     return Err("goal must not be empty".into());
                 }
                 let withdrew_question = input::withdraw(&tx, task, version)?;
+                let withdrew_limit = super::limits::withdraw_hold(&tx, task)?;
+                let withdrew_timer = super::task_timer::withdraw(&tx, task, version)?;
                 let withdrew_peers = agents::withdraw(&tx, task, version)?;
                 let withdrew_approval = approval::withdraw(&tx, task, version)?;
                 if (delivery::invalidate(&tx, task, version)?
                     || withdrew_question
+                    || withdrew_limit
+                    || withdrew_timer
                     || withdrew_peers
                     || withdrew_approval)
                     && state == "waiting"
@@ -128,6 +144,8 @@ impl Kernel {
                     .into());
                 }
                 state = "cancelled".into();
+                super::limits::withdraw_hold(&tx, task)?;
+                super::task_timer::withdraw(&tx, task, version)?;
                 approval::withdraw(&tx, task, version)?;
                 delivery::invalidate(&tx, task, version)?;
                 input::withdraw(&tx, task, version)?;

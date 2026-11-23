@@ -10,6 +10,8 @@
 
 `await runtime.submit(ctx, goal, grants=[...], command_id=...)` 在提交成功后返回 Task。调用方保存命令编号用于重投。同一上下文的相同提交可重复取得原任务，复用编号发送其他内容会产生 `Conflict`。修改状态时带上所见的目标版本。调用方传入的空白命令编号会产生 `ValueError`。
 
+`Runtime(context_policy=ContextPolicy(...), ...)` 会为模型组装有预算限制的 `ModelInput["context_items"]` 数组。任务可以分别授权记忆主题、当前对话历史和指定文档集合。每项证据均包含当前修订与来源内位置。[带来源的上下文与文档检索](retrieval.zh-CN.md)
+
 ## 控制与阶段状态
 
 - `await task.snapshot()` 返回类型化的 `Snapshot`，包括当前版本、观察、交付结果和事件游标。存在计划、协作者、进展或等待原因时会包含相应字段。模型根据快照返回下一项决定。

@@ -4,12 +4,14 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { callTestExecutor, testWindow, stopTestExecutor } from './webview.mjs'
+import { runtimeFixture } from './upgrade-runtime.mjs'
 
 const [step, binary, directory, previousPid] = process.argv.slice(2)
 assert.ok(['seed', 'verify'].includes(step) && binary && directory)
 const workspace = path.join(directory, 'workspace')
 const desktop = testWindow(binary, directory, workspace)
 const evidence = path.join(directory, 'before.json')
+const runtime = process.env.LUNIMA_UPGRADE_RUNTIME === '1' ? runtimeFixture(directory, workspace) : null
 const before = step === 'verify' ? JSON.parse(await readFile(evidence, 'utf8')) : null
 const apiKey = 'upgrade-test-only'
 const instruction = '本工作区采用简明的检查清单。每次回复都先列出下一步。'
@@ -38,6 +40,7 @@ async function openModelServer(port = 0) {
       let body = ''
       for await (const chunk of req) body += chunk
       const request = JSON.parse(body)
+      if (runtime && await runtime.handle(request, res)) return
       requests.push(request)
       const content = step === 'seed' ? draftMarkdown : followupReply
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -211,6 +214,7 @@ try {
       assert.equal(requests.length, 1)
       assert.equal(requests[0].model, 'saved-model')
       assert.deepEqual(requests[0].messages, [...draftMessages, { role: 'assistant', content: draftMarkdown }, { role: 'user', content: followup }])
+      if (runtime) await runtime.verify()
       console.log('API conversation and draft reply restored. The next turn used the previous API key, model, custom instructions and conversation history.')
     }
   }
@@ -219,6 +223,7 @@ try {
   await button('关闭窗口').click().catch(error => { if (!page.isClosed()) throw error })
   await closed
   if (step === 'seed') {
+    if (runtime) await runtime.seed(models[0].id)
     const pid = await executorPid()
     leaveExecutorForInstaller = true
     console.log(`The closed old window left fixture executor ${pid} running.`)

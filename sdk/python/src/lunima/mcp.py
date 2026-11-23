@@ -6,12 +6,12 @@ import asyncio
 import json
 import math
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from mcp import ClientSession, types
 
-from .contracts import Reconciliation, Tool, ToolCall
+from .contracts import Reconciliation, Tool, ToolCall, ToolDefinition
 from .registry import ToolRegistry
 
 OPERATION_META_KEY = "io.github.bigleopardcat.lunima/operation-id"
@@ -37,6 +37,7 @@ class MCPToolBinding:
     arguments: Callable[[ToolCall], dict[str, Any]] = _json_arguments
     overlap_revisions: bool = False
     reconcile: Callable[[ToolCall], Reconciliation | Awaitable[Reconciliation]] | None = None
+    definition: ToolDefinition | None = None
 
 
 @dataclass(frozen=True)
@@ -136,4 +137,18 @@ async def bind_mcp_tools(
     missing = wanted - listed.keys()
     if missing:
         raise ValueError(f"MCP tools not advertised: {', '.join(sorted(missing))}")
-    return MCPTools(registry, {alias: listed[binding.name] for alias, binding in selected.items()})
+    definitions = {alias: listed[binding.name] for alias, binding in selected.items()}
+    tools = {}
+    for alias, binding in selected.items():
+        remote = definitions[alias]
+        local = binding.definition
+        # A custom mapper may accept plain text or a completely different local schema.
+        if local is None and binding.arguments is _json_arguments:
+            local = ToolDefinition(
+                description=remote.description or remote.name,
+                input_schema=remote.input_schema,
+                effect="unknown",
+                receipt="A successful MCP call returns the server's content and optional structured result.",
+            )
+        tools[alias] = replace(registry[alias], definition=local)
+    return MCPTools(ToolRegistry(tools), definitions)

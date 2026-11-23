@@ -14,7 +14,7 @@ default = ["document-plugins"]
 document-plugins = ["dep:lunima-document-plugin"]
 
 [dependencies]
-lunima-core = { workspace = true, features = ["sqlite"] }
+lunima-core = { workspace = true, features = ["sqlite", "structured-tools"] }
 base64 = "0.22"
 clap.workspace = true
 fs2.workspace = true

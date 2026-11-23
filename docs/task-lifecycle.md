@@ -18,6 +18,10 @@ The default completion policy requires the artifact to match a tool receipt from
 
 A web host passes its verified tenant, subject, conversation and agent as `TaskContext`. Context-aware APIs require the task to match this scope and deduplicate command IDs within it. Concurrent tasks have independent operation IDs and event sequences. Once cancellation commits, new tool dispatch stops. In-flight calls can return. Their late receipts are recorded in the original task's operation history and cannot advance the cancelled task to a new deliverable.
 
+### Execution limits
+
+A host may set a task-wide maximum number of distinct tool operations and an absolute UTC deadline for new model calls and tool dispatches. Core checks the tool budget in the transaction that records dispatch. A held task reports `execution_limit`, releases its worker, and can be cancelled or steered. Limits and spent operations survive a restart or goal change. A host update can restore admission. Receipt reconciliation remains available for in-flight work. [Timing, limits and recovery](../sdk/python/docs/observability.md#limit-new-work-for-a-task)
+
 ### One-time follow-ups
 
 With user authorization, the host calls `schedule_follow_up` with the authenticated `TaskContext`, event source, stable event ID, UTC deadline in Unix milliseconds, goal and tool grants. Successful registration returns `Scheduled`. The tenant, subject, conversation, agent, source and event ID together identify the occurrence. Retrying the same definition returns the current receipt. Changing the time, goal or grants under the same ID produces a conflict.
@@ -25,6 +29,12 @@ With user authorization, the host calls `schedule_follow_up` with the authentica
 The runtime checks the database clock for due occurrences and catches up on overdue registrations at startup. The host can also call `deliver_follow_up` using the original identity. Early delivery still returns `Scheduled`. Once due, one transaction creates a task in the original conversation, preserves the original grants, records `follow_up_fired` and updates the receipt to `Fired { task }`. Concurrent database sessions delivering the same event all obtain the same task ID. Models and tools enter normal task scheduling after the transaction commits. External tool effects are reconciled by operation ID and receipt.
 
 Call `cancel_follow_up` to revoke a pending occurrence. If cancellation commits first, the receipt is `Cancelled` and persists through retries and restarts. If firing commits first, cancellation returns the ID of the task already created. The host can use ordinary task cancellation to stop further actions. Use `follow_up_status` for a read-only lookup. An in-process host can call `Scheduler::wake_follow_ups()` after registration or cancellation to have deadlines reread immediately. Submissions from other processes are also discovered automatically.
+
+### Waiting until a deadline inside a task
+
+Python models return `Decision.wait_until(key, due_at_ms)`, and Rust models return `Decision::WaitUntil`. The deadline uses UTC Unix milliseconds. Core stores the timer and releases the worker slot. Other conversations can continue with a single worker. A due timer resumes the original task, goal version, plan and observations. The next model step can read the elapsed entry in `timers`. Each key identifies one wait in a goal version.
+
+The scheduler checks the database clock and current version while committing the wake-up. Restarting after the deadline records one `timer_elapsed` event. Cancellation and goal revision withdraw the old pending timer. A standalone scheduled follow-up creates its own task, whereas this decision continues a task already in progress. [Rust restart and steering tests](../crates/lunima-core/tests/follow_ups/task_timer.rs)
 
 ### Waiting for user input
 

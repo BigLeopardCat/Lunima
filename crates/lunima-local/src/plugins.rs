@@ -9,6 +9,16 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) const READ: &str = "plugin.read";
 pub(crate) const WRITE: &str = "plugin.write";
+pub use lunima_core::{ToolDefinition, ToolEffect};
+
+#[derive(Debug)]
+pub(crate) struct InvalidArguments(pub Vec<lunima_core::FieldIssue>);
+impl std::fmt::Display for InvalidArguments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("plugin arguments do not match the operation definition")
+    }
+}
+impl std::error::Error for InvalidArguments {}
 
 /// The host classifies each operation and rechecks the captured configuration revision at dispatch.
 /// Descriptions, receipts, and errors can reach the model. Keep credentials in the plugin.
@@ -18,6 +28,9 @@ pub trait WorkspacePlugin: Send + Sync {
     fn active_revision(&self) -> Result<Option<String>>;
     fn operations(&self) -> Vec<&'static str>;
     fn describe(&self, operation: &str) -> Result<Value>;
+    fn definition(&self, _operation: &str) -> Option<ToolDefinition> {
+        None
+    }
     fn is_write(&self, operation: &str, arguments: &Value) -> Result<bool>;
     /// Use the stable Core operation ID for provider-side idempotency or correlation.
     /// Return a Rejected error only when no external effect can have occurred.
@@ -165,6 +178,12 @@ pub(crate) fn propose(
     if !plugin.operations().contains(&operation.as_str()) {
         return Err("插件未注册此操作。".into());
     }
+    if let (Some(value), Some(definition)) = (&arguments, plugin.definition(&operation)) {
+        let issues = lunima_core::CompiledTool::new(definition)?.validate(&value.to_string());
+        if !issues.is_empty() {
+            return Err(InvalidArguments(issues).into());
+        }
+    }
     let tool = match &arguments {
         Some(value) if plugin.is_write(&operation, value)? => WRITE,
         Some(_) => READ,
@@ -214,7 +233,11 @@ pub(crate) fn execute(
         return Err(Rejected("插件配置或授权已变更，请重新发起操作。".into()).into());
     }
     let Some(arguments) = input.arguments else {
-        return Ok(plugin.describe(&input.operation)?.to_string());
+        let mut description = plugin.describe(&input.operation)?;
+        if let Some(definition) = plugin.definition(&input.operation) {
+            description["contract"] = serde_json::to_value(definition)?;
+        }
+        return Ok(description.to_string());
     };
     let write = plugin
         .is_write(&input.operation, &arguments)

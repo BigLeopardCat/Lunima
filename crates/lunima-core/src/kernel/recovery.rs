@@ -181,9 +181,11 @@ impl Kernel {
     }
 }
 
-fn resume_after_review(tx: &Transaction<'_>, id: &str) -> Result<()> {
+pub(super) fn resume_after_review(tx: &Transaction<'_>, id: &str) -> Result<()> {
     tx.execute("UPDATE tasks SET state='running',problem=NULL WHERE id=?1 AND state='waiting'
         AND NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=?1)
+        AND NOT EXISTS (SELECT 1 FROM task_limits WHERE task=?1 AND held IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM task_timers WHERE task=?1 AND version=tasks.version AND elapsed_at_ms IS NULL)
         AND NOT EXISTS (SELECT 1 FROM agent_requests WHERE parent=?1 AND version=tasks.version AND pending=1)
         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=?1 AND d.version=tasks.version
                         AND d.required=1 AND d.state IN ('pending','declined'))

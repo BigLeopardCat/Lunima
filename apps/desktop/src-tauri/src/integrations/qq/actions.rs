@@ -1,5 +1,9 @@
 use super::{Vault, plugin};
-use lunima_local::{Result, chat::Rejected, plugins::WorkspacePlugin};
+use lunima_local::{
+    Result,
+    chat::Rejected,
+    plugins::{ToolDefinition, ToolEffect, WorkspacePlugin},
+};
 use lunima_qq_plugin::{
     MediaFileType, Operation, QqClient, QqReceipt, QqReply, QqTarget, operation, operations,
 };
@@ -205,6 +209,48 @@ impl WorkspacePlugin for QqOperations {
         )
     }
 
+    fn definition(&self, name: &str) -> Option<ToolDefinition> {
+        let op = operation(name)?;
+        let mut properties = serde_json::Map::new();
+        let mut required = Vec::new();
+        for (group, fields) in [
+            ("path", op.path_fields),
+            ("query", op.query_fields),
+            ("body", op.body_fields),
+        ] {
+            if fields.is_empty() {
+                continue;
+            }
+            let members = fields
+                .iter()
+                .map(|key| {
+                    let schema = match (group, *key) {
+                        ("path", _) | ("body", "content") => json!({"type":"string"}),
+                        ("body", "msg_type" | "msg_seq") => json!({"type":"integer"}),
+                        _ => json!({}),
+                    };
+                    ((*key).to_owned(), schema)
+                })
+                .collect::<serde_json::Map<_, _>>();
+            let mut shape =
+                json!({"type":"object","properties":members,"additionalProperties":false});
+            if group == "path" {
+                shape["required"] = json!(fields);
+                required.push(group);
+            }
+            if group == "body" && matches!(name, "c2c.send" | "group.send") {
+                required.push(group);
+            }
+            properties.insert(group.to_owned(), shape);
+        }
+        Some(ToolDefinition {
+            description: op.summary.into(),
+            input_schema: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+            effect: if op.is_write() { ToolEffect::Write } else { ToolEffect::Read },
+            receipt: "The operation returns the QQ API response for this route. A confirmed send includes its provider receipt.".into(),
+        })
+    }
+
     fn is_write(&self, name: &str, arguments: &Value) -> Result<bool> {
         if plugin::mailbox::OPERATIONS.contains(&name) {
             plugin::mailbox::validate(name, arguments)?;
@@ -253,6 +299,33 @@ impl WorkspacePlugin for QqOperations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_description_and_local_checks_agree_on_the_nested_message() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let host = QqOperations::new(dir.path().into());
+        let definition = host.definition("c2c.send").expect("registered route");
+        assert_eq!(definition.effect, ToolEffect::Write);
+        assert_eq!(
+            definition.input_schema["properties"]["path"]["required"],
+            json!(["user_openid"])
+        );
+        assert!(
+            definition.input_schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("body"))
+        );
+        assert!(
+            host.is_write("c2c.send", &json!({"user_openid":"test","content":"hello"}))
+                .is_err()
+        );
+        assert!(host.is_write(
+            "c2c.send",
+            &json!({"path":{"user_openid":"test"},"body":{"msg_type":0,"content":"hello"}})
+        )?);
+        Ok(())
+    }
 
     #[test]
     fn media_proposals_accept_only_staged_ids_and_scoped_destinations() -> Result<()> {

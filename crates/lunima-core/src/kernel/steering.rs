@@ -60,6 +60,8 @@ pub(super) fn apply(
         }
     };
     input::withdraw(tx, task, version)?;
+    super::limits::withdraw_hold(tx, task)?;
+    super::task_timer::withdraw(tx, task, version)?;
     approval::withdraw(tx, task, version)?;
     let required = delivery::requirement(tx, task, version)?;
     delivery::invalidate(tx, task, version)?;
