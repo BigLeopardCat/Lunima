@@ -178,10 +178,17 @@ impl WorkspacePlugin for QqOperations {
     }
 
     fn operations(&self) -> Vec<&'static str> {
-        operations().iter().map(|op| op.name).chain(MEDIA).collect()
+        plugin::mailbox::OPERATIONS
+            .into_iter()
+            .chain(operations().iter().map(|op| op.name))
+            .chain(MEDIA)
+            .collect()
     }
 
     fn describe(&self, name: &str) -> Result<Value> {
+        if plugin::mailbox::OPERATIONS.contains(&name) {
+            return Ok(plugin::mailbox::describe(name));
+        }
         let example = match name {
             "media.staged" => json!({}),
             "media.upload_file" => {
@@ -199,6 +206,10 @@ impl WorkspacePlugin for QqOperations {
     }
 
     fn is_write(&self, name: &str, arguments: &Value) -> Result<bool> {
+        if plugin::mailbox::OPERATIONS.contains(&name) {
+            plugin::mailbox::validate(name, arguments)?;
+            return Ok(false);
+        }
         if MEDIA.contains(&name) {
             return Ok(!matches!(Media::parse(name, arguments)?, Media::Staged {}));
         }
@@ -214,6 +225,10 @@ impl WorkspacePlugin for QqOperations {
         name: &str,
         arguments: Value,
     ) -> Result<String> {
+        if plugin::mailbox::OPERATIONS.contains(&name) {
+            return plugin::mailbox::execute(&self.root, revision, name, &arguments)
+                .map_err(|error| Rejected(error.to_string()).into());
+        }
         // Authorization failures happen before the network callback. A lost QQ receipt must stay unknown.
         let mut dispatched = false;
         let result = plugin::with_native_client(&self.root, revision, |client| {

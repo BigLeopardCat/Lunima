@@ -61,8 +61,24 @@ pub enum Choice {
     Decline,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConversationAction {
+    Pin,
+    Unpin,
+    Archive,
+    Restore,
+    Delete,
+}
+
 #[derive(Subcommand, Serialize, Deserialize)]
 pub enum ClientCommand {
+    /// Organize or permanently erase the entire desktop conversation containing this task.
+    ManageConversation {
+        task: String,
+        #[arg(value_enum)]
+        action: ConversationAction,
+    },
     /// Send a turn using a model configured in the desktop host.
     Chat {
         #[arg(long)]
@@ -277,6 +293,8 @@ pub struct MemoryTarget {
 #[derive(Serialize, Deserialize)]
 pub struct Endpoint {
     #[serde(default)]
+    pub supports_conversation_management: bool,
+    #[serde(default)]
     pub api_models_only: bool,
     pub address: String,
     pub token: String,
@@ -320,6 +338,11 @@ pub const OLD_EXECUTOR: &str = "此工作区由旧版或示例执行进程占用
 
 pub fn desktop_call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
     let endpoint = endpoint(root)?;
+    if matches!(command, ClientCommand::ManageConversation { .. })
+        && (!endpoint.api_models_only || !endpoint.supports_conversation_management)
+    {
+        return Err("请在现有任务结束后重启新版 Lunima 后台执行器，再管理会话。".into());
+    }
     if !endpoint.api_models_only
         && !matches!(
             &command,
@@ -385,6 +408,26 @@ fn call_endpoint(endpoint: Endpoint, command: ClientCommand) -> Result<serde_jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_api_executor_requires_restart_for_conversation_management() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("endpoint.json"),
+            br#"{"address":"unused","token":"test","api_models_only":true}"#,
+        )?;
+        let command = ClientCommand::ManageConversation {
+            task: "original".into(),
+            action: ConversationAction::Delete,
+        };
+        assert!(
+            desktop_call(root.path(), command)
+                .unwrap_err()
+                .to_string()
+                .contains("重启")
+        );
+        Ok(())
+    }
 
     #[test]
     fn older_executor_cannot_silently_drop_attachment_ids() -> Result<()> {

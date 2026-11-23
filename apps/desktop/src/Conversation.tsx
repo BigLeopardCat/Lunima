@@ -3,7 +3,7 @@ import { FileText, FolderOutput } from 'lucide-react'
 import { waitingReceipts } from './conversationInput'
 
 export interface Actions {
-  preview(): void; read(shared: boolean): void; evidence(name: string): void; select(id: string): void
+  preview(): void; read(shared: boolean): void; evidence(name: string): void; select(id: string): void; canOpen(id: string): boolean
 }
 
 export function DeliveryCard({ proposal, task, actions }: {
@@ -19,8 +19,8 @@ export function DeliveryCard({ proposal, task, actions }: {
       <button className="link" onClick={actions.preview}>查看原请求全文</button></>}
     {approved && <div className="card-actions">
       {proposal.result && <button onClick={() => actions.read(true)}>打开共享副本</button>}
-      {proposal.executor && proposal.executor !== task.id && <button className="quiet" onClick={() => actions.select(proposal.executor!)}>查看分享任务</button>}
-      {proposal.task !== task.id && <button className="quiet" onClick={() => actions.select(proposal.task)}>查看原委托</button>}
+      {proposal.executor && proposal.executor !== task.id && actions.canOpen(proposal.executor) && <button className="quiet" onClick={() => actions.select(proposal.executor!)}>查看分享任务</button>}
+      {proposal.task !== task.id && actions.canOpen(proposal.task) && <button className="quiet" onClick={() => actions.select(proposal.task)}>查看原委托</button>}
     </div>}
   </section>
 }

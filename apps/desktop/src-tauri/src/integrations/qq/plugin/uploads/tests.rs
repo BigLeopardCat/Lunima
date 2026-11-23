@@ -1,4 +1,4 @@
-use super::super::{CONFIG, Config, Kind, native_epoch, with_native_client};
+use super::super::{CONFIG, Config, Kind, PrivateReplies, Store, native_epoch, with_native_client};
 use super::*;
 use crate::integrations::{self, Action, Activities};
 use serde_json::json;
@@ -15,6 +15,7 @@ fn seed(root: &Path) -> Result<String> {
             enabled: true,
             subscriptions: vec![Kind::C2c],
             scopes: Vec::new(),
+            private_replies: PrivateReplies::All,
             profile: None,
             model: None,
             allow_images: false,
@@ -30,7 +31,9 @@ fn seed(root: &Path) -> Result<String> {
 fn qq_media_webview_fixture() -> Result<()> {
     let root = std::env::var_os("LUNIMA_QQ_MEDIA_TEST_ROOT")
         .ok_or("missing QQ media fixture workspace")?;
-    seed(Path::new(&root))?;
+    let root = Path::new(&root);
+    let epoch = Uuid::parse_str(&seed(root)?)?;
+    Store::open(root)?.set_status(epoch, "connected", None)?;
     Ok(())
 }
 

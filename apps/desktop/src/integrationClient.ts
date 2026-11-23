@@ -11,10 +11,15 @@ export type QqRecentEvent = { kind: string; event_id: string | null; received_at
 export type QqScope = { kind: QqEvent; id: string }
 export type QqUpload = { id: string; name: string; size_bytes: number; expires_at: number }
 export type QqConnectionState = 'disabled' | 'starting' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+export type QqPrivateReplies = 'all' | 'selected'
+export type QqReplyState = 'disabled' | 'model_required' | 'model_unavailable' | 'awaiting_scope' | 'ready'
+export type QqPrivateEventState = 'queued' | 'duplicate' | 'scope_denied' | 'model_required' | 'model_unavailable' | 'malformed' | 'unsupported_message' | 'queue_full' | 'legacy_ignored'
 export interface QqConfiguration {
   app_id: string; verified_at: number | null; enabled: boolean; profile: string | null; model: string | null
   scopes: QqScope[]; subscriptions: QqEvent[]; allow_images: boolean; event_intents: QqEventIntent[]; recent_events: QqRecentEvent[]
   state: QqConnectionState; detail: string | null; updated_at: number | null
+  private_replies: QqPrivateReplies; reply_state: QqReplyState
+  last_private_event: { state: QqPrivateEventState; received_at: number } | null
   targets: QqScope[]; uploads: QqUpload[]; upload_revision: string | null
 }
 export type QqCommand =
@@ -22,7 +27,8 @@ export type QqCommand =
   | { action: 'set_qq_enabled'; enabled: boolean }
   | { action: 'stage_qq_media'; name: string; data: string; revision: string }
   | { action: 'remove_qq_media'; id: string }
-  | { action: 'save_qq'; app_id: string; secret: string | null; profile: string | null; model: string | null; scopes: QqScope[]; subscriptions: QqEvent[]; allow_images: boolean; event_intents: QqEventIntent[] }
+  | { action: 'save_qq'; app_id: string; secret: string | null; profile: string | null; model: string | null; private_replies: QqPrivateReplies;
+    scopes?: QqScope[]; subscriptions?: QqEvent[]; allow_images?: boolean; event_intents?: QqEventIntent[] }
   | { action: 'disconnect'; provider: 'qq' }
 export interface Connections {
   instructions: { text: string; revision: string | null; default_text: string }

@@ -88,6 +88,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             "supports_collaboration": endpoint.api_models_only && endpoint.supports_collaboration,
             "supports_attachments": endpoint.api_models_only && endpoint.supports_attachments,
             "supports_steering": endpoint.api_models_only && endpoint.supports_steering,
+            "supports_conversation_management": endpoint.api_models_only && endpoint.supports_conversation_management,
         }))
     })
     .await
@@ -176,6 +177,23 @@ fn run() -> Result<()> {
             };
             let presence = notifications::WindowPresence::new(&root)?;
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                {
+                    use windows_sys::Win32::Graphics::Dwm::{
+                        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
+                    };
+                    let color: u32 = DWMWA_COLOR_NONE;
+                    // Windows 11 draws an accent frame even on an undecorated window.
+                    // Older systems use the shadow-free frame in the Tauri window configuration.
+                    unsafe {
+                        DwmSetWindowAttribute(
+                            window.hwnd()?.0,
+                            DWMWA_BORDER_COLOR as u32,
+                            (&raw const color).cast(),
+                            std::mem::size_of_val(&color) as u32,
+                        );
+                    }
+                }
                 presence.focused(window.is_focused().unwrap_or(false));
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::Focused(focused) = event {

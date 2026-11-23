@@ -22,7 +22,9 @@ use std::{
     time::Duration,
 };
 
+mod conversations;
 mod external_chat;
+use conversations::Conversations;
 pub use external_chat::{ExternalChats, ExternalConversation};
 
 pub fn serve_demo(
@@ -110,8 +112,10 @@ fn serve(
         .set(scheduler.clone())
         .map_err(|_| "executor was already attached")?;
     let mut kernel = Kernel::session(&database)?;
+    let mut conversations = Conversations::start(root)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = Endpoint {
+        supports_conversation_management: api_only,
         api_models_only: api_only,
         supports_memory: true,
         supports_steering: true,
@@ -137,10 +141,10 @@ fn serve(
     let (watch_tx, watch_rx) = mpsc::sync_channel::<(TcpStream, Option<i64>)>(8);
     let watch_rx = Arc::new(Mutex::new(watch_rx));
     for _ in 0..4 {
-        let (rx, scheduler, mut_session) = (
+        let (rx, scheduler, conversations) = (
             watch_rx.clone(),
             scheduler.clone(),
-            Kernel::session(&database)?,
+            Conversations::connect(root)?,
         );
         std::thread::spawn(move || {
             loop {
@@ -148,12 +152,7 @@ fn serve(
                 let Ok((mut socket, after)) = message else {
                     break;
                 };
-                let cursor = match after {
-                    Some(last) => {
-                        scheduler.wait_for_change(&mut_session, last, Duration::from_secs(3))
-                    }
-                    None => mut_session.change_cursor(),
-                };
+                let cursor = conversations.watch(&scheduler, after);
                 respond(&mut socket, cursor.map(|c| serde_json::json!(c)));
             }
         });
@@ -176,7 +175,9 @@ fn serve(
                     }
                     result => respond(
                         &mut stream,
-                        result.and_then(|cmd| handle(cmd, &mut kernel, &host, &scheduler)),
+                        result.and_then(|cmd| {
+                            handle(cmd, &mut kernel, &host, &scheduler, &mut conversations)
+                        }),
                     ),
                 }
             }
@@ -265,6 +266,7 @@ fn handle(
     kernel: &mut Kernel,
     host: &LocalTools,
     scheduler: &Scheduler,
+    conversations: &mut Conversations,
 ) -> Result<serde_json::Value> {
     if host.provider().is_some() {
         match &command {
@@ -287,6 +289,12 @@ fn handle(
     }
     let (target, change) = match command {
         ClientCommand::Watch { .. } => unreachable!("handled by the event listeners"),
+        ClientCommand::ManageConversation { task, action } => {
+            if host.provider().is_none() {
+                return Err("请在桌面工作区管理对话。".into());
+            }
+            return conversations.manage(&host.root, scheduler, &task, action);
+        }
         ClientCommand::Inbox { before } => {
             return Ok(serde_json::to_value(kernel.inbox_for_subject(
                 chat::TENANT,
@@ -555,7 +563,7 @@ fn handle(
             )
         }
         ClientCommand::Refresh { after, task } => {
-            let cursor = kernel.change_cursor()?;
+            let cursor = conversations.cursor()?;
             if after == Some(cursor) {
                 return Ok(serde_json::json!({ "cursor": cursor }));
             }
@@ -594,7 +602,7 @@ fn handle(
             }
             let inbox = kernel.inbox_for_subject(chat::TENANT, chat::SUBJECT, None, 100)?;
             return Ok(
-                serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns,"inbox":inbox }),
+                serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns,"inbox":inbox,"conversations":conversations.flags(&tasks)? }),
             );
         }
         ClientCommand::List => {

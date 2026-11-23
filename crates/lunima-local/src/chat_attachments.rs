@@ -48,9 +48,32 @@ fn open(root: &Path) -> Result<Connection> {
             excerpt TEXT,
             image BLOB,
             CHECK ((excerpt IS NULL) != (image IS NULL))
-        )",
+        );
+        CREATE TABLE IF NOT EXISTS retired_attachment_rooms (
+            tenant TEXT NOT NULL, subject TEXT NOT NULL, conversation TEXT NOT NULL,
+            PRIMARY KEY(tenant,subject,conversation));
+        CREATE TRIGGER IF NOT EXISTS reject_retired_attachment_room BEFORE INSERT ON chat_attachments
+        WHEN EXISTS (SELECT 1 FROM retired_attachment_rooms WHERE tenant=NEW.tenant
+            AND subject=NEW.subject AND conversation=NEW.conversation)
+        BEGIN SELECT RAISE(ABORT,'这场对话已删除，无法添加附件。'); END;",
     )?;
     Ok(db)
+}
+
+pub(crate) fn erase_conversation(root: &Path, room: &str) -> Result<()> {
+    let mut db = open(root)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let scope = params![crate::chat::TENANT, crate::chat::SUBJECT, room];
+    tx.execute(
+        "INSERT OR IGNORE INTO retired_attachment_rooms VALUES(?1,?2,?3)",
+        scope,
+    )?;
+    tx.execute(
+        "DELETE FROM chat_attachments WHERE tenant=?1 AND subject=?2 AND conversation=?3",
+        scope,
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn stage(root: &Path, conversation: &str, name: &str, data: &str) -> Result<AttachmentRef> {

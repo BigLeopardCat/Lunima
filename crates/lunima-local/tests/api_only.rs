@@ -21,6 +21,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "api_only/conversations.rs"]
+mod conversations;
+
 struct EchoApi;
 
 struct FixturePlugin {
@@ -114,6 +117,9 @@ impl ChatProvider for EchoApi {
                 .iter()
                 .all(|message| !message.content.contains("must-stay-local"))
         );
+        if let Some(answer) = conversations::model_response(&messages.last().unwrap().content)? {
+            return Ok(answer);
+        }
         if let Ok(state) = serde_json::from_str::<Value>(&messages.last().unwrap().content) {
             let goal = state["goal"].as_str().unwrap_or_default();
             if matches!(goal, "use both plugins" | "use independent plugin alone") {

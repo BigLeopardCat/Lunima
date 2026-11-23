@@ -74,6 +74,7 @@ fn relay(root: &Path, store: &Store, vault: &Vault, chats: &ExternalChats) {
         if last_upload_cleanup.is_none_or(|then: Instant| then.elapsed() >= Duration::from_secs(60))
         {
             let _ = uploads::clear_expired(root);
+            let _ = super::mailbox::expire(root);
             last_upload_cleanup = Some(Instant::now());
         }
         if let Some(existing) = &gateway
@@ -239,11 +240,21 @@ fn checkpoint(
     Ok(())
 }
 
-fn accept(root: &Path, vault: &Vault, store: &Store, epoch: Uuid, event: &Event) -> Result<()> {
+pub(super) fn accept(
+    root: &Path,
+    vault: &Vault,
+    store: &Store,
+    epoch: Uuid,
+    event: &Event,
+) -> Result<()> {
     let _permission = permission_lock(root, false)?;
     let Some(config) = current(vault)?.filter(|config| config.epoch == epoch) else {
         return Ok(());
     };
+    let private = event.kind == "C2C_MESSAGE_CREATE";
+    if private && !config.subscriptions.contains(&Kind::C2c) {
+        return Ok(());
+    }
     let message = event.message();
     if message.is_none()
         || matches!(
@@ -251,6 +262,9 @@ fn accept(root: &Path, vault: &Vault, store: &Store, epoch: Uuid, event: &Event)
             "MESSAGE_CREATE" | "GROUP_MESSAGE_CREATE"
         )
     {
+        if private {
+            return store.private_event(epoch, "malformed");
+        }
         return record_event(store, &config, event);
     }
     let message = message.unwrap();
@@ -266,9 +280,9 @@ fn accept(root: &Path, vault: &Vault, store: &Store, epoch: Uuid, event: &Event)
     if !scope.valid() || !config.subscriptions.contains(&scope.kind) {
         return Ok(());
     }
+    let scope_allowed = config.authorize(&scope);
     let mut text = String::new();
-    let mut media = None;
-    if config.authorize(&scope) {
+    if scope_allowed {
         text = message.content.trim().to_owned();
         let descriptions = media::descriptions(&message.attachments);
         if !descriptions.is_empty() {
@@ -277,11 +291,19 @@ fn accept(root: &Path, vault: &Vault, store: &Store, epoch: Uuid, event: &Event)
             }
             text.push_str(&format!("[QQ 附件 {}]", descriptions.join("、")));
         }
-        if config.allow_images && !text.is_empty() && text.len() <= 24_000 {
-            media = media::seal(&message.attachments)?;
-        }
     }
-    let authorized_text = (!text.is_empty() && text.len() <= 24_000).then_some(text.as_str());
+    let archive_text = (!text.is_empty() && text.len() <= 24_000).then_some(text.as_str());
+    let ignored_reason = if scope_allowed {
+        config.model_problem(vault)
+    } else {
+        Some("scope_denied")
+    };
+    let authorized_text = archive_text.filter(|_| ignored_reason.is_none());
+    let media = if config.allow_images && authorized_text.is_some() {
+        media::seal(&message.attachments)?
+    } else {
+        None
+    };
     let window = if scope.kind == Kind::Group {
         3600
     } else {
@@ -293,8 +315,10 @@ fn accept(root: &Path, vault: &Vault, store: &Store, epoch: Uuid, event: &Event)
         message: &message.message_id,
         epoch,
         text: authorized_text,
+        archive_text,
         media: media.as_deref(),
         expires_at: now() + window,
+        ignored_reason: ignored_reason.unwrap_or("unsupported_message"),
     })
 }
 
@@ -396,6 +420,9 @@ fn advance(
         if let Some(task) = chat.submitted_task(&command_id(&job))? {
             return store.submitted(job.number, &task);
         }
+        if config.model_problem(vault).is_some() {
+            return retire(store, chats, &job, "model_failed");
+        }
         if job.media.is_some() {
             return spawn_media(root, chats, gateway.epoch, job, workers);
         }
@@ -472,11 +499,15 @@ fn fetch_and_submit(root: &Path, chats: &ExternalChats, epoch: Uuid, job: &Job) 
     )
     .unwrap_or_default();
     let _permission = permission_lock(root, false)?;
-    let Some(config) = permitted(&Vault::open(root)?, epoch, job)? else {
+    let vault = Vault::open(root)?;
+    let Some(config) = permitted(&vault, epoch, job)? else {
         return Ok(());
     };
     if !config.allow_images || now() >= job.expires_at {
         return Ok(());
+    }
+    if config.model_problem(&vault).is_some() {
+        return retire(&Store::open(root)?, chats, job, "model_failed");
     }
     let chat = conversation(chats, job)?;
     let mut attachments = Vec::new();
@@ -587,6 +618,15 @@ fn dispatch(
         let result = send(&job.scope.target(), &part.content, reply);
         let (state, receipt) = delivery_status(&result);
         store.finish_part(job.number, part.sequence, state, receipt)?;
+        if state == "sent" {
+            // Retention of a reply excerpt must not change the provider's durable receipt.
+            let _ = super::mailbox::record_sent_part(
+                store.connection(),
+                job.number,
+                part.sequence,
+                &part.content,
+            );
+        }
         if state != "sent" {
             return store.finish(job.number, state);
         }

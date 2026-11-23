@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { Bell, ChevronRight, MessageSquare, MessagesSquare, Settings, SquarePen } from 'lucide-react'
+import { Bell, ChevronRight, Settings, SquarePen } from 'lucide-react'
 import WindowBar from './WindowBar'
 import ConversationSearch from './ConversationSearch'
-import { chatRoom, labels, modelForTurn, request, source, title, type Command, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary } from './client'
+import ConversationHistory from './ConversationHistory'
+import { chatRoom, conversationKey, labels, modelForTurn, request, source, title, type Command, type ConversationAction, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary } from './client'
 import { inputAddress, routeMessage } from './conversationInput'
 import Composer from './Composer'
 import { Conversation, type Actions } from './Conversation'
@@ -21,7 +22,9 @@ export default function App() {
   const work = useWorkspace()
   const task = work.selected
   const originalModel = modelForTurn(task)
-  const archived = Boolean(task && (work.info?.supports_chat === false || !chatRoom(task) || !originalModel))
+  const historical = Boolean(task && (work.info?.supports_chat === false || !chatRoom(task) || !originalModel))
+  const archived = Boolean(task && work.conversations?.[conversationKey(task)]?.archived)
+  const readOnly = historical || archived
   const openInput = !archived && task?.state === 'waiting' ? task.input_requests?.find(r => r.state === 'pending') : undefined
   const [rail, setRail] = useState(() => window.innerWidth >= 720)
   const [searching, setSearching] = useState(false)
@@ -59,13 +62,13 @@ export default function App() {
   // A new draft can adopt a configured default. Existing conversations keep their known provider.
   const preference = generating && originalChoice ? originalChoice : pinned && pinned !== 'fixed' ? pinned :
     originalChoice ?? (!task ? defaultChoice : undefined)
-  const activeProfile = !archived ? available.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
+  const activeProfile = !readOnly ? available.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
   const modelId = activeProfile?.models.find(m => JSON.stringify([activeProfile.id, m]) === preference)
   const selectedModel = activeProfile && modelId ? JSON.stringify([activeProfile.id, modelId]) : ''
   const rooms = useMemo(() => {
     const entries = new Map<string, Summary>()
     for (const row of work.tasks) {
-      const key = chatRoom(row) ?? row.id
+      const key = conversationKey(row)
       const latest = entries.get(key)
       if (latest) latest.goal = row.goal
       else entries.set(key, { ...row })
@@ -73,6 +76,7 @@ export default function App() {
     return [...entries.values()]
   }, [work.tasks])
   const roomTitle = room ? rooms.find(r => chatRoom(r) === room)?.goal : undefined
+  const visibleTasks = useMemo(() => new Set(work.tasks.map(row => row.id)), [work.tasks])
   const turns = useMemo(() => work.turns.map(turn => {
     const local = acknowledged[turn.id]?.filter(receipt => !turn.steering?.some(saved => saved.version === receipt.version))
     if (!local?.length) return turn
@@ -110,12 +114,13 @@ export default function App() {
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !event.isComposing && !doc && !settings && !activity && !busy) {
+        if (!searching && document.querySelector('dialog[open]')) return
         event.preventDefault(); setSearching(open => !open)
       }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [doc, settings, activity, busy])
+  }, [doc, settings, activity, busy, searching])
 
   useEffect(() => {
     if (follow.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight
@@ -124,6 +129,32 @@ export default function App() {
     setDoc(null); setNotice(''); setFeedback(''); follow.current = true
     work.select(id)
     if (window.innerWidth < 720) setRail(false)
+  }
+  async function manageConversation(row: Summary, action: ConversationAction) {
+    await request({ ManageConversation: { task: row.id, action } })
+    const key = conversationKey(row)
+    if (action === 'delete') {
+      const ids = work.tasks.filter(item => conversationKey(item) === key).map(item => item.id)
+      setDrafts(current => { const next = new Map(current); next.delete(key); return next })
+      retries.current.delete(key)
+      setAcknowledged(current => {
+        const next = { ...current }
+        for (const id of ids) delete next[id]
+        return next
+      })
+      setPreferences(current => {
+        if (!(key in current)) return current
+        const next = { ...current }
+        delete next[key]
+        if (store) localStorage.setItem(store, JSON.stringify(next))
+        return next
+      })
+    }
+    const current = work.tasks.find(item => item.id === activeId.current)
+    if ((action === 'delete' || action === 'archive') && current && conversationKey(current) === key) {
+      choose(rooms.find(item => conversationKey(item) !== key && !work.conversations?.[conversationKey(item)]?.archived)?.id ?? null)
+    }
+    work.reload(true)
   }
   async function mutate<Result extends { task: string } | Snapshot>(key: string, make: (id: string) => Command | Promise<Command>,
     submitted = false, received?: (result: Result) => void) {
@@ -185,7 +216,7 @@ export default function App() {
     }
   }
   async function send() {
-    if (!work.info || busy || loading || archived) return
+    if (!work.info || busy || loading || readOnly) return
     const { text, collaboration } = draft
     if (!text.trim() && !draft.attachments.length) return
     if (expired) {
@@ -267,14 +298,12 @@ export default function App() {
           path: (shared ? task.delivery?.result : task.observations.find(o => o.action.tool === 'draft.save')?.output) ?? '' })
       } catch (e) { setNotice(String(e)) }
     },
-    evidence: showSource, select: choose, preview: previewDelivery,
+    evidence: showSource, select: choose, canOpen: id => visibleTasks.has(id), preview: previewDelivery,
   }
   return <div className="workbench">
-    <WindowBar search={() => { if (!busy) setSearching(true) }} error={setNotice}/>
+    <WindowBar rail={rail} toggleRail={() => setRail(open => !open)} search={() => { if (!busy) setSearching(true) }} error={setNotice}/>
     <div className={'shell' + (rail ? ' rail-open' : '')}>
     <nav className="activity-bar" aria-label="活动栏">
-      <button type="button" title="会话列表" aria-label="会话列表" aria-expanded={rail} aria-controls="conversation-list"
-        onClick={() => setRail(open => !open)}><MessagesSquare size={20}/></button>
       {work.info?.supports_collaboration && <button className="activity-inbox" type="button" aria-label="通知与跟进" title="通知与跟进"
         aria-haspopup="dialog" onClick={()=>setActivity(true)}><Bell size={19}/>{work.inbox.some(n=>!n.read) && <i aria-label="有未读通知"/>}</button>}
       <button type="button" className="settings-entry" title="设置" aria-label="设置" aria-haspopup="dialog"
@@ -283,12 +312,9 @@ export default function App() {
     {rail && <button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>}
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
-        <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || archived}/>
-        <h2 className="rail-label">最近对话</h2>
-        <nav aria-label="最近对话">{rooms.length === 0 ? <small className="no-history">还没有对话</small> : rooms.map(t =>
-          <button key={t.id} className={'history' + (work.id === t.id || (room && chatRoom(t) === room) ? ' selected' : '')} aria-current={work.id === t.id || (room && chatRoom(t) === room) ? 'page' : undefined}
-            onClick={() => choose(t.id)} disabled={busy}><MessageSquare size={15}/><span>{chatRoom(t) ? t.goal : title(t.goal)}</span>
-              {t.state === 'waiting' && <i className="waiting-dot" title="等待回应"/>}</button>)}</nav>
+        <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || readOnly}/>
+        <ConversationHistory rooms={rooms} index={work.info?.supports_conversation_management ? work.conversations : undefined} selected={room ?? work.id ?? undefined}
+          disabled={busy} choose={choose} manage={manageConversation}/>
         <footer className="sidebar-footer"><div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
           本地执行器<span>{work.connection}</span></div></footer>
       </aside>
@@ -300,10 +326,11 @@ export default function App() {
           task ? <Conversation task={task} actions={actions}/> :
           !work.id && <section className="welcome"><i className="moon welcome-moon" aria-hidden="true"/><h2>今天想做什么？</h2></section>}</div>
       {loading ? <div className="bottom" role="status" aria-label="正在读取对话"/> :
-      archived && task ? <div className="bottom archive-footer"><p>{notice || work.problem || work.info?.executor_notice || '这条历史记录仅供查看。'}</p>
+      readOnly && task ? <div className="bottom archive-footer"><p>{notice || work.problem || work.info?.executor_notice || (archived ? '这段对话已归档。' : '这条历史记录仅供查看。')}</p>
         {['accepted', 'running', 'waiting'].includes(task.state) && <button type="button" disabled={busy}
           onClick={() => void mutate(key('cancel'), id => ({ Cancel: target(id) }))}>停止任务</button>}
-        <button type="button" onClick={() => choose(null)}>开始新对话</button></div> :
+        {archived ? <button type="button" disabled={busy} onClick={() => void manageConversation(task, 'restore').catch(e => setNotice(String(e)))}>取消归档</button> :
+          <button type="button" onClick={() => choose(null)}>开始新对话</button>}</div> :
       <Composer key={scope} loading={loading || !work.info} busy={busy}
         stop={generating ? () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) : undefined}
         profiles={available} selectedModel={selectedModel} chooseModel={chooseModel} configureModel={() => setSettings('models')}
@@ -318,12 +345,12 @@ export default function App() {
           !selectedModel && available.length ? '此前选择的模型已不可用。请为下一条消息重新选择模型。' : '')}
         feedback={feedback} awaitingReply={Boolean(openInput)} onSend={send}/>}
     </main></div>
-    {searching && <ConversationSearch tasks={rooms} choose={choose} close={() => setSearching(false)}/>}
+    {searching && <ConversationSearch tasks={rooms} index={work.conversations} choose={choose} close={() => setSearching(false)}/>}
     {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings} changed={next => setProfiles(next.models)} close={() => setSettings(null)}
       collaboration={draft.collaboration} setCollaboration={value => updateDraft(current => ({ ...current, collaboration: value }))}
       canCollaborate={Boolean(work.info?.supports_collaboration && activeProfile)}
       conversationName={roomTitle ?? (task ? title(task.goal) : '新对话')}
-      peerRooms={rooms.filter(r => chatRoom(r) && chatRoom(r) !== room)}/></Suspense>}
+      peerRooms={rooms.filter(r => chatRoom(r) && chatRoom(r) !== room && !work.conversations?.[conversationKey(r)]?.archived)}/></Suspense>}
     {activity && <Suspense fallback={null}><ActivityCenter inbox={work.inbox} selection={activeProfile && modelId ? {profile:activeProfile.id,model:modelId} : undefined}
       close={()=>setActivity(false)} open={id=>{setActivity(false);choose(id)}} reload={work.reload}/></Suspense>}
     {doc && <Suspense fallback={<div className="loading" role="status">正在打开文档…</div>}>

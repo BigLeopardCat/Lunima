@@ -64,10 +64,11 @@ export default function ChatConversation({ turns, task, rooms, actions }: Props)
           <pre>{preview.detail}</pre>
           <p>{approval.kind === 'action_approval' ? '回复「确认执行」或「拒绝执行」。' : '可以修改目标或取消本轮。'}</p>
         </section>}
-        {current && task.requested_by && <button className="link" onClick={() => actions.select(task.requested_by!)}>查看发起对话</button>}
-        {current && task.delegates?.map(d => <button className="delegate-row" key={d.task} onClick={() => actions.select(d.task)}>
+        {current && task.requested_by && actions.canOpen(task.requested_by) && <button className="link" onClick={() => actions.select(task.requested_by!)}>查看发起对话</button>}
+        {current && task.delegates?.map(d => actions.canOpen(d.task) ? <button className="delegate-row" key={d.task} onClick={() => actions.select(d.task)}>
           <strong>{d.agent === 'Lunima' ? rooms.find(r => chatRoom(r) === d.conversation)?.goal ?? d.agent : d.agent}</strong>
-          <span>{d.question}</span><small>{labels[d.state]}</small></button>)}
+          <span>{d.question}</span><small>{labels[d.state]}</small></button> :
+          <div className="delegate-row" key={d.task}><strong>{d.agent}</strong><span>{d.reply ?? d.question}</span><small>原对话已删除</small></div>)}
         {current && task.delivery && <DeliveryCard proposal={task.delivery} task={task} actions={actions}/>}
         {receipts.map(p => <p className="reply-status" key={p.operation}>
           {p.action.tool} 的结果待核实。{modelForTurn(turn) && `可回复「${receipts.length === 1 ? '核对原操作' : '核对操作 ' + p.operation}」。`}{p.evidence}

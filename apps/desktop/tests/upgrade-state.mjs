@@ -3,9 +3,9 @@ import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
-import { testWindow, stopTestExecutor } from './webview.mjs'
+import { callTestExecutor, testWindow, stopTestExecutor } from './webview.mjs'
 
-const [step, binary, directory] = process.argv.slice(2)
+const [step, binary, directory, previousPid] = process.argv.slice(2)
 assert.ok(['seed', 'verify'].includes(step) && binary && directory)
 const workspace = path.join(directory, 'workspace')
 const desktop = testWindow(binary, directory, workspace)
@@ -20,6 +20,13 @@ const followup = '接着完善上一份草稿。'
 const followupReply = '下一步：核对原来的工作区设置。'
 const requests = []
 let modelServer
+let leaveExecutorForInstaller = false
+async function executorPid() {
+  const endpoint = JSON.parse(await readFile(path.join(workspace, 'endpoint.json'), 'utf8'))
+  assert.ok(Number.isSafeInteger(endpoint.pid) && endpoint.pid > 1)
+  assert.equal(await callTestExecutor(workspace, 'Ping'), true)
+  return endpoint.pid
+}
 
 async function openModelServer(port = 0) {
   modelServer = createServer(async (req, res) => {
@@ -46,6 +53,10 @@ async function openModelServer(port = 0) {
 
 try {
   const page = await desktop.launch()
+  if (step === 'verify') {
+    assert.match(previousPid, /^\d+$/)
+    assert.notEqual(await executorPid(), Number(previousPid), 'the upgraded application reused the old executor')
+  }
   const button = name => page.getByRole('button', { name, exact: true })
   const textBox = name => page.getByRole('textbox', { name, exact: true })
   const integrate = command => page.evaluate(c => window.__TAURI_INTERNALS__.invoke('integration', { command: c }), command)
@@ -149,6 +160,8 @@ try {
     assert.equal(qq_installed, true)
     assert.equal(qq.enabled, false)
     assert.equal(qq.state, 'disabled')
+    assert.equal(qq.reply_state, 'disabled')
+    assert.equal(qq.private_replies, 'selected')
     assert.deepEqual(qq.subscriptions, ['c2c'])
     assert.deepEqual(qq.scopes, [])
     assert.equal(qq.allow_images, false)
@@ -174,6 +187,7 @@ try {
     assert.equal(await textBox('AppID').inputValue(), '100000041')
     assert.equal(await page.getByLabel('AppSecret', { exact: true }).inputValue(), '')
     assert.ok(await button('启用并连接').isDisabled())
+    assert.equal(await page.getByLabel('私聊回复范围', { exact: true }).inputValue(), 'selected')
     await button('Gmail').click()
     assert.ok(await button('使用 Google 账号登录').isEnabled())
     await button('智能体').click()
@@ -203,9 +217,14 @@ try {
   const closed = once(desktop.process, 'exit')
   await button('关闭窗口').click().catch(error => { if (!page.isClosed()) throw error })
   await closed
+  if (step === 'seed') {
+    const pid = await executorPid()
+    leaveExecutorForInstaller = true
+    console.log(`The closed old window left fixture executor ${pid} running.`)
+  }
 } finally {
   await desktop.closeWindow()
-  await stopTestExecutor(workspace)
+  if (!leaveExecutorForInstaller) await stopTestExecutor(workspace)
   if (modelServer?.listening) {
     modelServer.closeAllConnections()
     await new Promise(resolve => modelServer.close(resolve))

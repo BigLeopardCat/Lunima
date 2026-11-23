@@ -33,7 +33,13 @@ impl Event {
         };
         let (target, sender_id) = match self.kind.as_str() {
             "C2C_MESSAGE_CREATE" => {
-                let sender = id(&author["user_openid"])?;
+                // Prefer the account-scoped OpenID. Some compatible C2C payloads
+                // expose the sender under the generic author ID instead.
+                let sender = match author.get("user_openid") {
+                    None | Some(Value::Null) => id(&author["id"]),
+                    Some(Value::String(openid)) if openid.is_empty() => id(&author["id"]),
+                    Some(openid) => id(openid),
+                }?;
                 (QqTarget::C2c(sender.clone()), sender)
             }
             "GROUP_AT_MESSAGE_CREATE" | "GROUP_MESSAGE_CREATE" => (
@@ -172,5 +178,36 @@ mod tests {
         let event = Event::parse(&json!({"t":"FUTURE_EVENT", "d":shared})).unwrap();
         assert!(event.message().is_none());
         assert_eq!(event.data, shared);
+    }
+
+    #[test]
+    fn c2c_uses_openid_first_and_limits_the_legacy_sender_alias_to_private_events() {
+        for (author, sender) in [
+            (
+                json!({"user_openid":"open_id","id":"generic_id"}),
+                Some("open_id"),
+            ),
+            (json!({"id":"generic_id"}), Some("generic_id")),
+            (
+                json!({"user_openid":"","id":"generic_id"}),
+                Some("generic_id"),
+            ),
+            (
+                json!({"user_openid":"not/a/target","id":"generic_id"}),
+                None,
+            ),
+            (json!({"member_openid":"group_user"}), None),
+        ] {
+            let event = Event::parse(
+                &json!({"t":"C2C_MESSAGE_CREATE","d":{"id":"message","author":author}}),
+            )
+            .unwrap();
+            assert_eq!(
+                event.message().map(|m| m.target),
+                sender.map(|s| QqTarget::C2c(s.into()))
+            );
+        }
+        let event = Event::parse(&json!({"t":"GROUP_AT_MESSAGE_CREATE","d":{"id":"message","group_openid":"group","author":{"id":"generic_id"}}})).unwrap();
+        assert!(event.message().is_none());
     }
 }

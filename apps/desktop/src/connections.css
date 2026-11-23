@@ -1,11 +1,11 @@
 .connections {
   --panel: #262628; --panel-nav: #2c2c2f; --selected: #3b3b3e;
-  width: min(1240px, calc(100vw - 44px)); height: min(860px, calc(100dvh - 40px)); max-width: none; max-height: none;
-  margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--ink);
+  width: min(900px, calc(100vw - 80px)); height: min(620px, calc(100dvh - 76px)); max-width: none; max-height: none;
+  margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 15px; background: var(--panel); color: var(--ink);
   box-shadow: 0 20px 70px #0006; overflow: hidden;
 }
 :root[data-theme=light] .connections { --panel: #fcfbfc; --panel-nav: #f3f2f4; --selected: #e4e2e6; }
-.connections[open] { display: grid; grid-template: minmax(0, 1fr) / clamp(180px, 23%, 268px) minmax(0, 1fr); }
+.connections[open] { display: grid; grid-template: minmax(0, 1fr) / clamp(148px, 22%, 200px) minmax(0, 1fr); }
 .connections::backdrop { background: rgb(8 8 10 / 55%); backdrop-filter: blur(3px); }
 .settings-sidebar { min-height: 0; display: flex; flex-direction: column; padding: 18px 11px; border-right: 1px solid var(--line); background: var(--panel-nav); }
 .settings-sidebar h2 { padding: 0 9px; font-size: 19px; font-weight: 620; }
@@ -20,7 +20,7 @@
 .category-short { display: none; }
 .settings-close { position: absolute; z-index: 1; top: 11px; right: 13px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; background: var(--panel); }
 .settings-scroll { min-height: 0; min-width: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-.settings-content { width: min(100%, 780px); margin-inline: auto; padding: clamp(36px, 6vh, 65px) clamp(30px, 5vw, 72px) 40px; overflow-wrap: anywhere; }
+.settings-content { width: min(100%, 740px); margin-inline: auto; padding: clamp(30px, 5vh, 44px) clamp(22px, 4vw, 40px) 32px; overflow-wrap: anywhere; }
 .provider-heading, .settings-actions { display: flex; align-items: center; gap: 9px; }
 .provider-heading { justify-content: space-between; min-height: 38px; }
 .provider-heading h3 { font-size: clamp(23px, 2.5vw, 30px); font-weight: 590; letter-spacing: -.025em; line-height: 1.3; }
@@ -58,13 +58,14 @@
 .service-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .service-row svg, .service-add svg { flex: none; color: var(--muted); }
 .service-add { width: auto; margin-top: 8px; padding: 8px 6px; }
-.qq-status { display: flex; flex-wrap: wrap; column-gap: 28px; row-gap: 5px; margin: 0 0 6px; font-size: 13px; }
+.qq-status { display: flex; flex-wrap: wrap; gap: 5px 20px; margin: 0 0 6px; font-size: 13px; }
 .qq-status div { display: flex; align-items: baseline; gap: 8px; }
 .qq-status dt { color: var(--muted); }
 .qq-status dd { margin: 0; }
 .qq-help { color: var(--muted); font-size: 13px; line-height: 1.55; }
 .qq-lifecycle { margin-top: 10px; }
 .qq-lifecycle > p { margin-top: 6px; }
+.qq-quick-reply { display: grid; gap: 6px; margin-block: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
 .qq-form-section { min-width: 0; display: grid; gap: 9px; padding-top: 13px; margin-top: 5px; border-top: 1px solid var(--line); }
 .qq-form-section:first-child { margin-top: 15px; }
 .settings-content .qq-form-section h4 { margin: 0; }
@@ -76,9 +77,14 @@
 .qq-sources li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .qq-sources button { flex: none; }
 .qq-sources code, .qq-events code { color: var(--muted); user-select: all; }
-.qq-advanced { margin-block: 6px; font-size: 13px; }
-.qq-advanced summary { cursor: pointer; width: fit-content; }
-.qq-advanced .qq-help, .qq-advanced fieldset { margin-top: 8px; }
+.qq-private-replies { display: grid; gap: 5px; }
+.qq-disclosure { margin-block: 4px; border-top: 1px solid var(--line); font-size: 13px; }
+.qq-disclosure > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; cursor: pointer; }
+.qq-disclosure > summary::-webkit-details-marker { display: none; }
+.qq-disclosure > summary:hover { color: var(--accent); }
+.qq-disclosure > summary svg { flex: none; color: var(--muted); }
+.qq-disclosure[open] > summary svg { transform: rotate(90deg); }
+.qq-disclosure .qq-help, .qq-disclosure fieldset { margin-top: 4px; }
 .qq-media > label, .qq-media .qq-sources { margin-top: 8px; }
 .qq-media .qq-sources li { border-top: 1px solid var(--line); padding-block: 6px; }
 .qq-media .qq-sources li > div { min-width: 0; display: grid; gap: 2px; }

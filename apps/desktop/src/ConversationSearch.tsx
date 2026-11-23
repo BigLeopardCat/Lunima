@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { CornerDownLeft, MessageSquare, Search, SquarePen, X } from 'lucide-react'
-import { labels, title, type Summary } from './client'
+import { chatRoom, conversationKey, labels, title, type ConversationIndex, type Summary } from './client'
 import Modal from './Modal'
 
-export default function ConversationSearch({ tasks, choose, close }: {
-  tasks: Summary[]; choose: (id: string | null) => void; close: () => void
+export default function ConversationSearch({ tasks, index: conversations, choose, close }: {
+  tasks: Summary[]; index?: ConversationIndex; choose: (id: string | null) => void; close: () => void
 }) {
   const results = useRef<HTMLDivElement>(null)
   const [text, setText] = useState('')
   const [index, setIndex] = useState(0)
   const query = text.toLocaleLowerCase().trim()
-  const rows = tasks.filter(t => (t.goal + title(t.goal)).toLocaleLowerCase().includes(query))
-    .map(t => ({ id: t.id as string | null, label: title(t.goal), hint: labels[t.state] }))
+  const rows = tasks.filter(t => (query || !conversations?.[conversationKey(t)]?.archived) &&
+    (t.goal + title(t.goal)).toLocaleLowerCase().includes(query))
+    .map(t => ({ id: t.id as string | null, label: chatRoom(t) ? t.goal : title(t.goal),
+      hint: conversations?.[conversationKey(t)]?.archived ? '已归档' : labels[t.state] }))
   if (!query || '新对话'.includes(query)) rows.unshift({ id: null, label: '新对话', hint: '' })
   const selected = Math.min(index, rows.length - 1)
   useEffect(() => { results.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }) }, [selected])

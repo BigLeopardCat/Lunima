@@ -71,6 +71,12 @@ impl Drop for Review<'_> {
 #[derive(Clone)]
 pub struct Scheduler(Arc<Inner>);
 impl Scheduler {
+    /// A completed or cancelled task can still have a worker reconciling its last operation.
+    pub fn is_processing(&self, task: &str) -> bool {
+        let queue = self.0.queue.lock().unwrap();
+        queue.reviews.contains(task) || queue.active.iter().any(|(id, _)| id == task)
+    }
+
     /// Wake event subscribers after the host commits a partial result.
     pub fn changed(&self) {
         let (generation, signal) = &self.0.changes;
@@ -174,8 +180,17 @@ impl Scheduler {
             }
             let delay = match session.next_follow_up()? {
                 Some((key, remaining)) if remaining.is_zero() => {
-                    session.fire_follow_up(&key)?;
-                    self.wake();
+                    // A host may erase a conversation after the deadline scan but before
+                    // the timer acquires its write transaction. Continue with other rooms.
+                    match session.fire_follow_up(&key) {
+                        Ok(_) => self.wake(),
+                        Err(e)
+                            if matches!(
+                                e.downcast_ref::<crate::CommandError>(),
+                                Some(crate::CommandError::NotFound)
+                            ) => {}
+                        Err(e) => return Err(e),
+                    }
                     continue;
                 }
                 Some((_, remaining)) => remaining.min(RESCAN_INTERVAL),

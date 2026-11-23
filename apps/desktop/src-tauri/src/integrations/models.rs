@@ -264,9 +264,14 @@ fn selected_profile(vault: &Vault, selection: &Selection) -> Result<Profile> {
     Ok(profile)
 }
 
+pub(super) fn validate_configured_selection(vault: &Vault, selection: &Selection) -> Result<()> {
+    selection.grant()?;
+    selected_profile(vault, selection).map(|_| ())
+}
+
 impl ChatProvider for Provider {
     fn validate_selection(&self, selection: &Selection) -> Result<()> {
-        selected_profile(&Vault::open(&self.root)?, selection).map(|_| ())
+        validate_configured_selection(&Vault::open(&self.root)?, selection)
     }
 
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String> {

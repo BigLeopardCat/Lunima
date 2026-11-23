@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { chatRoom, connect, request, type InboxEvent, type Refresh, type Snapshot, type Summary, type Turn, type Workspace } from './client'
+import { chatRoom, connect, request, type ConversationIndex, type InboxEvent, type Refresh, type Snapshot, type Summary, type Turn, type Workspace } from './client'
 
 export function useWorkspace() {
   const [info, setInfo] = useState<Workspace>()
   const [id, setId] = useState<string | null>(null)
   const [tasks, setTasks] = useState<Summary[]>([])
+  const [conversations, setConversations] = useState<ConversationIndex>()
   const [selected, setSelected] = useState<Snapshot | null>(null)
   const [turns, setTurns] = useState<Turn[]>([])
   const [inbox, setInbox] = useState<InboxEvent[]>([])
   const [connection, setConnection] = useState('连接中')
   const [problem, setProblem] = useState('')
-  const reloadView = useRef<() => void>(() => {})
+  const reloadView = useRef<(full?: boolean) => void>(() => {})
   const selection = useRef<(id: string) => void>(() => {})
 
   useEffect(() => {
@@ -50,8 +51,9 @@ export function useWorkspace() {
     let active = true
     const unsubscribe = listen<{ task: string; sequence: number }>('lunima-open-task', ({payload}) => {
       if (!active) return
-      selection.current(payload.task)
-      void request({ MarkRead: payload }).then(() => reloadView.current()).catch(e => setProblem(String(e)))
+      void request({ MarkRead: payload }).then(() => {
+        if (active) { selection.current(payload.task); reloadView.current() }
+      }).catch(e => { if (active) setProblem(String(e)) })
     })
     let retry: ReturnType<typeof setTimeout>
     async function watch() {
@@ -85,6 +87,7 @@ export function useWorkspace() {
     let active = true
     let inFlight = false
     let queued = false
+    let fullRefresh = false
     let running = false
     let cursor: number | null = null
     let followsRoom: boolean | undefined
@@ -96,11 +99,14 @@ export function useWorkspace() {
       clearTimeout(timer)
       inFlight = true
       try {
-        const view: Refresh = await request({ Refresh: { after: cursor, task: id } })
+        const after = fullRefresh ? null : cursor
+        fullRefresh = false
+        const view: Refresh = await request({ Refresh: { after, task: id } })
         if (!active) return
         cursor = view.cursor
         if (view.tasks) {
           setTasks(view.tasks)
+          setConversations(view.conversations)
           setSelected(view.selected ?? null)
           setTurns(view.turns ?? [])
           if (view.inbox) setInbox(view.inbox)
@@ -131,11 +137,11 @@ export function useWorkspace() {
         }
       }
     }
-    reloadView.current = () => { void poll() }
+    reloadView.current = full => { if (full) fullRefresh = true; void poll() }
     void poll()
     return () => { active = false; clearTimeout(timer) }
   }, [id, info, select])
 
-  const reload = useCallback(() => reloadView.current(), [])
-  return { info, id, tasks, turns, inbox, selected, connection, problem, select, reload }
+  const reload = useCallback((full = false) => reloadView.current(full), [])
+  return { info, id, tasks, conversations, turns, inbox, selected, connection, problem, select, reload }
 }

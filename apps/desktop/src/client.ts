@@ -14,6 +14,9 @@ export function chatRoom(task?: Summary | null) {
   const c = task?.context
   if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner') return c.conversation
 }
+export function conversationKey(task: Summary) { return chatRoom(task) ?? task.id }
+export type ConversationAction = 'pin' | 'unpin' | 'archive' | 'restore' | 'delete'
+export type ConversationIndex = Record<string, { pinned: boolean; archived: boolean }>
 export function modelForTurn(turn?: Pick<Turn, 'grants'> | null) {
   const grant = turn?.grants?.find(g => g.tool === 'model.reply' || g.tool === 'model.plan')
   if (grant) {
@@ -53,10 +56,12 @@ export interface Workspace {
   supports_collaboration?: boolean
   supports_attachments?: boolean
   supports_steering?: boolean
+  supports_conversation_management?: boolean
 }
-export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[] }
+export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[]; conversations?: ConversationIndex }
 type Target = { task: string; version: number; command_id: string }
 export type Command =
+  | { ManageConversation: { task: string; action: ConversationAction } }
   | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[] } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Watch: {after: number | null} }

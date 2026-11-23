@@ -1,3 +1,4 @@
+pub(super) mod mailbox;
 mod media;
 mod relay;
 mod store;
@@ -5,13 +6,9 @@ mod uploads;
 
 pub(crate) use uploads::{list_uploads, read_upload};
 
-use super::{Command, EventKind, Kind, Scope, Setup};
+use super::{Command, EventKind, Kind, PrivateReplies, Scope, Setup};
 use crate::integrations::{Vault, models, now};
-use lunima_local::{
-    Result,
-    chat::{ChatProvider, Selection},
-    executor::ExternalChats,
-};
+use lunima_local::{Result, chat::Selection, executor::ExternalChats};
 use lunima_qq_plugin::{
     INTENT_AUDIO, INTENT_FORUMS, INTENT_GROUP_AND_C2C, INTENT_GUILD_DIRECT_MESSAGES,
     INTENT_GUILD_MEMBERS, INTENT_GUILD_MESSAGES, INTENT_GUILD_REACTIONS, INTENT_GUILDS,
@@ -40,6 +37,8 @@ struct Config {
     subscriptions: Vec<Kind>,
     #[serde(default)]
     scopes: Vec<Scope>,
+    #[serde(default)]
+    private_replies: PrivateReplies,
     profile: Option<String>,
     model: Option<String>,
     #[serde(default)]
@@ -67,7 +66,38 @@ impl Config {
     }
 
     fn authorize(&self, scope: &Scope) -> bool {
-        self.enabled && self.verified_at.is_some() && self.scopes.contains(scope)
+        self.enabled && self.verified_at.is_some() && self.allows_source(scope)
+    }
+
+    fn allows_source(&self, scope: &Scope) -> bool {
+        self.subscriptions.contains(&scope.kind)
+            && ((scope.kind == Kind::C2c && self.private_replies == PrivateReplies::All)
+                || self.scopes.contains(scope))
+    }
+
+    fn model_problem(&self, vault: &Vault) -> Option<&'static str> {
+        let Some(selection) = self.selection() else {
+            return Some("model_required");
+        };
+        models::validate_configured_selection(vault, &selection)
+            .is_err()
+            .then_some("model_unavailable")
+    }
+
+    fn reply_state(&self, vault: &Vault) -> &'static str {
+        if !self.enabled || self.verified_at.is_none() {
+            return "disabled";
+        }
+        if let Some(problem) = self.model_problem(vault) {
+            return problem;
+        }
+        if (self.private_replies == PrivateReplies::All && self.subscriptions.contains(&Kind::C2c))
+            || self.scopes.iter().any(|scope| self.authorize(scope))
+        {
+            "ready"
+        } else {
+            "awaiting_scope"
+        }
     }
 
     fn intents(&self) -> u32 {
@@ -94,7 +124,7 @@ impl Config {
         })
     }
 
-    fn validate(&self, root: &Path) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         if self.intents() == 0 {
             return Err("至少选择一种 QQ 事件订阅。".into());
         }
@@ -102,9 +132,7 @@ impl Config {
             return Err("请先验证 QQ 机器人凭据。".into());
         }
         if let Some(selection) = self.selection() {
-            models::Provider::new(root.to_path_buf())?.validate_selection(&selection)?;
-        } else if !self.scopes.is_empty() {
-            return Err("请先为获准的 QQ 会话选择模型。".into());
+            selection.grant()?;
         }
         Ok(())
     }
@@ -214,6 +242,7 @@ pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
     let mut updated_at = None;
     let mut targets = Vec::new();
     let mut recent_events = Vec::new();
+    let mut last_private_event = None;
     let upload_revision =
         (config.enabled && config.verified_at.is_some()).then(|| config.epoch.to_string());
     let uploads = match upload_revision.as_deref() {
@@ -231,11 +260,13 @@ pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
             store.status(config.epoch)?,
             store.targets(&config.app_id)?,
             store.events(&config.app_id)?,
+            store.last_private_event(&config.app_id, config.epoch)?,
         ))
     }) {
-        Ok((status, seen, events)) => {
+        Ok((status, seen, events, private_event)) => {
             targets = seen;
             recent_events = events;
+            last_private_event = private_event;
             if config.enabled
                 && let Some(current) = status
                 && (current.state == "error" || now().saturating_sub(current.updated_at) <= 45)
@@ -260,6 +291,8 @@ pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
             "updated_at":updated_at,"targets":targets,"allow_images":config.allow_images,
             "event_intents":config.event_intents,"recent_events":recent_events,
             "upload_revision":upload_revision,"uploads":uploads,
+            "private_replies":config.private_replies,"reply_state":config.reply_state(vault),
+            "last_private_event":last_private_event,
         }),
     ))
 }
@@ -296,7 +329,7 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
             if config.enabled != enabled {
                 config.enabled = enabled;
                 if enabled {
-                    config.validate(root)?;
+                    config.validate()?;
                 }
                 config.epoch = Uuid::new_v4();
                 vault.update(CONFIG, &revision, &config)?;
@@ -327,12 +360,14 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
 fn disconnect(root: &Path, vault: &Vault, uninstall: bool) -> Result<()> {
     let previous = vault.load::<Config>(CONFIG)?;
     vault.remove_qq(uninstall)?;
+    let archive = mailbox::clear(root);
     if let Some((_, config)) = previous
         && let Ok(store) = Store::open(root)
     {
         let _ = store.clear_discovery(&config.app_id);
     }
-    uploads::clear(root)
+    uploads::clear(root)?;
+    archive
 }
 
 fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
@@ -343,6 +378,7 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
         model,
         scopes,
         subscriptions,
+        private_replies,
         allow_images,
         event_intents,
     } = setup;
@@ -371,6 +407,7 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
         enabled: false,
         subscriptions: default_subscriptions(),
         scopes: Vec::new(),
+        private_replies: PrivateReplies::All,
         profile: None,
         model: None,
         allow_images: false,
@@ -409,6 +446,9 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
     if let Some(allow_images) = allow_images {
         config.allow_images = allow_images;
     }
+    if let Some(private_replies) = private_replies {
+        config.private_replies = private_replies;
+    }
     if let Some(mut intents) = event_intents {
         intents.sort_unstable();
         intents.dedup();
@@ -421,18 +461,28 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
     {
         return Err("QQ 会话 ID 无效，或未开启该会话类型的订阅。".into());
     }
-    config.validate(root)?;
+    config.validate()?;
     let changed = same_app.is_none_or(|old| {
         old.secret != config.secret
             || old.subscriptions != config.subscriptions
             || old.scopes != config.scopes
             || old.profile != config.profile
             || old.model != config.model
+            || old.private_replies != config.private_replies
             || old.allow_images != config.allow_images
             || old.event_intents != config.event_intents
     });
     if changed {
         config.epoch = Uuid::new_v4();
+    }
+    if same_app.is_none_or(|old| old.secret != config.secret) {
+        mailbox::clear(root)?;
+    } else if same_app.is_some_and(|old| {
+        old.subscriptions != config.subscriptions
+            || old.scopes != config.scopes
+            || old.private_replies != config.private_replies
+    }) {
+        mailbox::clear_revoked(root, &config)?;
     }
     if let Some((revision, _)) = &previous {
         if changed {

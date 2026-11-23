@@ -10,6 +10,7 @@ import { testTeam } from './team.mjs'
 import { testAttachments } from './attachments.mjs'
 import { testSteering } from './steering.mjs'
 import { testParallel } from './parallel.mjs'
+import { testHistory } from './history.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -137,6 +138,7 @@ try {
   await testTeam(page,shot)
   await testAttachments(page, shot, desktop.process.pid, directory)
   await testSteering(page, shot)
+  page = await testHistory(page, workspace, async () => { await closeWindow(); return launch() }, shot)
   await testParallel(page, workspace, closeWindow, launch, shot)
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ launchAndConnectMs: launchMs, workspace, result: 'passed' }))

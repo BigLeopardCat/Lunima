@@ -17,8 +17,17 @@ pub struct Setup {
     pub model: Option<String>,
     pub scopes: Option<Vec<Scope>>,
     pub subscriptions: Option<Vec<Kind>>,
+    pub private_replies: Option<PrivateReplies>,
     pub allow_images: Option<bool>,
     pub event_intents: Option<Vec<EventKind>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivateReplies {
+    All,
+    #[default]
+    Selected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -91,6 +100,7 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
                 model,
                 scopes,
                 subscriptions,
+                private_replies,
                 allow_images,
                 event_intents,
             }) => {
@@ -101,6 +111,7 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
                     model,
                     scopes,
                     subscriptions,
+                    private_replies,
                     allow_images,
                     event_intents,
                 );

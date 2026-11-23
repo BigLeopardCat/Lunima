@@ -36,8 +36,16 @@ pub(super) struct Incoming<'a> {
     pub message: &'a str,
     pub epoch: Uuid,
     pub text: Option<&'a str>,
+    pub archive_text: Option<&'a str>,
     pub media: Option<&'a [u8]>,
     pub expires_at: u64,
+    pub ignored_reason: &'static str,
+}
+
+#[derive(Serialize)]
+pub(super) struct PrivateEventStatus {
+    state: String,
+    received_at: u64,
 }
 
 #[derive(Serialize)]
@@ -90,6 +98,9 @@ impl Store {
         CREATE TABLE IF NOT EXISTS gateway_session (
             id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, value BLOB NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS private_event_status (
+            id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, state TEXT NOT NULL, received_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS targets (
             app TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, seen INTEGER NOT NULL,
             PRIMARY KEY(app,kind,target)
@@ -109,7 +120,12 @@ impl Store {
         );
         CREATE INDEX IF NOT EXISTS qq_pending ON jobs (epoch,app,kind,target)
             WHERE state IN ('queued','sending');")?;
+        super::mailbox::initialize(&db)?;
         Ok(Self(db))
+    }
+
+    pub(super) fn connection(&self) -> &Connection {
+        &self.0
     }
 
     pub fn status(&self, epoch: Uuid) -> Result<Option<Status>> {
@@ -142,6 +158,35 @@ impl Store {
             params![epoch.to_string(), now()],
         )?;
         Ok(())
+    }
+
+    pub fn last_private_event(&self, app: &str, epoch: Uuid) -> Result<Option<PrivateEventStatus>> {
+        let current = self
+            .0
+            .query_row(
+                "SELECT state,received_at FROM private_event_status WHERE epoch=?1",
+                [epoch.to_string()],
+                |r| {
+                    Ok(PrivateEventStatus {
+                        state: r.get(0)?,
+                        received_at: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        if current.is_some() {
+            return Ok(current);
+        }
+        // v0.6.0 retained a deduplication record only for ignored private events.
+        // This timestamp is reconstructed from its fixed five-minute reply window.
+        Ok(self.0.query_row("SELECT expires_at FROM jobs WHERE app=?1 AND epoch=?2 AND kind='c2c' AND state='ignored'
+            ORDER BY rowid DESC LIMIT 1", params![app,epoch.to_string()], |r| Ok(PrivateEventStatus {
+                state: "legacy_ignored".into(), received_at: r.get::<_, u64>(0)?.saturating_sub(5*60),
+            })).optional()?)
+    }
+
+    pub fn private_event(&self, epoch: Uuid, state: &str) -> Result<()> {
+        write_private_event(&self.0, &epoch.to_string(), state)
     }
 
     pub fn session(&self, epoch: Uuid) -> Result<Option<Vec<u8>>> {
@@ -197,6 +242,7 @@ impl Store {
         let tx = self.0.unchecked_transaction()?;
         tx.execute("DELETE FROM targets WHERE app=?1", [app])?;
         tx.execute("DELETE FROM events WHERE app=?1", [app])?;
+        tx.execute("DELETE FROM private_event_status", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -249,8 +295,10 @@ impl Store {
             message,
             epoch,
             text,
+            archive_text,
             media,
             expires_at,
+            ignored_reason,
         } = incoming;
         let tx = self.0.unchecked_transaction()?;
         tx.execute(
@@ -286,10 +334,27 @@ impl Store {
         // No author identity or message content is stored for an unapproved address.
         let event_key = Sha256::digest(message.as_bytes());
         let queued = state == "queued";
-        tx.execute("INSERT INTO jobs (app,kind,target,event_key,message,epoch,text,media,expires_at,state)
+        let recorded = tx.execute("INSERT INTO jobs (app,kind,target,event_key,message,epoch,text,media,expires_at,state)
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(app,kind,target,event_key) DO NOTHING",
             params![app,scope.kind.key(),scope.id,event_key.as_slice(),queued.then_some(message),epoch,
                 text.filter(|_|queued),media.filter(|_|queued),expires_at,state])?;
+        if recorded != 0
+            && let Some(archive_text) = archive_text
+        {
+            super::mailbox::record(&tx, app, scope, event_key.as_slice(), archive_text, now())?;
+        }
+        if scope.kind == Kind::C2c {
+            let diagnostic = if recorded == 0 {
+                "duplicate"
+            } else if queued {
+                "queued"
+            } else if state == "overflow" {
+                "queue_full"
+            } else {
+                ignored_reason
+            };
+            write_private_event(&tx, &epoch, diagnostic)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -424,4 +489,13 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn write_private_event(db: &Connection, epoch: &str, state: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO private_event_status VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
+        epoch=excluded.epoch,state=excluded.state,received_at=excluded.received_at",
+        params![epoch, state, now()],
+    )?;
+    Ok(())
 }

@@ -1,7 +1,10 @@
 use super::*;
-use crate::integrations::qq::{Command, EventKind, plugin};
 #[cfg(debug_assertions)]
-use crate::integrations::{agent, models, tests as http_fixture};
+use crate::integrations::{agent, tests as http_fixture};
+use crate::integrations::{
+    models,
+    qq::{Command, EventKind, PrivateReplies, plugin},
+};
 #[cfg(debug_assertions)]
 use lunima_local::{
     executor::serve_desktop_with,
@@ -26,12 +29,159 @@ fn config() -> Config {
             kind: Kind::C2c,
             id: "shared_id".into(),
         }],
-        profile: Some(Uuid::new_v4().to_string()),
-        model: Some("deterministic".into()),
+        private_replies: PrivateReplies::Selected,
+        profile: None,
+        model: None,
         allow_images: false,
         event_intents: vec![EventKind::GuildMessages, EventKind::Interaction],
         epoch: Uuid::new_v4(),
     }
+}
+
+fn bind_model(vault: &Vault, config: &mut Config) -> Result<()> {
+    // Model eligibility is a local profile lookup. The test opens no network here.
+    models::save(
+        vault,
+        None,
+        "QQ test profile",
+        "http://127.0.0.1:1/v1",
+        None,
+        Some(vec!["deterministic".into()]),
+    )?;
+    config.profile = Some(vault.model_ids()?.pop().unwrap());
+    config.model = Some("deterministic".into());
+    Ok(())
+}
+
+#[test]
+fn default_private_replies_and_legacy_migration_keep_explicit_scope() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    plugin::run(
+        root,
+        &vault,
+        Command::Save(serde_json::from_value(
+            json!({"app_id":"123","secret":"fixture"}),
+        )?),
+    )?;
+    let fresh = vault.get::<Config>(CONFIG)?.1;
+    assert!(fresh.scopes.is_empty());
+    assert_eq!(fresh.private_replies, PrivateReplies::All);
+    let mut legacy = serde_json::to_value(config())?;
+    legacy.as_object_mut().unwrap().remove("private_replies");
+    let loaded: Config = serde_json::from_value(legacy.clone())?;
+    assert_eq!(loaded.private_replies, PrivateReplies::Selected);
+    let listed = Scope {
+        kind: Kind::C2c,
+        id: "shared_id".into(),
+    };
+    let new = Scope {
+        kind: Kind::C2c,
+        id: "stranger".into(),
+    };
+    assert!(loaded.authorize(&listed));
+    assert!(!loaded.authorize(&new));
+
+    legacy["scopes"] = json!([]);
+    vault.save(CONFIG, &legacy)?;
+    let before = vault.get::<Config>(CONFIG)?.1;
+    let store = Store::open(root)?;
+    store.set_status(before.epoch, "connected", None)?;
+    let missed = event(
+        "C2C_MESSAGE_CREATE",
+        "older",
+        "not recoverable from the legacy ledger",
+    );
+    accept(root, &vault, &store, before.epoch, &missed)?;
+    // 0.6.0 persisted its deduplication record but had no private status table.
+    store
+        .connection()
+        .execute("DELETE FROM private_event_status", [])?;
+    let (_, status) = plugin::settings(root, &vault)?;
+    assert_eq!(status["state"], "connected");
+    assert_eq!(status["reply_state"], "model_required");
+    assert_eq!(status["last_private_event"]["state"], "legacy_ignored");
+    plugin::run(
+        root,
+        &vault,
+        Command::Save(serde_json::from_value(
+            json!({"app_id":"123","private_replies":"all"}),
+        )?),
+    )?;
+    let switched = vault.get::<Config>(CONFIG)?.1;
+    assert_ne!(before.epoch, switched.epoch);
+    assert!(switched.authorize(&new));
+    assert!(switched.scopes.is_empty());
+    assert!(!switched.authorize(&Scope {
+        kind: Kind::Group,
+        id: "shared_id".into()
+    }));
+    Ok(())
+}
+
+#[test]
+fn private_diagnostics_distinguish_scope_model_and_malformed_events() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    let store = Store::open(root)?;
+    let mut config = config();
+    config.private_replies = PrivateReplies::All;
+    config.scopes.clear();
+    vault.save(CONFIG, &config)?;
+    store.set_status(config.epoch, "connected", None)?;
+    let diagnostic = || -> Result<serde_json::Value> { Ok(plugin::settings(root, &vault)?.1) };
+    let old = event("C2C_MESSAGE_CREATE", "no-model", "never enter the model");
+    accept(root, &vault, &store, config.epoch, &old)?;
+    assert!(store.pending(config.epoch)?.is_empty());
+    assert_eq!(
+        diagnostic()?["last_private_event"]["state"],
+        "model_required"
+    );
+    assert_eq!(diagnostic()?["reply_state"], "model_required");
+
+    bind_model(&vault, &mut config)?;
+    let profile = config.profile.clone().unwrap();
+    vault.save(CONFIG, &config)?;
+    assert_eq!(diagnostic()?["reply_state"], "ready");
+    accept(root, &vault, &store, config.epoch, &old)?;
+    assert!(store.pending(config.epoch)?.is_empty());
+    assert_eq!(diagnostic()?["last_private_event"]["state"], "duplicate");
+
+    let mut malformed = event("C2C_MESSAGE_CREATE", "invalid-author", "do not process");
+    malformed.data["author"] = json!({"user_openid":"../../users/other","id":"valid_fallback"});
+    accept(root, &vault, &store, config.epoch, &malformed)?;
+    assert_eq!(diagnostic()?["last_private_event"]["state"], "malformed");
+    vault.remove(&models::storage_key(&profile)?)?;
+    accept(
+        root,
+        &vault,
+        &store,
+        config.epoch,
+        &event("C2C_MESSAGE_CREATE", "model-removed", "stop"),
+    )?;
+    assert_eq!(diagnostic()?["reply_state"], "model_unavailable");
+    assert_eq!(
+        diagnostic()?["last_private_event"]["state"],
+        "model_unavailable"
+    );
+    assert!(store.pending(config.epoch)?.is_empty());
+
+    config.private_replies = PrivateReplies::Selected;
+    bind_model(&vault, &mut config)?;
+    vault.save(CONFIG, &config)?;
+    assert_eq!(diagnostic()?["reply_state"], "awaiting_scope");
+    accept(
+        root,
+        &vault,
+        &store,
+        config.epoch,
+        &event("C2C_MESSAGE_CREATE", "scope-denied", "private"),
+    )?;
+    assert_eq!(diagnostic()?["last_private_event"]["state"], "scope_denied");
+    assert!(store.pending(config.epoch)?.is_empty());
+    Ok(())
 }
 
 fn event(kind: &str, id: &str, content: &str) -> Event {
@@ -51,6 +201,7 @@ fn qq_replay_is_scoped_and_discovery_never_releases_an_old_event() -> Result<()>
     let store = Store::open(root)?;
     let vault = Vault::open(root)?;
     let mut config = config();
+    bind_model(&vault, &mut config)?;
     vault.save(CONFIG, &config)?;
     let direct = event("C2C_MESSAGE_CREATE", "same", "C2C input");
     let group = event("GROUP_AT_MESSAGE_CREATE", "same", "kept out of model");
@@ -105,7 +256,8 @@ fn reply_parts_reuse_original_target_and_sequence_after_restart() -> Result<()> 
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     let vault = Vault::open(root)?;
-    let config = config();
+    let mut config = config();
+    bind_model(&vault, &mut config)?;
     vault.save(CONFIG, &config)?;
     let store = Store::open(root)?;
     let message = event("C2C_MESSAGE_CREATE", "input-1", "question");
@@ -147,7 +299,8 @@ fn disable_orders_before_a_later_reply_dispatch_and_preserves_dedup() -> Result<
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     let vault = Vault::open(root)?;
-    let config = config();
+    let mut config = config();
+    bind_model(&vault, &mut config)?;
     vault.save(CONFIG, &config)?;
     let store = Store::open(root)?;
     let old_message = event(
@@ -249,6 +402,14 @@ fn replay(root: &Path, api: &str, chats: &ExternalChats) -> Result<()> {
         "unauthorized-message",
         "请勿进入模型",
     );
+    let mut followup = event("C2C_MESSAGE_CREATE", "followup-message", "继续本次私聊");
+    followup.data["author"] = json!({"id":"shared_id"});
+    let mut new_contact = event(
+        "C2C_MESSAGE_CREATE",
+        "new-contact-message",
+        "我是新的联系人",
+    );
+    new_contact.data["author"] = json!({"user_openid":"new_contact"});
     for item in [&untrusted, &message, &message] {
         accept(root, &vault, &store, config.epoch, item)?;
     }
@@ -262,24 +423,27 @@ fn replay(root: &Path, api: &str, chats: &ExternalChats) -> Result<()> {
             api,
         )?),
     };
-    let mut workers = Workers::default();
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let jobs = store.pending(config.epoch)?;
-        if jobs.is_empty() && workers.replies.iter().all(|(_, task)| task.is_finished()) {
-            for (_, task) in workers.replies {
-                task.join()
-                    .map_err(|_| "QQ fixture reply worker panicked")?;
+    for current in [&message, &followup, &new_contact] {
+        accept(root, &vault, &store, config.epoch, current)?;
+        let mut workers = Workers::default();
+        loop {
+            let jobs = store.pending(config.epoch)?;
+            if jobs.is_empty() && workers.replies.iter().all(|(_, task)| task.is_finished()) {
+                for (_, task) in workers.replies {
+                    task.join()
+                        .map_err(|_| "QQ fixture reply worker panicked")?;
+                }
+                break;
             }
-            break;
+            for job in jobs {
+                advance(root, &store, &vault, chats, &gateway, job, &mut workers)?;
+            }
+            if Instant::now() >= deadline {
+                return Err("QQ fixture did not complete before its deadline".into());
+            }
+            thread::sleep(Duration::from_millis(20));
         }
-        for job in jobs {
-            advance(root, &store, &vault, chats, &gateway, job, &mut workers)?;
-        }
-        if Instant::now() >= deadline {
-            return Err("QQ fixture did not complete before its deadline".into());
-        }
-        thread::sleep(Duration::from_millis(20));
     }
     accept(root, &vault, &store, config.epoch, &message)?;
     assert!(store.pending(config.epoch)?.is_empty());
@@ -303,8 +467,11 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     let vault = Vault::open(root)?;
-    let (model_url, model_request) =
-        http_fixture::service(r#"{"choices":[{"message":{"content":"离线验证回复"}}]}"#);
+    let (model_url, model_request) = http_fixture::services([
+        r#"{"choices":[{"message":{"content":"离线验证回复"}}]}"#,
+        r#"{"choices":[{"message":{"content":"后续私聊回复"}}]}"#,
+        r#"{"choices":[{"message":{"content":"新联系人回复"}}]}"#,
+    ]);
     models::save(
         &vault,
         None,
@@ -315,12 +482,16 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     )?;
     agent::save(&vault, "QQ 回放使用的人设", None)?;
     let mut config = config();
+    config.private_replies = PrivateReplies::All;
+    config.scopes.clear();
     config.profile = Some(vault.model_ids()?.remove(0));
     config.model = Some("qq-fixture-model".into());
     vault.save(CONFIG, &config)?;
     let (qq_url, qq_requests) = http_fixture::services([
         r#"{"access_token":"qq-fixture-token","expires_in":"3600"}"#,
         r#"{"id":"qq-fixture-receipt"}"#,
+        r#"{"id":"qq-fixture-followup"}"#,
+        r#"{"id":"qq-fixture-new-contact"}"#,
     ]);
     let mut worker = Fixture(
         std::process::Command::new(std::env::current_exe()?)
@@ -346,7 +517,8 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
         thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(result, json!({"ok":true}));
-    let (route, _, request) = model_request.join().unwrap();
+    let [(route, _, request), (_, _, followup), (_, _, new_contact)] =
+        model_request.join().unwrap();
     assert_eq!(route, "POST /v1/chat/completions HTTP/1.1");
     assert_eq!(request["model"], "qq-fixture-model");
     assert_eq!(
@@ -356,26 +528,58 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
             {"role":"user","content":"用当前人设回答这条测试消息"},
         ])
     );
-    let [credential, (route, authorization, reply)] = qq_requests.join().unwrap();
-    assert_eq!(credential.0, "POST /app/getAppAccessToken HTTP/1.1");
-    assert_eq!(route, "POST /v2/users/shared_id/messages HTTP/1.1");
-    assert_eq!(authorization, "QQBot qq-fixture-token");
     assert_eq!(
-        reply,
-        json!({"content":"离线验证回复","msg_type":0,"msg_id":"authorized-message","msg_seq":1})
+        followup["messages"],
+        json!([
+            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"user","content":"用当前人设回答这条测试消息"},
+            {"role":"assistant","content":"离线验证回复"},
+            {"role":"user","content":"继续本次私聊"},
+        ])
     );
+    assert_eq!(
+        new_contact["messages"],
+        json!([
+            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"user","content":"我是新的联系人"},
+        ])
+    );
+    let [credential, first_reply, followup_reply, new_contact_reply] = qq_requests.join().unwrap();
+    assert_eq!(credential.0, "POST /app/getAppAccessToken HTTP/1.1");
+    for ((route, authorization, reply), (user, id, answer)) in [
+        (
+            first_reply,
+            ("shared_id", "authorized-message", "离线验证回复"),
+        ),
+        (
+            followup_reply,
+            ("shared_id", "followup-message", "后续私聊回复"),
+        ),
+        (
+            new_contact_reply,
+            ("new_contact", "new-contact-message", "新联系人回复"),
+        ),
+    ] {
+        assert_eq!(route, format!("POST /v2/users/{user}/messages HTTP/1.1"));
+        assert_eq!(authorization, "QQBot qq-fixture-token");
+        assert_eq!(
+            reply,
+            json!({"content":answer,"msg_type":0,"msg_id":id,"msg_seq":1})
+        );
+    }
     let database = rusqlite::Connection::open(root.join("state.sqlite"))?;
     assert_eq!(
         database.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))?,
-        1
+        3
     );
     assert_eq!(protocol::call(root, ClientCommand::List)?, json!([]));
     let receipts = rusqlite::Connection::open(root.join("qq-plugin.sqlite"))?;
     assert_eq!(
-        receipts.query_row("SELECT receipt FROM parts WHERE state='sent'", [], |r| {
-            r.get::<_, String>(0)
-        })?,
-        "qq-fixture-receipt"
+        receipts.query_row("SELECT COUNT(*) FROM parts WHERE state='sent'", [], |r| r
+            .get::<_, i64>(
+            0
+        ))?,
+        3
     );
     assert_eq!(
         receipts.query_row(

@@ -85,6 +85,16 @@ public static class UpgradeWizard {
     }, IntPtr.Zero);
     return found;
   }
+  public static IntPtr FindCloseRunningApp(int pid, string product) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((window, arg) => {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      if (owner != pid || GetDlgItem(window, 1) == IntPtr.Zero || GetDlgItem(window, 2) == IntPtr.Zero) return true;
+      if (!Controls(window).Contains(product + " 正在运行") || !Controls(window).Contains("点击确定以终止运行")) return true;
+      found = window; return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   static string Text(IntPtr handle) {
     var caption = new StringBuilder(256);
     SendMessageW(handle, 13, new IntPtr(256), caption);
@@ -165,11 +175,26 @@ try {
     $previousVersion = (Get-ItemProperty -LiteralPath $registration).DisplayVersion
     & node $probe seed $binary $directory
     if ($LASTEXITCODE -ne 0) { throw 'Could not create old-version data.' }
+    $endpointFile = Join-Path $directory 'workspace/endpoint.json'
+    $previousPid = (Get-Content -LiteralPath $endpointFile -Raw | ConvertFrom-Json).pid
+    $candidate = Get-Process -Id $previousPid
+    if ($candidate.Path -ne $binary) { throw 'The old executor did not belong to the isolated installation.' }
+    $previousWorker = $candidate
+    [void]$previousWorker.Handle
     $upgrade = Start-Process -WindowStyle Hidden -FilePath $new -ArgumentList '/NS' -PassThru
     $limit = [DateTime]::UtcNow.AddSeconds(50)
     $lastPage = ''
     $capturedProgress = $false
+    $approvedClose = $false
     while (!$upgrade.HasExited -and [DateTime]::UtcNow -lt $limit) {
+        $closePrompt = [UpgradeWizard]::FindCloseRunningApp($upgrade.Id, $product)
+        if ($closePrompt -ne [IntPtr]::Zero) {
+            if (!$approvedClose) { Write-Output 'Upgrade action: close the running fixture executor' }
+            $approvedClose = $true
+            [UpgradeWizard]::Next($closePrompt)
+            Start-Sleep -Milliseconds 250
+            continue
+        }
         $handle = [UpgradeWizard]::Find($upgrade.Id)
         if ($handle -ne [IntPtr]::Zero) {
             $caption = [UpgradeWizard]::Forward($handle)
@@ -195,16 +220,18 @@ try {
         throw "Interactive upgrade stalled: $visible"
     }
     if ($upgrade.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $destination 'old-uninstaller-ran'))) { throw 'The upgrade ran the old uninstaller or failed.' }
+    if (!$previousWorker.WaitForExit(5000)) { throw 'The old executor survived the in-place upgrade.' }
     if ($Screenshots -and !$capturedProgress) { throw 'The interactive progress page was not observed.' }
     $installed = Get-ItemProperty -LiteralPath $registration
     if ($installed.InstallLocation.Trim('"') -ne $destination -or [version]$installed.DisplayVersion -le [version]$previousVersion) { throw 'The version or install directory did not carry forward.' }
     if ((Get-FileHash -LiteralPath $binary).Hash -ne (Get-FileHash -LiteralPath $release).Hash) { throw 'The executable was not updated.' }
-    & node $probe verify $binary $directory
+    & node $probe verify $binary $directory $previousPid
     if ($LASTEXITCODE -ne 0) { throw 'The upgraded application did not restore the previous data.' }
     CheckStartPage $new '修复 Lunima' 'installer-repair'
-    Write-Output "$previousVersion -> $($installed.DisplayVersion): in-place upgrade preserved the draft, selected chat, theme, model profile, QQ configuration and Gmail client."
+    Write-Output "$previousVersion -> $($installed.DisplayVersion): in-place upgrade replaced the running executor and preserved the draft, selected chat, theme, model profile, QQ configuration and Gmail client."
 } finally {
     if ($upgrade -and !$upgrade.HasExited) { $upgrade.Kill(); $upgrade.WaitForExit() }
+    if ($previousWorker -and !$previousWorker.HasExited) { $previousWorker.Kill(); $previousWorker.WaitForExit() }
     $uninstaller = Join-Path $destination 'uninstall.exe'
     if ((Test-Path -LiteralPath $uninstaller) -and (Resolve-Path -LiteralPath $uninstaller).Path -eq [IO.Path]::Combine($directory, 'Custom Install', 'uninstall.exe')) {
         Start-Process -WindowStyle Hidden -FilePath $uninstaller -ArgumentList "/S _?=$destination" -Wait
