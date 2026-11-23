@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NotRequired, TypedDict
 
@@ -26,6 +26,15 @@ class Event(TypedDict):
     sequence: int
     kind: str
     detail: str
+
+
+class TraceEvent(TypedDict):
+    task: str
+    sequence: int
+    kind: str
+    occurred_at_ms: int | None
+    version: int | None
+    operation: str | None
 
 
 class SteeringReceipt(TypedDict):
@@ -75,6 +84,22 @@ class Grant:
 
 
 @dataclass(frozen=True)
+class ApprovalRule:
+    """Require a human decision for this tool on one resource, or on every resource."""
+
+    tool: str
+    resource: str | None = None
+
+
+@dataclass(frozen=True)
+class ApprovalPolicy:
+    """Revisioned confirmation rules shared by a principal's conversations."""
+
+    revision: int
+    rules: tuple[ApprovalRule, ...]
+
+
+@dataclass(frozen=True)
 class Peer:
     conversation: str
     agent: str
@@ -93,6 +118,37 @@ class Observation(TypedDict):
     output: str
 
 
+class _OperationWait(TypedDict):
+    kind: Literal["prior_operation", "receipt_review"]
+    operation: str
+
+
+class _RequestWait(TypedDict):
+    kind: Literal["user_input", "delivery_approval", "delivery_declined"]
+    request: str
+
+
+class _PeerWait(TypedDict):
+    kind: Literal["peer_replies"]
+    tasks: list[str]
+
+
+class _CheckpointWait(TypedDict):
+    kind: Literal["before_dispatch"]
+    tool: str
+    proposed_version: int
+
+
+class ActionReview(TypedDict):
+    kind: Literal["action_approval", "action_declined"]
+    request: str
+    policy_revision: int
+    action: Action
+
+
+WaitReason = _OperationWait | _RequestWait | _PeerWait | _CheckpointWait | ActionReview
+
+
 class Snapshot(TypedDict):
     id: str
     goal: str
@@ -108,7 +164,7 @@ class Snapshot(TypedDict):
     grants: NotRequired[list[dict]]
     plan: NotRequired[dict]
     prior_plan: NotRequired[dict]
-    waiting_on: NotRequired[list[dict]]
+    waiting_on: NotRequired[list[WaitReason]]
     delegates: NotRequired[list[dict]]
     answers: NotRequired[list[dict]]
     input_requests: NotRequired[list[dict]]
@@ -117,6 +173,12 @@ class Snapshot(TypedDict):
     progress: NotRequired[str]
     pending_receipts: NotRequired[list[dict]]
     requested_by: NotRequired[str]
+
+
+class ModelInput(Snapshot):
+    """A model callback also sees the host's trusted instructions when configured."""
+
+    system_instructions: NotRequired[str]
 
 
 @dataclass(frozen=True)
@@ -205,10 +267,32 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class Tool:
+    """A host capability. Optional resources limit new dispatches to exact identifiers."""
+
     execute: Callable[[ToolCall], str | Awaitable[str]]
     overlap_revisions: bool = False
     reconcile: Callable[[ToolCall], Reconciliation | Awaitable[Reconciliation]] | None = None
+    resources: Collection[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.resources is None:
+            return
+        if isinstance(self.resources, (str, bytes, Mapping)) or not isinstance(
+            self.resources, Collection
+        ):
+            raise TypeError("resources must be a collection of exact resource identifiers")
+        names = tuple(self.resources)
+        for name in names:
+            if (
+                not isinstance(name, str)
+                or not name
+                or name.strip() != name
+                or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in name)
+            ):
+                raise ValueError(f"invalid resource identifier: {name!r}")
+        object.__setattr__(self, "resources", frozenset(names))
 
 
-Model = Callable[[Snapshot], Decision | Awaitable[Decision]]
+SystemInstructions = str | Callable[[Context], str | None | Awaitable[str | None]]
+Model = Callable[[ModelInput], Decision | Awaitable[Decision]]
 CompletionPolicy = Callable[[Snapshot, str], None | Awaitable[None]]

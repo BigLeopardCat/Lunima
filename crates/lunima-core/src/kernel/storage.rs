@@ -184,17 +184,22 @@ fn pg_params(args: &[Value]) -> Vec<(&(dyn postgres::types::ToSql + Sync), postg
 }
 
 impl Db {
-    /// All sessions delivering a timer use the storage clock, including remote PG hosts.
-    pub(crate) fn unix_time_ms(&self) -> Result<i64> {
-        let sql = match self {
+    pub(crate) fn clock_ms_sql(&self) -> &'static str {
+        match self {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(_) => "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            Self::Sqlite(_) => "CAST(unixepoch('subsec') * 1000 AS INTEGER)",
             #[cfg(feature = "postgres-store")]
-            Self::Postgres(_) => {
-                "SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint"
-            }
-        };
-        self.one(sql, params![], |row| row.get(0))
+            Self::Postgres(_) => "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint",
+        }
+    }
+
+    /// All sessions use the storage clock, including remote PG hosts.
+    pub(crate) fn unix_time_ms(&self) -> Result<i64> {
+        self.one(
+            &format!("SELECT {}", self.clock_ms_sql()),
+            params![],
+            |row| row.get(0),
+        )
     }
 
     pub(crate) fn scheduler_lock(&self, database: &Database) -> Result<OwnerLock> {
@@ -242,7 +247,23 @@ impl Db {
         let schema = include_str!("schema.sql");
         match &*tx {
             #[cfg(feature = "sqlite")]
-            Self::Sqlite(db) => db.execute_batch(schema)?,
+            Self::Sqlite(db) => {
+                db.execute_batch(schema)?;
+                for (name, sql_type) in [
+                    ("occurred_at_ms", "BIGINT"),
+                    ("goal_version", "BIGINT"),
+                    ("operation", "TEXT"),
+                ] {
+                    if !tx.exists(
+                        "SELECT 1 FROM pragma_table_info('events') WHERE name=?1",
+                        params![name],
+                    )? {
+                        db.execute_batch(&format!(
+                            "ALTER TABLE events ADD COLUMN {name} {sql_type}"
+                        ))?;
+                    }
+                }
+            }
             #[cfg(feature = "postgres-store")]
             Self::Postgres(db) => {
                 let schema = schema.replace(
@@ -251,6 +272,8 @@ impl Db {
                 );
                 let mut client = db.borrow_mut();
                 client.batch_execute(&schema)?;
+                client.batch_execute("ALTER TABLE events ADD COLUMN IF NOT EXISTS occurred_at_ms BIGINT,
+                    ADD COLUMN IF NOT EXISTS goal_version BIGINT, ADD COLUMN IF NOT EXISTS operation TEXT")?;
                 client.batch_execute("CREATE INDEX IF NOT EXISTS tasks_ready_order ON tasks(rowid) WHERE state IN ('accepted','running')")?;
             }
         }
@@ -441,6 +464,30 @@ impl Deref for Transaction<'_> {
     }
 }
 impl Transaction<'_> {
+    /// Policy readers share the lock for the principal. PostgreSQL's two-key lock namespace is
+    /// separate from command deduplication. SQLite already holds its write transaction.
+    pub(super) fn lock_approval_policy(
+        &self,
+        _ctx: &crate::TaskContext,
+        _exclusive: bool,
+    ) -> Result<()> {
+        #[cfg(feature = "postgres-store")]
+        #[allow(irrefutable_let_patterns)]
+        if let Db::Postgres(client) = &*self.db {
+            let scope = serde_json::to_string(&(&_ctx.tenant, &_ctx.subject))?;
+            let sql = if _exclusive {
+                "SELECT pg_advisory_xact_lock(1,hashtext($1))"
+            } else {
+                "SELECT pg_advisory_xact_lock_shared(1,hashtext($1))"
+            };
+            client
+                .borrow_mut()
+                .query(sql, &[&scope])
+                .map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn commit(mut self) -> Result<()> {
         self.db.batch("COMMIT")?;
         self.finished = true;

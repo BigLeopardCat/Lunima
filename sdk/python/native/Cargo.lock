@@ -420,7 +420,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lunima-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fs2",
  "native-tls",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "lunima-python-runtime"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "lunima-core",
  "serde",

@@ -1,6 +1,6 @@
 use lunima_core::{
-    AgentRoute, Control, FollowUp, Grant, Kernel, MemoryChange, Result, Scheduler, TaskContext,
-    TaskOptions,
+    AgentRoute, ApprovalRule, Control, FollowUp, Grant, Kernel, MemoryChange, Result, Scheduler,
+    TaskContext, TaskOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,6 +8,11 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum Command {
+    ApprovalPolicy,
+    SetApprovalPolicy {
+        rules: Vec<ApprovalRule>,
+        expected_revision: i64,
+    },
     Submit {
         command: String,
         goal: String,
@@ -30,6 +35,11 @@ pub enum Command {
         limit: usize,
     },
     Events {
+        task: String,
+        after: i64,
+        limit: i64,
+    },
+    Trace {
         task: String,
         after: i64,
         limit: i64,
@@ -84,6 +94,13 @@ pub fn run(
     cmd: Command,
 ) -> Result<Value> {
     let value = match cmd {
+        Command::ApprovalPolicy => json!(k.approval_policy(ctx)?),
+        Command::SetApprovalPolicy {
+            rules,
+            expected_revision,
+        } => {
+            json!(k.set_approval_policy(ctx, &rules, expected_revision)?)
+        }
         Command::Submit {
             command,
             goal,
@@ -119,6 +136,9 @@ pub fn run(
         }
         Command::Events { task, after, limit } => {
             json!(k.event_page_in_context(ctx, &task, after, limit)?)
+        }
+        Command::Trace { task, after, limit } => {
+            json!(k.trace_in_context(ctx, &task, after, limit)?)
         }
         Command::PlanHistory {
             task,

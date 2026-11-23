@@ -1,5 +1,5 @@
 use super::{
-    Kernel, event,
+    Kernel, operation_event,
     storage::{Transaction, params},
 };
 use crate::{Host, Observation, PendingReceipt, Reconciliation, Result, Snapshot, ToolCall};
@@ -74,7 +74,7 @@ impl Kernel {
                     params![operation, id, pending.version],
                 )? == 1
                 {
-                    event(&tx, id, "retry_verified", operation)?;
+                    operation_event(&tx, id, "retry_verified", operation, operation)?;
                     resume_after_review(&tx, id)?;
                 }
                 tx.commit()?;
@@ -106,7 +106,13 @@ impl Kernel {
                 params![id, message, pending.version],
             )?;
             let detail = serde_json::json!({"operation": pending.operation, "version": pending.version, "evidence": reason});
-            event(&tx, id, "verification_required", &detail.to_string())?;
+            operation_event(
+                &tx,
+                id,
+                "verification_required",
+                &detail.to_string(),
+                &pending.operation,
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -155,13 +161,20 @@ impl Kernel {
             )?;
         }
         if recovered {
-            event(&tx, id, "reconciled", &pending.operation)?;
+            operation_event(
+                &tx,
+                id,
+                "reconciled",
+                &pending.operation,
+                &pending.operation,
+            )?;
         }
-        event(
+        operation_event(
             &tx,
             id,
             "observed",
             &serde_json::to_string(&(&pending.operation, output))?,
+            &pending.operation,
         )?;
         tx.commit()?;
         Ok(())
@@ -176,6 +189,7 @@ fn resume_after_review(tx: &Transaction<'_>, id: &str) -> Result<()> {
                         AND d.required=1 AND d.state IN ('pending','declined'))
         AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM input_requests WHERE task=?1 AND state='pending')
+        AND NOT EXISTS (SELECT 1 FROM action_approvals a WHERE a.task=?1 AND a.version=tasks.version AND a.state IN ('pending','declined'))
         AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation)
                         WHERE a.task=?1 AND a.version=tasks.version)", params![id])?;
     Ok(())

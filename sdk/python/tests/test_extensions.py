@@ -224,6 +224,76 @@ class ExtensionContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await task.wait(timeout=10))["artifact"], "verified")
             self.assertEqual(calls, [calls[0], calls[0]])
 
+    async def test_tool_resources_are_exact_frozen_capabilities(self):
+        seen = []
+
+        def read(call):
+            seen.append(call.resource)
+            return call.resource
+
+        def choose(task):
+            if task["observations"]:
+                return Decision.complete(task["observations"][-1]["output"])
+            return Decision.act(self.grant.tool, task["goal"], "")
+
+        names = ["source", "资料/*"]
+        tool = Tool(read, resources=names)
+        names.append("extra")
+        self.assertEqual(tool.resources, frozenset({"source", "资料/*"}))
+        with self.assertRaises(TypeError):
+            Tool(read, resources="source")
+        for invalid in ("", " padded", "a\nb", 123):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Tool(read, resources=[invalid])
+
+        async with Runtime(**self.db, model=choose, tools={self.grant.tool: tool}) as runtime:
+            for resource in ("source", "资料/*", "资料/01", "Source", "extra"):
+                task = await runtime.submit(
+                    self.ctx, resource, grants=[Grant(self.grant.tool, resource)]
+                )
+                result = await task.wait(timeout=10)
+                if resource in tool.resources:
+                    self.assertEqual(result["artifact"], resource)
+                else:
+                    self.assertEqual(result["state"], "failed")
+                    self.assertIn("unavailable", result["problem"])
+                    self.assertNotIn("dispatched", [e["kind"] for e in await task.trace()])
+            self.assertEqual(seen, ["source", "资料/*"])
+
+    async def test_retired_resource_can_reconcile_but_cannot_redispatch(self):
+        calls, lookups = [], []
+
+        def write(call):
+            calls.append(call.operation)
+            raise TimeoutError("provider did not acknowledge")
+
+        async with self.runtime(
+            {self.grant.tool: Tool(write, resources=(self.grant.resource,))}
+        ) as runtime:
+            task = await runtime.submit(self.ctx, self.grant.tool, grants=[self.grant])
+            pending = await task.wait(states=["waiting"], timeout=10)
+            operation = pending["pending_receipts"][0]["operation"]
+
+        def reconcile(call):
+            lookups.append((call.operation, call.resource))
+            return Reconciliation.safe_to_retry()
+
+        async with self.runtime(
+            {self.grant.tool: Tool(write, resources=(), reconcile=reconcile)}
+        ) as runtime:
+            restored = runtime.task(self.ctx, task.id)
+            await restored.recheck(operation)
+            final = await restored.wait(timeout=10)
+            self.assertEqual(final["state"], "failed")
+            self.assertIn("unavailable", final["problem"])
+            self.assertTrue(lookups)
+            self.assertEqual(set(lookups), {(operation, self.grant.resource)})
+            self.assertEqual(calls, [operation])
+            self.assertEqual(
+                [e["operation"] for e in await restored.trace() if e["kind"] == "dispatched"],
+                [operation],
+            )
+
     async def test_history_cursor_is_scoped_and_survives_restart_and_new_submissions(self):
         tools = {self.grant.tool: Tool(lambda call: call.task)}
         async with self.runtime(tools) as runtime:

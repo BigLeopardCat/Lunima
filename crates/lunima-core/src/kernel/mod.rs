@@ -10,6 +10,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 mod agents;
+mod approval;
 mod background;
 mod context;
 mod control;
@@ -22,6 +23,8 @@ mod recovery;
 mod runtime;
 mod steering;
 mod storage;
+mod trace;
+use trace::{event, operation_event};
 mod wait;
 pub use runtime::{Runtime, Scheduler};
 pub use storage::Database;
@@ -402,9 +405,10 @@ impl Kernel {
             }
             (delivery.action.clone(), None)
         } else {
-            let proposal: Option<String> = self.db.optional(
-                "SELECT proposal FROM checkpoints WHERE task=?1 AND released=1
-                 AND proposed_version=?2 AND proposal IS NOT NULL",
+            let proposal: Option<String> = self.db.one(
+                "SELECT COALESCE(
+                   (SELECT action FROM action_approvals WHERE task=?1 AND version=?2 AND state='approved'),
+                   (SELECT proposal FROM checkpoints WHERE task=?1 AND released=1 AND proposed_version=?2))",
                 params![task.id, task.version],
                 |r| r.get(0),
             )?;
@@ -546,7 +550,16 @@ impl Kernel {
             tx.commit()?;
             return Ok(None);
         }
-        let operation = delivery.map_or_else(|| Uuid::new_v4().to_string(), |d| d.id);
+        let operation = match delivery {
+            Some(delivery) => delivery.id,
+            None => match approval::operation(&tx, task, action, &proposal)? {
+                Some(operation) => operation,
+                None => {
+                    tx.commit()?;
+                    return Ok(None);
+                }
+            },
+        };
         tx.execute(
             "INSERT INTO actions(operation,task,version,action) VALUES(?1,?2,?3,?4)",
             params![operation, task.id, version, proposal],
@@ -562,11 +575,12 @@ impl Kernel {
             "UPDATE tasks SET state='running' WHERE id=?1",
             params![&task.id],
         )?;
-        event(
+        operation_event(
             &tx,
             &task.id,
             "dispatched",
             &serde_json::to_string(&(&operation, action))?,
+            &operation,
         )?;
         tx.commit()?;
         Ok(Some(operation))
@@ -632,24 +646,4 @@ fn insert_task(
     event(tx, &id, "accepted", goal)?;
     delivery::set_requirement(tx, &id, 1, options.required_delivery)?;
     Ok(id)
-}
-
-fn event(db: &Db, task: &str, kind: &str, detail: &str) -> Result<()> {
-    db.execute("INSERT INTO events(task,sequence,kind,detail) SELECT ?1,COALESCE(MAX(sequence),0)+1,?2,?3 FROM events WHERE task=?1",
-        params![task, kind, detail])?;
-    if matches!(
-        kind,
-        "agent_received"
-            | "agent_replies_received"
-            | "follow_up_fired"
-            | "input_requested"
-            | "finding_published"
-    ) {
-        db.execute(
-            "INSERT INTO inbox_events(task,sequence) SELECT e.task,MAX(e.sequence) FROM events e
-            JOIN task_context c ON c.task=e.task WHERE e.task=?1 GROUP BY e.task",
-            params![task],
-        )?;
-    }
-    Ok(())
 }

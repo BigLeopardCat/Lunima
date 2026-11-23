@@ -1,5 +1,8 @@
 #![cfg(any(feature = "sqlite", feature = "postgres-store"))]
 
+#[path = "agent_runtime/approval.rs"]
+mod approval;
+
 use lunima_core::{
     Action, Control, Database, Decision, Finding, FollowUp, FollowUpState, Grant, Host, Kernel,
     MemoryChange, Model, PlanStep, Result, Snapshot, StepEvidence, TaskContext, TaskPlan,
@@ -664,7 +667,8 @@ fn contract(db: &Database) -> Result<()> {
     live_steering(db, &ctx, true, 2)?;
     live_steering(db, &ctx, true, 1)?;
     live_steering(db, &ctx, false, 2)?;
-    steer_peers(db, &ctx)
+    steer_peers(db, &ctx)?;
+    approval::contract(db, &ctx)
 }
 #[cfg(feature = "sqlite")]
 #[test]

@@ -1,5 +1,5 @@
 use super::{
-    Kernel, delivery, event, input, insert_task,
+    Kernel, approval, delivery, event, input, insert_task,
     storage::{Db, Transaction, params},
 };
 use crate::{
@@ -48,6 +48,7 @@ impl Kernel {
             WHERE NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=t.id)
             AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=t.id AND a.version=t.version)
             AND NOT EXISTS (SELECT 1 FROM input_requests i WHERE i.task=t.id AND i.state='pending')
+            AND NOT EXISTS (SELECT 1 FROM action_approvals a WHERE a.task=t.id AND a.version=t.version AND a.state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=t.id AND d.version=t.version AND d.required=1 AND d.state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM checkpoints p WHERE p.task=t.id AND p.released=0 AND p.proposed_version IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM agent_requests a JOIN tasks c ON c.id=a.child
@@ -132,6 +133,7 @@ impl Kernel {
             AND NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=?1)
             AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1 AND a.version=?2)
             AND NOT EXISTS (SELECT 1 FROM input_requests WHERE task=?1 AND state='pending')
+            AND NOT EXISTS (SELECT 1 FROM action_approvals WHERE task=?1 AND version=?2 AND state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM deliveries WHERE task=?1 AND version=?2 AND required=1 AND state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
             AND EXISTS (SELECT 1 FROM agent_requests WHERE parent=?1 AND version=?2 AND pending=1)
@@ -172,6 +174,7 @@ pub(super) fn withdraw(tx: &Transaction<'_>, parent: &str, version: i64) -> Resu
         if tx.execute("UPDATE tasks SET state='cancelled',problem=NULL WHERE id=?1 AND state IN ('accepted','running','waiting')",params![child])? == 1 {
             let child_version=tx.one("SELECT version FROM tasks WHERE id=?1",params![child],|r|r.get(0))?;
             input::withdraw(tx,&child,child_version)?;
+            approval::withdraw(tx,&child,child_version)?;
             delivery::invalidate(tx,&child,child_version)?;
             withdraw(tx,&child,child_version)?;
             event(tx,&child,"delegation_withdrawn",parent)?;

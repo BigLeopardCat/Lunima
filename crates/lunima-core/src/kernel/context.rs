@@ -71,7 +71,7 @@ impl Kernel {
             ON CONFLICT(task) DO UPDATE SET version=excluded.version,text=excluded.text",
             params![task, version, text],
         )?;
-        super::event(&tx, task, "progress", &text.len().to_string())?;
+        super::operation_event(&tx, task, "progress", &text.len().to_string(), operation)?;
         tx.commit()?;
         Ok(true)
     }
@@ -257,6 +257,13 @@ impl Kernel {
         change: Control,
     ) -> Result<ControlReceipt> {
         self.authorize(context, id)?;
-        self.apply_control(id, &context.command(command)?, command, version, change)
+        self.apply_control(
+            id,
+            &context.command(command)?,
+            command,
+            version,
+            change,
+            Some(&context.subject),
+        )
     }
 }

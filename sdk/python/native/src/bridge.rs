@@ -50,15 +50,21 @@ type Reply = Result<Value>;
 pub struct Bridge {
     next: AtomicU64,
     pending: Mutex<HashMap<u64, SyncSender<Reply>>>,
+    resources: HashMap<String, HashSet<String>>,
     overlap: HashSet<String>,
     reconciled: HashSet<String>,
 }
 
 impl Bridge {
-    pub fn new(overlap: HashSet<String>, reconciled: HashSet<String>) -> Self {
+    pub fn new(
+        resources: HashMap<String, HashSet<String>>,
+        overlap: HashSet<String>,
+        reconciled: HashSet<String>,
+    ) -> Self {
         Self {
             next: AtomicU64::new(1),
             pending: Mutex::default(),
+            resources,
             overlap,
             reconciled,
         }
@@ -101,6 +107,12 @@ fn tool_args(call: &ToolCall<'_>, action: &Action) -> Value {
 }
 
 impl Host for Bridge {
+    fn supports(&self, action: &Action) -> bool {
+        self.resources
+            .get(&action.tool)
+            .is_none_or(|names| names.contains(&action.resource))
+    }
+
     fn can_overlap_revision(&self, action: &Action) -> bool {
         self.overlap.contains(&action.tool)
     }

@@ -1,4 +1,4 @@
-use super::{Kernel, agents, delivery, event, input, storage::params};
+use super::{Kernel, agents, approval, delivery, input, storage::params};
 use crate::{Control, ControlReceipt, Result};
 
 impl Kernel {
@@ -11,7 +11,7 @@ impl Kernel {
         expected_version: i64,
         change: Control,
     ) -> Result<ControlReceipt> {
-        self.apply_control(task, command_id, command_id, expected_version, change)
+        self.apply_control(task, command_id, command_id, expected_version, change, None)
     }
 
     pub(super) fn apply_control(
@@ -21,9 +21,13 @@ impl Kernel {
         command_id: &str,
         expected_version: i64,
         change: Control,
+        actor: Option<&str>,
     ) -> Result<ControlReceipt> {
         if command_id.trim().is_empty() {
             return Err("command ID must not be empty".into());
+        }
+        if matches!(change, Control::ReviewAction { .. }) && actor.is_none() {
+            return Err("tool approval requires an authenticated task context".into());
         }
         let request = serde_json::to_string(&(task, expected_version, &change))?;
         let tx = self.db.write(Some(task), Some(key))?;
@@ -91,9 +95,11 @@ impl Kernel {
                 }
                 let withdrew_question = input::withdraw(&tx, task, version)?;
                 let withdrew_peers = agents::withdraw(&tx, task, version)?;
+                let withdrew_approval = approval::withdraw(&tx, task, version)?;
                 if (delivery::invalidate(&tx, task, version)?
                     || withdrew_question
-                    || withdrew_peers)
+                    || withdrew_peers
+                    || withdrew_approval)
                     && state == "waiting"
                 {
                     state = "running".into();
@@ -122,6 +128,7 @@ impl Kernel {
                     .into());
                 }
                 state = "cancelled".into();
+                approval::withdraw(&tx, task, version)?;
                 delivery::invalidate(&tx, task, version)?;
                 input::withdraw(&tx, task, version)?;
                 agents::withdraw(&tx, task, version)?;
@@ -152,6 +159,20 @@ impl Kernel {
                 }
                 "released"
             }
+            Control::ReviewAction { request, allow } => {
+                if state != "waiting" {
+                    return Err(crate::CommandError::Conflict(
+                        "task is not waiting for tool approval".into(),
+                    )
+                    .into());
+                }
+                state = approval::review(&tx, task, version, request, *allow)?.into();
+                if *allow {
+                    "action_approved"
+                } else {
+                    "action_declined"
+                }
+            }
             Control::Decide { request, allow } => {
                 state = delivery::decide(&tx, task, version, request, *allow)?;
                 if *allow {
@@ -173,11 +194,16 @@ impl Kernel {
                 "input_replied"
             }
         };
-        let detail = serde_json::json!({
+        let mut detail = serde_json::json!({
             "command_id": command_id, "expected_version": expected_version,
             "version": version, "state": state, "change": change,
         });
-        event(&tx, task, kind, &detail.to_string())?;
+        if let Control::ReviewAction { request, .. } = &change {
+            detail["reviewed_by"] = serde_json::json!(actor);
+            super::operation_event(&tx, task, kind, &detail.to_string(), request)?;
+        } else {
+            super::event(&tx, task, kind, &detail.to_string())?;
+        }
         let cursor = tx.one(
             "SELECT MAX(sequence) FROM events WHERE task=?1",
             params![task],

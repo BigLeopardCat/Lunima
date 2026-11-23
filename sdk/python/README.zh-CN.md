@@ -1,0 +1,74 @@
+# Lunima
+
+[English](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/README.md) · 简体中文
+
+Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，内核负责任务调度、授权、目标修订、事件和恢复。Python 应用使用 `asyncio` 调用随包分发的 Rust Core，可以选择 SQLite 或 PostgreSQL。
+
+## 安装
+
+支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.2.0.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+
+在仓库根目录构建发行物的命令如下。需要 Rust 1.92+ 和 C 编译工具。Linux 源码构建还需要 OpenSSL 开发文件和 pkg-config。产物写入 `target/python-dist`。
+
+```console
+python -m pip install build
+python -m build --outdir target/python-dist sdk/python
+python -m pip install --no-index --find-links target/python-dist lunima==0.2.0
+```
+
+## 第一个运行时
+
+下面的程序可以独立运行。它注册一个文本工具，授予本次任务读取指定资源的能力，再从工具回执交付结果。
+
+```python
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from lunima import Context, Decision, Grant, Runtime, Snapshot, Tool, ToolCall
+
+
+def decide(task: Snapshot) -> Decision:
+    if task["observations"]:
+        return Decision.complete(task["observations"][-1]["output"])
+    return Decision.act("text.normalize", "input", task["goal"])
+
+
+async def normalize(call: ToolCall) -> str:
+    return " ".join(call.input.split())
+
+
+async def main() -> None:
+    with TemporaryDirectory() as directory:
+        async with Runtime(
+            sqlite=Path(directory) / "state.db",
+            model=decide,
+            tools={"text.normalize": Tool(normalize, overlap_revisions=True)},
+        ) as runtime:
+            ctx = Context("example", "user-1", "chat-1", "assistant")
+            task = await runtime.submit(ctx, "a   b", grants=[Grant("text.normalize", "input")])
+            print((await task.wait(timeout=10))["artifact"])
+
+
+asyncio.run(main())
+```
+
+输出为 `a b`。可用普通函数或异步函数实现模型和工具。同步回调在线程中运行，异步回调使用宿主的事件循环。工具获得稳定的 `operation` 编号，可以用它记录和查询外部效果。
+
+## 接入自己的项目
+
+| 需求 | 公共接口 |
+| --- | --- |
+| 组合独立模块或安装第三方工具包 | `ToolRegistry.include`、`ToolRegistry.load`、`Tool`、`Reconciliation` |
+| 核验模型提出的最终答复或待交付内容 | `Runtime(completion=...)`、`CompletionPolicy` |
+| 配置系统指令和按工具或资源进行的人工审批 | `Runtime(system_instructions=...)`、`Runtime.set_approval_policy`、`Task.review_action` |
+| 接入已有 MCP 服务或向外部客户端开放任务 | 可选 `lunima[mcp]` 包提供的 `lunima.mcp` 与 `lunima.mcp_server` |
+| 导出不含业务内容的运行记录 | `Task.trace(after=..., limit=...)` |
+| 提交、改要求、取消或等待 | `Runtime.submit`、`Task.steer`、`Task.cancel`、`Task.wait` |
+| 用户回复、交付批准、释放暂停点 | `Task.reply`、`Task.decide`、`Task.release` |
+| 恢复对话和订阅任务事件 | `Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
+| 调整计划、委派、按主题记忆、安排跟进 | `Decision.plan`、`Decision.delegate`、`Runtime.change_memory`、`Runtime.schedule` |
+
+每个数据库对应一个运行时所有者，宿主在应用生命周期内打开它，供多个请求共用。用 `postgres=dsn` 选择 PostgreSQL，用 `sqlite=path` 选择文件数据库。身份认证、接入渠道、工具凭据和业务策略属于宿主。[公共 API 与生命周期](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/api.zh-CN.md) · [编写和分发扩展](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/extensions.zh-CN.md)
+
+运行中核验权限、协议和模型行为的示例见各自的开发指南。[系统指令与审批](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/policies.zh-CN.md) · [外部 MCP 工具](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/mcp.zh-CN.md) · [向 MCP 客户端提供任务](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/mcp-server.zh-CN.md) · [运行观测](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/observability.zh-CN.md) · [行为评测](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/evaluation.zh-CN.md)

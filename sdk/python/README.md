@@ -1,22 +1,24 @@
 # Lunima
 
-Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，内核负责任务调度、授权、目标修订、事件和恢复。Python 应用使用 `asyncio` 调用随包分发的 Rust Core，可以选择 SQLite 或 PostgreSQL。
+English · [简体中文](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/README.zh-CN.md)
 
-## 安装
+Lunima is an embeddable runtime for asynchronous agents. Your application supplies the model and tools. The Rust core schedules work, enforces permissions, handles changes to a running task, and records the events it needs to recover. Python applications use `asyncio` and can store tasks in SQLite or PostgreSQL.
 
-支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.1.1.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+## Installation
 
-在仓库根目录构建发行物的命令如下。需要 Rust 1.92+ 和 C 编译工具。Linux 源码构建还需要 OpenSSL 开发文件和 pkg-config。产物写入 `target/python-dist`。
+Use Python 3.11 or later. Install a wheel for your platform in your project's virtual environment with `python -m pip install <path-to-wheel>`. Each platform wheel includes the native runtime. You can also install `lunima-0.2.0.tar.gz`. The source distribution includes the matching Core source, and pip uses Maturin to compile it locally.
+
+To build from a checkout, run the following commands at the repository root. Source builds require Rust 1.92 or later and a C toolchain. Linux builds also require the OpenSSL development files and `pkg-config`. The distributions are written to `target/python-dist`.
 
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.1.1
+python -m pip install --no-index --find-links target/python-dist lunima==0.2.0
 ```
 
-## 第一个运行时
+## Your first task
 
-下面的程序可以独立运行。它注册一个文本工具，授予本次任务读取指定资源的能力，再从工具回执交付结果。
+This example registers a text-normalization tool, grants one task access to its input resource, and returns the observed tool output. It uses a temporary SQLite database.
 
 ```python
 import asyncio
@@ -51,17 +53,22 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-输出为 `a b`。可用普通函数或异步函数实现模型和工具。同步回调在线程中运行，异步回调使用宿主的事件循环。工具获得稳定的 `operation` 编号，可以用它记录和查询外部效果。
+The program prints `a b`. Both the model and the tool can be ordinary or async Python functions. The SDK runs synchronous callbacks in a thread and async callbacks on the host event loop. Each tool call carries a stable `operation` ID that the host can use to record and look up an external effect.
 
-## 接入自己的项目
+## Integrating with an application
 
-| 需求 | 公共接口 |
+| What the host needs to do | Public API |
 | --- | --- |
-| 组合独立模块或安装第三方工具包 | `ToolRegistry.include`、`ToolRegistry.load`、`Tool`、`Reconciliation` |
-| 核验模型提出的最终答复或待交付内容 | `Runtime(completion=...)`、`CompletionPolicy` |
-| 提交、改要求、取消或等待 | `Runtime.submit`、`Task.steer`、`Task.cancel`、`Task.wait` |
-| 用户回复、交付批准、释放暂停点 | `Task.reply`、`Task.decide`、`Task.release` |
-| 恢复对话和订阅任务事件 | `Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
-| 调整计划、委派、按主题记忆、安排跟进 | `Decision.plan`、`Decision.delegate`、`Runtime.change_memory`、`Runtime.schedule` |
+| Combine local providers or load a separately packaged tool | `ToolRegistry.include`, `ToolRegistry.load`, `Tool`, `Reconciliation` |
+| Validate a proposed answer or an artifact awaiting delivery | `Runtime(completion=...)`, `CompletionPolicy` |
+| Supply system instructions or require human approval for a tool or resource | `Runtime(system_instructions=...)`, `Runtime.set_approval_policy`, `Task.review_action` |
+| Use external MCP tools or expose tasks to an MCP client | `lunima.mcp` and `lunima.mcp_server` in the optional `mcp` extra |
+| Export task diagnostics without application content | `Task.trace(after=..., limit=...)` |
+| Submit a task, revise its goal, cancel it, or wait for a state | `Runtime.submit`, `Task.steer`, `Task.cancel`, `Task.wait` |
+| Answer a question, approve a delivery, or release a checkpoint | `Task.reply`, `Task.decide`, `Task.release` |
+| Reopen a conversation or subscribe to task events | `Runtime.history`, `Runtime.task`, `Task.snapshot`, `Task.events`, `Task.stream` |
+| Revise a plan, delegate work, record memory by topic, or schedule a follow-up | `Decision.plan`, `Decision.delegate`, `Runtime.change_memory`, `Runtime.schedule` |
 
-每个数据库对应一个运行时所有者，宿主在应用生命周期内打开它，供多个请求共用。用 `postgres=dsn` 选择 PostgreSQL，用 `sqlite=path` 选择文件数据库。身份认证、接入渠道、工具凭据和业务策略属于宿主。[公共 API 与生命周期](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/api.md) · [编写和分发扩展](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/extensions.md)
+Keep one runtime owner per database open for the lifetime of your application and share it across requests. Use `postgres=dsn` for PostgreSQL or `sqlite=path` for a local file. Your host handles authentication, channels, tool credentials, and business policy. [Public API and lifecycle](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/api.md) · [Writing and distributing extensions](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/extensions.md)
+
+The guides include working examples for configuring approvals, integrating MCP in either direction, inspecting runtime behavior, and evaluating a model adapter. [System instructions and approvals](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/policies.md) · [Using external MCP tools](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/mcp.md) · [Serving tasks over MCP](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/mcp-server.md) · [Task traces](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/observability.md) · [Behavior evaluations](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/evaluation.md)

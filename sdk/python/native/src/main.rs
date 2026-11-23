@@ -9,12 +9,14 @@ use lunima_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, BufRead, Read},
     sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
+
+const PROTOCOL: u32 = 3;
 
 #[derive(Deserialize)]
 struct Config {
@@ -22,6 +24,7 @@ struct Config {
     database: Store,
     workers: usize,
     tools: Vec<String>,
+    resources: HashMap<String, HashSet<String>>,
     overlap: HashSet<String>,
     reconcile: HashSet<String>,
     #[serde(default)]
@@ -58,14 +61,18 @@ struct Review {
 }
 
 fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
-    if config.protocol != 2 {
+    if config.protocol != PROTOCOL {
         return Err("incompatible Lunima SDK protocol".into());
     }
     let db = match config.database {
         Store::Sqlite(path) => Database::sqlite(path),
         Store::Postgres(url) => Database::postgres(&url)?,
     };
-    let bridge = Arc::new(Bridge::new(config.overlap, config.reconcile));
+    let bridge = Arc::new(Bridge::new(
+        config.resources,
+        config.overlap,
+        config.reconcile,
+    ));
     let mut registry = ToolRegistry::new();
     for name in config.tools {
         registry.register(name, bridge.clone())?;
@@ -125,7 +132,7 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
             }
         })?;
 
-    respond(0, Ok(json!({"protocol":2})))?;
+    respond(0, Ok(json!({"protocol":PROTOCOL})))?;
     loop {
         // Closing the owning Python process preserves unfinished dispatches for Core recovery.
         // There can be a worker blocked in a Python callback, so do not join it on EOF.

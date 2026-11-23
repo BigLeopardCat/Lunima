@@ -1,10 +1,12 @@
-# 扩展模型、工具与完成判据
+# Extend models, tools, and completion policies
 
-模型是从 `Snapshot` 返回 `Decision` 的函数。一个宿主可在函数里按 `task["context"]["agent"]` 选择不同策略。工具接收 `ToolCall` 并返回字符串回执。完成判据检查候选产物。三者都支持普通函数和异步函数。
+English · [简体中文](extensions.zh-CN.md)
 
-## 定义任务何时完成
+A model is a function that takes a `Snapshot` and returns a `Decision`. The host can select a model strategy using `task["context"]["agent"]`. A tool receives a `ToolCall` and returns a string receipt. A completion policy validates a proposed artifact. Each of these callbacks can be synchronous or asynchronous.
 
-默认判据接受与当前目标版本的一项工具输出完全相同的内容。需要汇总多项结果时，可以把以下函数作为 `Runtime(completion=validate_summary, ...)` 的参数。这个例子约定输入含两段文本，最终答复按观察顺序逐行列出它们。
+## Defining when a task is complete
+
+The default policy accepts an artifact that exactly matches one tool output from the current goal version. To combine observations, pass a policy such as `Runtime(completion=validate_summary, ...)`. This example requires exactly two observed texts and checks that the final artifact contains both in order, one per line.
 
 ```python
 from lunima import Snapshot
@@ -16,9 +18,9 @@ def validate_summary(task: Snapshot, candidate: str) -> None:
         raise ValueError("expected both observed lines in order")
 ```
 
-正常返回 `None` 表示接受，抛出异常会将原因记录在对应任务版本的 `problem` 中。判据在事务外运行，重启后可能重算，应避免发送、写文件等副作用。用户在校验期间可以改要求或取消。有必须批准的外部交付时，判据先核验待交付内容；批准后以目标工具的真实回执结束任务。需要私下检查时，通过 `Decision.conclude` 提交发现或静默结束。
+Return `None` to accept the artifact. Raising an exception records the reason in that task version's `problem`. Validation runs outside a transaction and may run again after a restart. Keep it free of side effects such as sending mail or writing files. The user can revise or cancel a task during validation. For a required external delivery, the policy validates the proposed artifact first. After approval, the target tool's actual receipt completes the task. A private background check can use `Decision.conclude` to publish a finding or finish silently.
 
-## 组合本地提供者
+## Registering local providers
 
 ```python
 from lunima import Tool, ToolCall, ToolRegistry
@@ -29,25 +31,27 @@ async def count_lines(call: ToolCall) -> str:
 
 
 def tools() -> dict[str, Tool]:
-    return {"text.count_lines": Tool(count_lines, overlap_revisions=True)}
+    return {"text.count_lines": Tool(count_lines, overlap_revisions=True, resources=("document",))}
 
 
 registry = ToolRegistry()
 registry.include(tools())
 ```
 
-在 `Runtime(..., tools=registry)` 创建时冻结这次运行所用的名单。模型用 `Decision.act("text.count_lines", "document", text)` 提议调用。宿主提交任务时还须授予 `Grant("text.count_lines", "document")`。注册表按完整名字匹配，批量合并遇到冲突会保留原表。提供者可用命名空间减少不同包的名字冲突。
+Constructing `Runtime(..., tools=registry)` takes a snapshot of the available tools. The model can propose `Decision.act("text.count_lines", "document", text)`. The host must also grant `Grant("text.count_lines", "document")` for this task. Tool names match exactly. When an inclusion contains a collision, the original registry is preserved. Namespaces can prevent collisions between packages.
 
-## 独立发行工具包
+`Tool(..., resources=("document", "archive"))` restricts dispatch to those two resources. Construction copies the collection. Resource identifiers are nonempty, case-sensitive strings with no surrounding whitespace or control characters. Names match literally, so `"files/*"` matches only that identifier. With `resources` omitted, task grants determine resource access. An empty collection disables new dispatches while retaining the ability to look up old receipts. Both the tool's resource set and the task's grant must allow an action. Core rejects a mismatch before recording a dispatch, requesting approval, or calling Python.
 
-假设上面的 `tools` 工厂位于自己的 Python 包 `my_text_tools`。在该包的 `pyproject.toml` 中声明标准 entry point。
+## Distributing a tool package
+
+If the `tools` factory above lives in a Python package named `my_text_tools`, declare a standard entry point in that package's `pyproject.toml`.
 
 ```toml
 [project.entry-points."lunima.tools"]
 text = "my_text_tools:tools"
 ```
 
-安装工具包后，由宿主选择并加载它。工厂是无参数函数，返回工具名到 `Tool` 的映射。多个发行包声明同一个 entry point 名称时，加载会报错。
+After installation, the host selects the package to load. The zero-argument factory returns a mapping of tool names to `Tool` objects. If multiple distributions declare the same entry point name, loading raises an error.
 
 ```python
 from lunima import ToolRegistry
@@ -56,16 +60,18 @@ registry = ToolRegistry()
 registry.load("text")
 ```
 
-插件代码在宿主 Python 进程中执行，具有宿主进程的权限。宿主应只加载自己信任的发行包。内核对任务执行范围单独进行资源授权。[Python entry point 规范](https://packaging.python.org/en/latest/specifications/entry-points/)
+Plugin code runs with the permissions of the host Python process. Load distributions that the host trusts. Core checks task-level resource grants independently. [Python entry points](https://packaging.python.org/en/latest/specifications/entry-points/)
 
-## 带外部效果的工具
+## Tools with external effects
 
-服务端收到写请求时，可能已经执行成功而调用方只收到超时。使用 `call.operation` 作为幂等键，将这个编号传给外部服务。为 `Tool(execute, reconcile=lookup)` 提供查询回调，按原编号和资源检查回执。
+A server can finish a write even when the caller times out. Send `call.operation` to the external service as an idempotency key. Provide a lookup callback with `Tool(execute, reconcile=lookup)` and check the receipt for the original operation ID and resource.
 
-| 回执查询结果 | 运行时行为 |
+| Lookup result | Runtime behavior |
 | --- | --- |
-| `Reconciliation.applied(output)` | 记录已验证结果，可继续当前版本的计划 |
-| `Reconciliation.safe_to_retry()` | 在目标、状态和授权仍有效时，允许以相同编号再次执行。首次调用超时后先等待核实 |
-| `Reconciliation.unknown(reason)` | 保留待核实的操作和原因，宿主稍后可 `await task.recheck(operation)` |
+| `Reconciliation.applied(output)` | Records the verified result. The current version can continue its plan. |
+| `Reconciliation.safe_to_retry()` | Allows another attempt with the same ID if the goal, task state, and grant still allow execution. A first-call timeout requires verification before retry. |
+| `Reconciliation.unknown(reason)` | Preserves the original operation and reason for review. The host can later call `await task.recheck(operation)`. |
 
-对外部状态有影响的工具使用默认 `overlap_revisions=False`。只读调用可以显式允许跨目标版本重叠。提供者升级时应继续识别已有操作编号。临时缺少提供者时，已派发的操作会保留待核实状态。模型重新得出一个相似结论不能代替外部系统的回执。
+Use the default `overlap_revisions=False` for tools with external effects. A host can explicitly allow independent reads to overlap across goal versions. A provider upgrade should still recognize outstanding operation IDs. If the provider is temporarily missing, dispatched operations remain pending verification. Resolving one requires a receipt from the external system.
+
+When a tool's `resources` shrink, `reconcile(call)` still receives the original `resource`, `context`, and `operation`. Use them to query the original provider's ledger. After a `safe_to_retry()` result, the scheduler checks the current resource set before dispatching again. A retired resource cannot be retried. [SDK regression coverage](../tests/test_extensions.py)

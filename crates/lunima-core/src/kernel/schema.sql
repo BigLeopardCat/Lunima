@@ -54,6 +54,21 @@ CREATE TABLE IF NOT EXISTS input_requests (
 CREATE INDEX IF NOT EXISTS input_requests_version ON input_requests(task,version);
 CREATE UNIQUE INDEX IF NOT EXISTS input_requests_pending ON input_requests(task) WHERE state='pending';
 
+CREATE TABLE IF NOT EXISTS approval_policies (
+    tenant TEXT NOT NULL, subject TEXT NOT NULL, revision BIGINT NOT NULL,
+    PRIMARY KEY(tenant,subject));
+CREATE TABLE IF NOT EXISTS approval_rules (
+    tenant TEXT NOT NULL, subject TEXT NOT NULL, tool TEXT NOT NULL, resource TEXT NOT NULL,
+    PRIMARY KEY(tenant,subject,tool,resource),
+    FOREIGN KEY(tenant,subject) REFERENCES approval_policies(tenant,subject));
+CREATE TABLE IF NOT EXISTS action_approvals (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL,
+    action TEXT NOT NULL, policy_revision BIGINT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pending','approved','declined','dispatched','withdrawn')));
+CREATE UNIQUE INDEX IF NOT EXISTS action_approvals_open ON action_approvals(task,version)
+    WHERE state IN ('pending','approved','declined');
+CREATE INDEX IF NOT EXISTS action_approvals_state ON action_approvals(task,version,state);
+
 CREATE TABLE IF NOT EXISTS follow_ups (
     event_key TEXT PRIMARY KEY NOT NULL, due_at_ms BIGINT NOT NULL,
     goal TEXT NOT NULL, grants TEXT NOT NULL,

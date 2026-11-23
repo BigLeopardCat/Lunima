@@ -44,6 +44,8 @@ def main():
             if args.python_sdk:
                 subprocess.run([sys.executable, "-I", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v"],
                                check=True, env=env, cwd=root)
+                subprocess.run([sys.executable, "-I", "scripts/test-host-checkpoint.py", "-v"],
+                               check=True, env=env, cwd=root)
         finally:
             pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
 

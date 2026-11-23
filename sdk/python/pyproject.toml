@@ -17,6 +17,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 
+[project.optional-dependencies]
+mcp = ["mcp>=2.3,<3"]
+
 [project.urls]
 Repository = "https://github.com/BigLeopardCat/Lunima"
 Documentation = "https://github.com/BigLeopardCat/Lunima/tree/main/sdk/python"
@@ -29,9 +32,12 @@ python-source = "src"
 python-packages = ["lunima"]
 locked = true
 include = [
+    { path = "README.zh-CN.md", format = "sdist" },
     { path = "examples/**/*.py", format = "sdist" },
     { path = "tests/**/*.py", format = "sdist" },
     { path = "docs/**/*.md", format = "sdist" },
+    { path = "evals/**/*.py", format = "sdist" },
+    { path = "evals/*.json", format = "sdist" },
 ]
 
 [dependency-groups]

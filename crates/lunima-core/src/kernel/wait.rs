@@ -3,6 +3,9 @@ use crate::{Result, Snapshot, WaitReason};
 
 pub(super) fn reasons(db: &Db, task: &Snapshot) -> Result<Vec<WaitReason>> {
     let mut reasons = Vec::new();
+    if let Some(approval) = super::approval::wait_reason(db, task)? {
+        reasons.push(approval);
+    }
     reasons.extend(db.all(
         "SELECT operation FROM steering_barriers WHERE task=?1 ORDER BY operation",
         params![task.id],

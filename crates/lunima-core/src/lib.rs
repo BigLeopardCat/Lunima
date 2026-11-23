@@ -67,6 +67,20 @@ pub struct Grant {
     pub resource: String,
 }
 
+/// Additional human confirmation for a tool, optionally limited to one exact resource.
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct ApprovalRule {
+    pub tool: String,
+    pub resource: Option<String>,
+}
+
+/// Persisted rules shared by a principal's conversations and agents.
+#[derive(Debug, Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ApprovalPolicy {
+    pub revision: i64,
+    pub rules: Vec<ApprovalRule>,
+}
+
 /// A host-approved peer inbox and the tool grants available in that conversation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentRoute {
@@ -149,13 +163,38 @@ pub struct Observation {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WaitReason {
-    PriorOperation { operation: String },
-    UserInput { request: String },
-    DeliveryApproval { request: String },
-    DeliveryDeclined { request: String },
-    PeerReplies { tasks: Vec<String> },
-    ReceiptReview { operation: String },
-    BeforeDispatch { tool: String, proposed_version: i64 },
+    PriorOperation {
+        operation: String,
+    },
+    UserInput {
+        request: String,
+    },
+    DeliveryApproval {
+        request: String,
+    },
+    DeliveryDeclined {
+        request: String,
+    },
+    PeerReplies {
+        tasks: Vec<String>,
+    },
+    ReceiptReview {
+        operation: String,
+    },
+    BeforeDispatch {
+        tool: String,
+        proposed_version: i64,
+    },
+    ActionApproval {
+        request: String,
+        policy_revision: i64,
+        action: Action,
+    },
+    ActionDeclined {
+        request: String,
+        policy_revision: i64,
+        action: Action,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -277,6 +316,18 @@ pub struct Event {
     pub sequence: i64,
     pub kind: String,
     pub detail: String,
+}
+
+/// Payload-free event metadata for a scoped task. Older stores can contain events
+/// recorded before timestamps, operation identifiers and goal versions were captured.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TraceEvent {
+    pub task: String,
+    pub sequence: i64,
+    pub kind: String,
+    pub occurred_at_ms: Option<i64>,
+    pub version: Option<i64>,
+    pub operation: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -407,6 +458,11 @@ pub enum Control {
     },
     /// Release the optional pre-dispatch checkpoint for this task.
     Release,
+    /// Decide one proposed tool call. The task, goal version and complete action stay bound.
+    ReviewAction {
+        request: String,
+        allow: bool,
+    },
     ReviseDelivery {
         goal: String,
         required: Option<crate::Grant>,

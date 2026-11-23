@@ -16,6 +16,8 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .contracts import (
+    ApprovalPolicy,
+    ApprovalRule,
     CompletionPolicy,
     Conflict,
     Context,
@@ -30,12 +32,15 @@ from .contracts import (
     Peer,
     Reconciliation,
     Snapshot,
+    SystemInstructions,
     Tool,
     ToolCall,
+    TraceEvent,
 )
 from .registry import ToolRegistry
 
 FRAME_LIMIT = 8 * 1024 * 1024
+_PROTOCOL = 3
 
 
 def _runtime_binary() -> Path:
@@ -43,10 +48,9 @@ def _runtime_binary() -> Path:
     name = "lunima-python-runtime" + (".exe" if os.name == "nt" else "")
     package = distribution("lunima")
     for file in package.files or ():
-        if file.name == name:
-            path = Path(str(package.locate_file(file)))
-            if path.is_file():
-                return path
+        path = Path(str(package.locate_file(file)))
+        if path.name == name and path.is_file():
+            return path
     raise LunimaError("the installed lunima distribution is missing its native runtime")
 
 
@@ -77,6 +81,7 @@ class Runtime:
         postgres: str | None = None,
         workers: int = 4,
         completion: CompletionPolicy | None = None,
+        system_instructions: SystemInstructions | None = None,
     ) -> None:
         if (sqlite is None) == (postgres is None):
             raise ValueError("choose one SQLite file or PostgreSQL URL")
@@ -91,6 +96,13 @@ class Runtime:
         )
         self._model, self._tools, self._workers = model, ToolRegistry(tools), workers
         self._completion = completion
+        if (
+            system_instructions is not None
+            and not isinstance(system_instructions, str)
+            and not callable(system_instructions)
+        ):
+            raise TypeError("system_instructions must be text or a resolver")
+        self._system_instructions = system_instructions
         self._process: asyncio.subprocess.Process | None = None
         self._opening = False
         self._close_task: asyncio.Task[None] | None = None
@@ -127,16 +139,21 @@ class Runtime:
         try:
             await self._send(
                 {
-                    "protocol": 2,
+                    "protocol": _PROTOCOL,
                     "database": self._database,
                     "workers": self._workers,
                     "custom_completion": self._completion is not None,
                     "tools": list(self._tools),
+                    "resources": {
+                        name: sorted(tool.resources)
+                        for name, tool in self._tools.items()
+                        if tool.resources is not None
+                    },
                     "overlap": [k for k, v in self._tools.items() if v.overlap_revisions],
                     "reconcile": [k for k, v in self._tools.items() if v.reconcile is not None],
                 }
             )
-            if (await ready)["protocol"] != 2:
+            if (await ready)["protocol"] != _PROTOCOL:
                 raise LunimaError("incompatible Lunima runtime")
         except BaseException:
             await self.close()
@@ -239,6 +256,15 @@ class Runtime:
         try:
             method, args = msg["method"], msg["args"]
             if method == "model":
+                instructions = self._system_instructions
+                if callable(instructions):
+                    if not args.get("context"):
+                        raise LunimaError("system instruction resolution requires a scoped task")
+                    instructions = await _invoke(instructions, Context(**args["context"]))
+                if instructions is not None:
+                    if not isinstance(instructions, str):
+                        raise TypeError("system instruction resolver must return text or None")
+                    args["system_instructions"] = instructions
                 decision = await _invoke(self._model, args)
                 if not isinstance(decision, Decision):
                     raise TypeError("model must return a Decision")
@@ -358,6 +384,23 @@ class Runtime:
         )
         return self.task(ctx, task_id)
 
+    async def approval_policy(self, ctx: Context) -> ApprovalPolicy:
+        """Read the confirmation rules for the trusted tenant and subject."""
+        stored = await self._command("approval_policy", ctx)
+        return ApprovalPolicy(stored["revision"], tuple(ApprovalRule(**r) for r in stored["rules"]))
+
+    async def set_approval_policy(
+        self, ctx: Context, rules: Sequence[ApprovalRule], *, expected_revision: int
+    ) -> ApprovalPolicy:
+        """Replace this principal's rules. The expected revision is zero for an empty policy."""
+        stored = await self._command(
+            "set_approval_policy",
+            ctx,
+            rules=[asdict(r) for r in rules],
+            expected_revision=expected_revision,
+        )
+        return ApprovalPolicy(stored["revision"], tuple(ApprovalRule(**r) for r in stored["rules"]))
+
     async def change_memory(
         self,
         ctx: Context,
@@ -423,6 +466,14 @@ class Task:
     def __init__(self, runtime: Runtime, context: Context, task_id: str) -> None:
         self.runtime, self.context, self.id = runtime, context, task_id
 
+    async def trace(self, *, after: int = 0, limit: int = 100) -> list[TraceEvent]:
+        """Read durable, payload-free metadata. Resume after the last sequence received."""
+        if after < 0 or not 1 <= limit <= 200:
+            raise ValueError("trace requires a nonnegative cursor and a limit between 1 and 200")
+        return await self.runtime._command(
+            "trace", self.context, task=self.id, after=after, limit=limit
+        )
+
     async def snapshot(self) -> Snapshot:
         return await self.runtime._command("snapshot", self.context, task=self.id)
 
@@ -463,6 +514,16 @@ class Task:
             command=_command_id(command_id),
             version=version,
             change=change,
+        )
+
+    async def review_action(
+        self, request: str, *, allow: bool, version: int, command_id: str | None = None
+    ) -> ControlReceipt:
+        """Approve or decline one exact tool action for the current goal version."""
+        return await self.control(
+            {"ReviewAction": {"request": request, "allow": allow}},
+            version=version,
+            command_id=command_id,
         )
 
     async def release(self, *, version: int, command_id: str | None = None) -> ControlReceipt:

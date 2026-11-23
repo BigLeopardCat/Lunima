@@ -1,5 +1,5 @@
 use super::{
-    Kernel, agents, delivery, input,
+    Kernel, agents, approval, delivery, input,
     storage::{Db, Transaction, params},
 };
 use crate::{CommandError, Result, SteeringMessage, SteeringMode};
@@ -60,6 +60,7 @@ pub(super) fn apply(
         }
     };
     input::withdraw(tx, task, version)?;
+    approval::withdraw(tx, task, version)?;
     let required = delivery::requirement(tx, task, version)?;
     delivery::invalidate(tx, task, version)?;
     delivery::set_requirement(tx, task, next, required.as_ref())?;
