@@ -34,7 +34,7 @@ try {
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
   }
   async function submit() {
-    await call({ Chat: { command_id: randomUUID(), conversation: randomUUID(), profile: randomUUID(),
+    const { task } = await call({ Chat: { command_id: randomUUID(), conversation: randomUUID(), profile: randomUUID(),
       model: 'api-fixture', text: 'exercise an installed plugin' } })
     const row = page.getByRole('navigation', { name: '最近对话' }).getByRole('button', { name: /exercise an installed plugin/ })
       .filter({ has: page.getByTitle('等待回应') })
@@ -42,21 +42,24 @@ try {
     await review.getByText('请确认这次插件操作', { exact: true }).waitFor()
     await review.getByText('send', { exact: true }).waitFor()
     assert.deepEqual(JSON.parse(await review.locator('pre').innerText()), { body: { content: 'review this' } })
+    const snapshot = await call({ Show: { task } })
+    return snapshot.waiting_on.find(item => item.kind === 'action_approval').request
   }
 
-  await submit()
+  const approvedOperation = await submit()
+  const expectedWrites = [approvedOperation + ' review this']
   assert.deepEqual(await sideEffects(), [])
   await send('继续')
   await page.getByRole('alert').filter({ hasText: '确认执行' }).waitFor()
   assert.deepEqual(await sideEffects(), [])
   await send('确认执行。')
   await page.getByText('confirmed by platform', { exact: true }).waitFor()
-  assert.deepEqual(await sideEffects(), ['"review this"'])
+  assert.deepEqual(await sideEffects(), expectedWrites)
 
   await submit()
   await send('拒绝执行')
   await review.getByText('已拒绝这次插件操作', { exact: true }).waitFor()
-  assert.deepEqual(await sideEffects(), ['"review this"'])
+  assert.deepEqual(await sideEffects(), expectedWrites)
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ result: 'passed', workspace, preview: 'exact operation and arguments', writes: 1,
     accepted: '确认执行', refused: '拒绝执行' }))

@@ -111,6 +111,8 @@ jobs:
       - run: DATABASE_URL="$LUNIMA_TEST_DATABASE_URL" cargo run --locked -p lunima-core --example embedded --no-default-features --features postgres-store
       - name: Verify the installed Python host against PostgreSQL
         run: |
+          python -m venv "$RUNNER_TEMP/lunima-pg-host"
+          source "$RUNNER_TEMP/lunima-pg-host/bin/activate"
           python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
           python -m pip install --no-index --find-links target/python-dist lunima
           python -m pip install --find-links target/python-dist "lunima[mcp]"
