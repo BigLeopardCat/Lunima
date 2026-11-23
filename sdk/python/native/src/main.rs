@@ -3,7 +3,9 @@ mod bridge;
 mod commands;
 
 use bridge::{Bridge, FRAME_LIMIT, respond};
-use lunima_core::{Database, Kernel, Result, Runtime, TaskContext};
+use lunima_core::{
+    CompletionPolicy, Database, Kernel, ObservedOutput, Result, Runtime, TaskContext, ToolRegistry,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -19,8 +21,11 @@ struct Config {
     protocol: u32,
     database: Store,
     workers: usize,
+    tools: Vec<String>,
     overlap: HashSet<String>,
     reconcile: HashSet<String>,
+    #[serde(default)]
+    custom_completion: bool,
 }
 
 #[derive(Deserialize)]
@@ -53,7 +58,7 @@ struct Review {
 }
 
 fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
-    if config.protocol != 1 {
+    if config.protocol != 2 {
         return Err("incompatible Lunima SDK protocol".into());
     }
     let db = match config.database {
@@ -61,9 +66,25 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
         Store::Postgres(url) => Database::postgres(&url)?,
     };
     let bridge = Arc::new(Bridge::new(config.overlap, config.reconcile));
+    let mut registry = ToolRegistry::new();
+    for name in config.tools {
+        registry.register(name, bridge.clone())?;
+    }
+    let host = Arc::new(registry);
     let mut session = Kernel::session(&db)?;
     let mut reviewer = Kernel::session(&db)?;
-    let runtime = Runtime::start(&db, bridge.clone(), bridge.clone(), config.workers)?;
+    let completion: Arc<dyn CompletionPolicy> = if config.custom_completion {
+        bridge.clone()
+    } else {
+        Arc::new(ObservedOutput)
+    };
+    let runtime = Runtime::start_with_completion(
+        &db,
+        bridge.clone(),
+        host.clone(),
+        config.workers,
+        completion,
+    )?;
     let scheduler = runtime.handle();
 
     // One shared change waiter per Python runtime. Event pages and snapshots remain scoped.
@@ -83,7 +104,6 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
     // Host reconciliation can itself call back into Python. It must leave admission free.
     let (review, pending) = mpsc::sync_channel::<(u64, Review)>(16);
     let reviewer_signal = scheduler.clone();
-    let host = bridge.clone();
     thread::Builder::new()
         .name("sdk-review".into())
         .spawn(move || {
@@ -105,7 +125,7 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
             }
         })?;
 
-    respond(0, Ok(json!({"protocol":1})))?;
+    respond(0, Ok(json!({"protocol":2})))?;
     loop {
         // Closing the owning Python process preserves unfinished dispatches for Core recovery.
         // There can be a worker blocked in a Python callback, so do not join it on EOF.
@@ -116,7 +136,10 @@ fn serve(input: &mut impl BufRead, config: Config) -> Result<()> {
         };
         if let Some(callback) = msg["reply"].as_u64() {
             let result = match msg["error"].as_str() {
-                Some(reason) => Err(reason.to_owned()),
+                Some(reason) if msg["error_kind"] == "timeout" => {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, reason.to_owned()).into())
+                }
+                Some(reason) => Err(reason.to_owned().into()),
                 None => Ok(msg["value"].clone()),
             };
             bridge.reply(callback, result);

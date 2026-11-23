@@ -25,6 +25,10 @@ pub enum Command {
     Snapshot {
         task: String,
     },
+    History {
+        before: Option<String>,
+        limit: usize,
+    },
     Events {
         task: String,
         after: i64,
@@ -110,6 +114,9 @@ pub fn run(
             json!(receipt)
         }
         Command::Snapshot { task } => json!(k.snapshot_in_context(ctx, &task)?),
+        Command::History { before, limit } => {
+            json!(k.conversation_history(ctx, before.as_deref(), limit)?)
+        }
         Command::Events { task, after, limit } => {
             json!(k.event_page_in_context(ctx, &task, after, limit)?)
         }

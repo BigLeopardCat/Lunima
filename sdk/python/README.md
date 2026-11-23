@@ -1,43 +1,67 @@
-# Lunima Python SDK
+# Lunima
 
-在 Python 3.11 及以上版本中用 `async with Runtime(...)` 启动实际的 Lunima Core。模型回调读取任务快照，返回下一项决定。工具回调接收宿主授权的资源、输入和稳定的操作编号。桌面和 Python 共用 Rust 的调度、回执、权限检查、记忆和恢复语义。
+Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，内核负责任务调度、授权、目标修订、事件和恢复。Python 应用使用 `asyncio` 调用随包分发的 Rust Core，可以选择 SQLite 或 PostgreSQL。
 
-## 安装和运行
+## 安装
 
-在仓库根目录用 Rust 1.92+、当前平台的 C 编译工具和 Python 构建 wheel。构建依赖是 setuptools 和 wheel。目标机器安装匹配平台的 wheel 后，只需 Python 运行时。
+支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.1.1.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+
+在仓库根目录构建发行物的命令如下。需要 Rust 1.92+ 和 C 编译工具。Linux 源码构建还需要 OpenSSL 开发文件和 pkg-config。产物写入 `target/python-dist`。
 
 ```console
-python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima
-python sdk/python/examples/support.py
+python -m pip install build
+python -m build --outdir target/python-dist sdk/python
+python -m pip install --no-index --find-links target/python-dist lunima==0.1.1
 ```
 
-示例模拟两张客服工单。第一张查询被刻意挂起，第二张仍能交付。用户向第一张追加要求后，修订版先于旧查询完成。示例用临时 SQLite 文件运行，也可通过 `LUNIMA_EXAMPLE_DATABASE_URL` 选择专用 PostgreSQL 数据库。[可运行示例](examples/support.py)
+## 第一个运行时
+
+下面的程序可以独立运行。它注册一个文本工具，授予本次任务读取指定资源的能力，再从工具回执交付结果。
 
 ```python
-from lunima import Context, Decision, Grant, Runtime, Tool
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-async def choose(task):
+from lunima import Context, Decision, Grant, Runtime, Snapshot, Tool, ToolCall
+
+
+def decide(task: Snapshot) -> Decision:
     if task["observations"]:
         return Decision.complete(task["observations"][-1]["output"])
-    return Decision.act("ticket.lookup", "support", task["goal"])
+    return Decision.act("text.normalize", "input", task["goal"])
 
-async def lookup(call):
-    return f"工单状态为待回复。查询内容为 {call.input}"
 
-async def handle():
-    ctx = Context("acme", "user-7", "support-chat", "assistant")
-    async with Runtime(sqlite="support.db", workers=4, model=choose,
-                       tools={"ticket.lookup": Tool(lookup, overlap_revisions=True)}) as rt:
-        task = await rt.submit(ctx, "查工单状态", grants=[Grant("ticket.lookup", "support")])
-        return (await task.wait(timeout=10))["artifact"]
+async def normalize(call: ToolCall) -> str:
+    return " ".join(call.input.split())
+
+
+async def main() -> None:
+    with TemporaryDirectory() as directory:
+        async with Runtime(
+            sqlite=Path(directory) / "state.db",
+            model=decide,
+            tools={"text.normalize": Tool(normalize, overlap_revisions=True)},
+        ) as runtime:
+            ctx = Context("example", "user-1", "chat-1", "assistant")
+            task = await runtime.submit(ctx, "a   b", grants=[Grant("text.normalize", "input")])
+            print((await task.wait(timeout=10))["artifact"])
+
+
+asyncio.run(main())
 ```
 
-## 接入网站或其他宿主
+输出为 `a b`。可用普通函数或异步函数实现模型和工具。同步回调在线程中运行，异步回调使用宿主的事件循环。工具获得稳定的 `operation` 编号，可以用它记录和查询外部效果。
 
-- 在应用生命周期内打开一个 Runtime，供多个请求和对话共用。每个数据库有一个调度器所有者和 1 至 256 个执行槽。Web 后端负责认证、限流和请求路由，从认证结果生成 `Context`、工具授权和可委派的 `Peer`。服务进程可以向同一个运行时提交并发请求。多实例部署需要把请求路由给该数据库的所有者。
-- `await rt.submit(..., command_id=...)` 返回任务句柄。将任务编号和上下文保存在业务侧，重连后用 `rt.task(ctx, task_id)` 读取。网络请求重试应复用原命令编号。用 `await task.events(after=cursor)` 接续事件，或用 `task.stream(after=cursor)` 异步订阅。快照包含目标版本、当前计划、等待原因和已取得的工具回执。
-- `await task.steer(text, version=n)` 追加要求，加 `replace=True` 可替换目标。内核先持久化回执。独立读取可显式开启 `overlap_revisions=True`。有空闲槽位时，新版本可以在旧调用返回前完成。外部写入默认等原操作核清。释放旧请求、取消任务或关闭宿主都无法撤销已经发生的外部写入。写入工具可通过 `Tool(..., reconcile=...)` 按 `call.operation` 核对原回执，再用 `task.recheck(operation)` 恢复。
-- `Decision.plan` 修订依赖步骤，`Decision.delegate` 向已授权的对话提问，`Decision.ask` 挂起等待用户。挂起后执行槽可供其他任务使用。最终交付应引用已观察到的工具输出，例如模型生成文本可作为一个流式工具返回并由 `Decision.complete` 交付。工具可 `await call.progress(text)` 写入当前版本的阶段性内容。
-- `rt.change_memory` 记录用户确认的偏好、纠正或遗忘，并以来源任务和预期版本校验写入。任务持有 `Grant("memory.recall", topic)` 时，会在快照中读到该主题的记忆。`rt.schedule(..., background=True)` 安排私下跟进，`Decision.conclude` 可以安静结束，或凭观察和通知授权向原会话发表发现。
-- Python 启动 wheel 随附的本地 Rust 子进程。控制和模型、工具回调通过双向标准流复用，SQLite 或 PostgreSQL 由 Core 管理。同步回调在线程中执行，异步回调在宿主事件循环执行。单条消息上限为 8 MiB。关闭上下文会释放调度所有权，未完成的工具调用在重开后依宿主回执对账。该版本提供 Windows x64 本地验证，其他平台需构建与验证对应 wheel。
+## 接入自己的项目
+
+| 需求 | 公共接口 |
+| --- | --- |
+| 组合独立模块或安装第三方工具包 | `ToolRegistry.include`、`ToolRegistry.load`、`Tool`、`Reconciliation` |
+| 核验模型提出的最终答复或待交付内容 | `Runtime(completion=...)`、`CompletionPolicy` |
+| 提交、改要求、取消或等待 | `Runtime.submit`、`Task.steer`、`Task.cancel`、`Task.wait` |
+| 用户回复、交付批准、释放暂停点 | `Task.reply`、`Task.decide`、`Task.release` |
+| 恢复对话和订阅任务事件 | `Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
+| 调整计划、委派、按主题记忆、安排跟进 | `Decision.plan`、`Decision.delegate`、`Runtime.change_memory`、`Runtime.schedule` |
+
+每个数据库对应一个运行时所有者，宿主在应用生命周期内打开它，供多个请求共用。用 `postgres=dsn` 选择 PostgreSQL，用 `sqlite=path` 选择文件数据库。身份认证、接入渠道、工具凭据和业务策略属于宿主。[公共 API 与生命周期](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/api.md) · [编写和分发扩展](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/extensions.md)

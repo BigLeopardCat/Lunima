@@ -46,6 +46,8 @@ SQLite 与 PostgreSQL 使用同一组验收，覆盖跨对话记忆、并发纠�
 
 ## Python 如何复用内核
 
+模型、工具提供者和产物核验都由宿主提供。授权、版本、外部回执和可见历史遵循统一的内核约定。[宿主扩展契约](0004-host-extensions.md)
+
 Python SDK 随平台 wheel 分发同一 Rust Core 编译出的执行程序。网站在应用生命周期内打开一次 `Runtime`，业务侧提供 `Model` 和 `Tool`，通过已认证的上下文提交任务。Python 的事件循环分别处理控制回执和来自 Rust 工作者的回调，慢工具可以继续等待，用户追加和取消仍能返回。任务编号、目标版本、操作编号和事件序号都由 Core 生成。跨语言交互的验收使用实际安装的 wheel，与桌面端使用同一组执行语义。[Python 接入说明](../../sdk/python/README.md) · [跨进程验收](../../sdk/python/tests/test_runtime.py)
 
 可参考 LangGraph 对有状态 Agent、持久执行和人工介入的定位。Lunima 当前提供任务、计划、工具调用、协作对话和事件流这些编程接口。计划记录依赖和依据，模型通过 `Act` 执行单项工具，通过 `Delegate` 发起独立协作分支。宿主可以在选择下一项决定时运行自己的业务图。[LangGraph 官方概述](https://docs.langchain.com/oss/python/langgraph/overview)

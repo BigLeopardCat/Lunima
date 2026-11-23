@@ -1,4 +1,4 @@
-name: Rust checks
+name: Runtime and SDK checks
 
 on:
   pull_request:
@@ -30,20 +30,42 @@ jobs:
       - name: Check formatting, lint and behavior
         run: ./scripts/check.ps1 -Desktop:($IsWindows)
 
-  python-windows:
-    name: Windows Python wheel
-    runs-on: windows-latest
-    timeout-minutes: 15
+  python-package:
+    name: Python ${{ matrix.python }} package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+        python: ['3.11', '3.14']
     env:
       RUSTUP_TOOLCHAIN: '1.92.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.92.0 --profile minimal
-      - run: python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
-      - run: python -m pip install --no-index --find-links target/python-dist lunima
-      - run: python -I sdk/python/tests/test_runtime.py -v
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: rustup toolchain install 1.92.0 --profile minimal --component rustfmt --component clippy
+      - run: cargo fmt --manifest-path sdk/python/native/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path sdk/python/native/Cargo.toml --all-targets -- -D warnings
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --group sdk/python/pyproject.toml:dev
+      - run: ruff check sdk/python
+      - run: ruff format --check sdk/python
+      - run: mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima
+      - name: Install the Linux wheel repair tool
+        if: runner.os == 'Linux'
+        run: python -m pip install patchelf
+      - name: Build a source archive and reconstruct the wheel from it
+        env:
+          MATURIN_PEP517_ARGS: ${{ runner.os == 'Linux' && '--compatibility manylinux_2_39' || '' }}
+        run: python -m build --outdir target/python-dist sdk/python
+      - run: python -m twine check --strict "target/python-dist/*"
+      - run: >-
+          python -m pip install --no-index --only-binary=:all: --find-links target/python-dist lunima
+      - run: python -I -m unittest discover -s sdk/python/tests -v
 
   postgres:
     name: PostgreSQL kernel contracts
@@ -76,10 +98,8 @@ jobs:
       - run: cargo clippy --locked -p lunima-core --lib --no-default-features --features postgres-store -- -D warnings
       - run: cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups --test agents --test agent_runtime -- --ignored
       - run: DATABASE_URL="$LUNIMA_TEST_DATABASE_URL" cargo run --locked -p lunima-core --example embedded --no-default-features --features postgres-store
-      - name: Verify the Python host against both stores
+      - name: Verify the installed Python host against PostgreSQL
         run: |
-          cargo clippy --locked -p lunima-python-runtime --all-targets -- -D warnings
           python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
           python -m pip install --no-index --find-links target/python-dist lunima
-          env -u LUNIMA_TEST_DATABASE_URL python -I sdk/python/tests/test_runtime.py -v
-          python -I sdk/python/tests/test_runtime.py -v
+          python -I -m unittest discover -s sdk/python/tests -v

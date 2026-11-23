@@ -1,9 +1,10 @@
 """Public contracts between a Python host and the Lunima kernel."""
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 
 class LunimaError(Exception):
@@ -16,6 +17,47 @@ class Conflict(LunimaError):
 
 class NotFound(LunimaError):
     """No matching record is visible in the supplied context."""
+
+
+TaskState = Literal["accepted", "running", "waiting", "completed", "failed", "cancelled"]
+
+
+class Event(TypedDict):
+    sequence: int
+    kind: str
+    detail: str
+
+
+class SteeringReceipt(TypedDict):
+    version: int
+    mode: Literal["append", "replace"]
+    text: str
+    in_flight: int
+    retained_peers: int
+    withdrawn_peers: int
+
+
+class ControlReceipt(TypedDict):
+    command_id: str
+    task: str
+    version: int
+    state: TaskState
+    cursor: int
+    steering: NotRequired[SteeringReceipt]
+
+
+class ConversationTurn(TypedDict):
+    id: str
+    version: int
+    state: TaskState
+    origin: Literal["user", "agent", "follow_up", "finding"]
+    goal: str | None
+    artifact: str | None
+
+
+class ConversationPage(TypedDict):
+    turns: list[ConversationTurn]
+    next_before: str | None
 
 
 @dataclass(frozen=True)
@@ -40,12 +82,23 @@ class Peer:
     label: str | None = None
 
 
+class Action(TypedDict):
+    tool: str
+    resource: str
+    input: str
+
+
+class Observation(TypedDict):
+    action: Action
+    output: str
+
+
 class Snapshot(TypedDict):
     id: str
     goal: str
     version: int
-    state: str
-    observations: list[dict]
+    state: TaskState
+    observations: list[Observation]
     artifact: str | None
     problem: str | None
     cursor: int
@@ -76,6 +129,7 @@ class Decision:
 
     @classmethod
     def complete(cls, observed_output: str) -> Decision:
+        """Propose an artifact to the host's completion policy."""
         return cls({"Complete": observed_output})
 
     @classmethod
@@ -95,13 +149,28 @@ class Decision:
         return cls({"UpdatePlan": {"revision": revision, "reason": reason, "steps": list(steps)}})
 
     @classmethod
-    def request_delivery(cls, artifact: str, tool: str, resource: str, text: str, purpose: str) -> Decision:
-        return cls({"RequestDelivery": {"artifact": artifact, "purpose": purpose,
-                    "action": {"tool": tool, "resource": resource, "input": text}}})
+    def request_delivery(
+        cls, artifact: str, tool: str, resource: str, text: str, purpose: str
+    ) -> Decision:
+        return cls(
+            {
+                "RequestDelivery": {
+                    "artifact": artifact,
+                    "purpose": purpose,
+                    "action": {"tool": tool, "resource": resource, "input": text},
+                }
+            }
+        )
 
     @classmethod
-    def conclude(cls, *, finding: str | None = None, message: str = "", observation: int = 0) -> Decision:
-        evidence = None if finding is None else {"key": finding, "message": message, "observation": observation}
+    def conclude(
+        cls, *, finding: str | None = None, message: str = "", observation: int = 0
+    ) -> Decision:
+        evidence = (
+            None
+            if finding is None
+            else {"key": finding, "message": message, "observation": observation}
+        )
         return cls({"ConcludeCheck": evidence})
 
 
@@ -142,3 +211,4 @@ class Tool:
 
 
 Model = Callable[[Snapshot], Decision | Awaitable[Decision]]
+CompletionPolicy = Callable[[Snapshot, str], None | Awaitable[None]]

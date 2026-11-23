@@ -1,11 +1,16 @@
 [package]
 name = "lunima-python-runtime"
-version = "0.1.0"
-edition.workspace = true
-rust-version.workspace = true
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.92"
+description = "Native Lunima runtime bundled with the Python SDK"
+repository = "https://github.com/BigLeopardCat/Lunima"
 publish = false
 
+[workspace]
+resolver = "3"
+
 [dependencies]
-lunima-core = { workspace = true, features = ["sqlite", "postgres-store"] }
-serde.workspace = true
-serde_json.workspace = true
+lunima-core = { path = "../../../crates/lunima-core", features = ["sqlite", "postgres-store"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

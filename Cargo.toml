@@ -5,8 +5,8 @@ members = [
     "crates/lunima-attachment-api",
     "crates/lunima-document-plugin",
     "apps/desktop/src-tauri",
-    "sdk/python/native",
 ]
+exclude = ["sdk/python/native"]
 default-members = [
     "crates/lunima-core",
     "crates/lunima-local",

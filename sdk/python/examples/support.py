@@ -1,8 +1,9 @@
 """Run from an installed Lunima wheel. Uses an isolated SQLite file by default."""
+
 import asyncio
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 from uuid import uuid4
 
 from lunima import Context, Decision, Grant, Runtime, Tool
@@ -26,14 +27,20 @@ async def main(database):
     alice = Context("demo", user, "orders", "support")
     bob = Context("demo", user, "billing", "support")
     grants = [Grant("ticket.lookup", "support")]
-    async with Runtime(**database, workers=2, model=choose,
-                       tools={"ticket.lookup": Tool(lookup, overlap_revisions=True)}) as runtime:
+    async with Runtime(
+        **database,
+        workers=2,
+        model=choose,
+        tools={"ticket.lookup": Tool(lookup, overlap_revisions=True)},
+    ) as runtime:
         first = await runtime.submit(alice, "查昨天的工单", grants=grants)
         await asyncio.wait_for(started.wait(), 10)
         second = await runtime.submit(bob, "查退款进度", grants=grants)
         print((await second.wait(timeout=10))["artifact"])
         receipt = await first.steer("只看未解决的记录", version=1)
-        print(f"目标版本 {receipt['version']}，收到指令时仍在途 {receipt['steering']['in_flight']} 项")
+        print(
+            f"目标版本 {receipt['version']}，收到指令时仍在途 {receipt['steering']['in_flight']} 项"
+        )
         updated = await first.wait(timeout=10)
         assert updated["state"] == "completed" and updated["artifact"].endswith("只看未解决的记录")
         assert not release.is_set()

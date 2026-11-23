@@ -42,7 +42,8 @@ def main():
             subprocess.run(["cargo", "run", "--locked", "-p", "lunima-core", "--example", "embedded", "--no-default-features",
                             "--features", "postgres-store"], check=True, env=env, cwd=root)
             if args.python_sdk:
-                subprocess.run([sys.executable, "-I", "sdk/python/tests/test_runtime.py", "-v"], check=True, env=env, cwd=root)
+                subprocess.run([sys.executable, "-I", "-m", "unittest", "discover", "-s", "sdk/python/tests", "-v"],
+                               check=True, env=env, cwd=root)
         finally:
             pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
 

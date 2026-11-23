@@ -39,7 +39,9 @@ SQLite 与 PostgreSQL 共用[并行调度测试](crates/lunima-core/tests/parall
 
 ## 运行检查
 
-Python 宿主改动需从生成的 wheel 在独立环境中验证。安装步骤见 [SDK 说明](sdk/python/README.md)，运行 `python -I sdk/python/tests/test_runtime.py -v` 复验 SQLite。使用安装了该 wheel 的 Python 运行 `scripts/test-postgres.py --bin <PostgreSQL-bin目录> --python-sdk` 会在独立 PostgreSQL 实例上复验相同的 Python 契约。
+Python SDK 使用 `src` 布局和独立的原生 Cargo 锁文件。在仓库根目录用 `python -m pip install --group sdk/python/pyproject.toml:dev` 安装开发工具（pip 25.1+）。运行 `ruff check sdk/python`、`ruff format --check sdk/python` 和 `mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima`。原生桥接用 `cargo clippy --locked --manifest-path sdk/python/native/Cargo.toml --all-targets -- -D warnings` 检查。
+
+用 `python -m build --outdir target/python-dist sdk/python` 打源码包并从源码包重建 wheel。CI 的 Linux x86_64 构建环境为 Ubuntu 24.04，安装 `patchelf` 并设置 `MATURIN_PEP517_ARGS="--compatibility manylinux_2_39"`，由 Maturin 检查 glibc 版本要求并处理动态库。Windows 使用原生 x64 编译工具链。以 `twine check --strict "target/python-dist/*"` 验证元数据，再在独立环境安装 wheel。运行 `python -I -m unittest discover -s sdk/python/tests -v` 复验 SQLite。使用该环境的 Python 运行 `scripts/test-postgres.py --bin <PostgreSQL-bin目录> --python-sdk` 会在独立 PostgreSQL 实例上复验相同契约。[发行物与安装](sdk/python/README.md)
 
 Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `apps/desktop/package-lock.json` 锁定。首次在 `apps/desktop/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
 

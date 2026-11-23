@@ -1,4 +1,6 @@
-use lunima_core::{Action, Decision, Host, Model, Reconciliation, Result, Snapshot, ToolCall};
+use lunima_core::{
+    Action, CompletionPolicy, Decision, Host, Model, Reconciliation, Result, Snapshot, ToolCall,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
@@ -43,7 +45,7 @@ pub fn respond(id: u64, result: Result<Value>) -> Result<()> {
     Ok(())
 }
 
-type Reply = std::result::Result<Value, String>;
+type Reply = Result<Value>;
 
 pub struct Bridge {
     next: AtomicU64,
@@ -84,6 +86,12 @@ impl Bridge {
 impl Model for Bridge {
     fn next(&self, snapshot: &Snapshot) -> Result<Decision> {
         self.callback("model", serde_json::to_value(snapshot)?)
+    }
+}
+
+impl CompletionPolicy for Bridge {
+    fn validate(&self, task: &Snapshot, candidate: &str) -> Result<()> {
+        self.callback("completion", json!({"task": task, "candidate": candidate}))
     }
 }
 
