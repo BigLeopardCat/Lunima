@@ -29,6 +29,8 @@ jobs:
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --component clippy
       - name: Check formatting, lint and behavior
         run: ./scripts/check.ps1 -Desktop:($IsWindows)
+      - name: Check bilingual documentation and links
+        run: python -I scripts/check-docs.py
 
   python-package:
     name: Python ${{ matrix.python }} package (${{ matrix.os }})
@@ -54,7 +56,6 @@ jobs:
       - run: python -m pip install --group sdk/python/pyproject.toml:dev
       - run: ruff check sdk/python
       - run: ruff format --check sdk/python
-      - run: mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima
       - name: Install the Linux wheel repair tool
         if: runner.os == 'Linux'
         run: python -m pip install patchelf
@@ -66,6 +67,13 @@ jobs:
       - run: >-
           python -m pip install --no-index --only-binary=:all: --find-links target/python-dist lunima
       - run: python -I -m unittest discover -s sdk/python/tests -v
+      - run: python -I scripts/test-host-checkpoint.py -v
+      - run: python -I sdk/python/evals/run.py --report target/agent-behavior.json
+      - name: Install optional MCP support on top of the tested wheel
+        run: python -m pip install --find-links target/python-dist "lunima[mcp]"
+      - run: mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima
+      - run: python -I -c "import lunima.mcp, lunima.mcp_server"
+      - run: python -I -m unittest discover -s sdk/python/tests -p "test_mcp*.py" -v
 
   postgres:
     name: PostgreSQL kernel contracts
@@ -102,4 +110,6 @@ jobs:
         run: |
           python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
           python -m pip install --no-index --find-links target/python-dist lunima
+          python -m pip install --find-links target/python-dist "lunima[mcp]"
           python -I -m unittest discover -s sdk/python/tests -v
+          python -I scripts/test-host-checkpoint.py -v

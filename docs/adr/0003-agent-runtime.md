@@ -1,53 +1,57 @@
-# ADR 0003 · Agent 如何记住、继续工作和主动联系
+# ADR 0003 · How an agent remembers, resumes work and initiates contact
 
-Lunima 用同一个 Agent 身份贯穿多轮委托。桌面和网站可以更换模型、工具或数据库。宿主接受用户授予的职责，决定它能接触哪些资料、在哪个对话交付。Core 执行这些约束，并保存每一步已经发生的事实。
+English · [简体中文](0003-agent-runtime.zh-CN.md)
 
-## 一次工作怎样推进
+Lunima keeps a stable agent identity across tasks. Desktop and web hosts can change the model, tools or database. The host accepts responsibilities granted by the user and determines which material the agent may access and where it may deliver a result. Core enforces those boundaries and records what happened at each step.
 
-| 对象 | 归属与用途 |
+## How work progresses
+
+| Object | Ownership and purpose |
 | --- | --- |
-| Agent | `tenant + subject + agent` 标识某个用户的 Agent。产品定义其角色和一贯的判断原则，例如发现要求冲突时给出取舍和依据。换模型可以沿用这套原则，实际表现要用真实对话评估。 |
-| 对话与委托 | 对话决定可用的上下文和收件方。一个对话可容纳多个任务。每个任务有独立的目标版本、授权和事件序号。协作者只接收获准的问题和资源。 |
-| 工作计划 | 模型可返回 `Decision::UpdatePlan`，为当前目标记录步骤、依赖和修订理由。已完成步骤引用同一目标版本的工具观察或已交付的协作者回复。计划中的依赖描述先后，实际派发走 `Act`，独立的跨对话分支走 `Delegate`。模型依据新证据修订计划，用户改目标后另起版本，历史版本可回放。 |
-| 执行中间状态 | 快照包含已派发但待回执的动作、流式进展、已取得的观察及 `waiting_on`。等待原因分别指向待答问题、交付批准或拒绝、协作者任务、待核实的外部操作、派发前的暂停点。等待用户或协作者会释放工作槽。写入结果未知时，使用原操作编号对账。 |
-| 观察与控制 | 宿主按任务游标读取或等待事件。慢工具开始执行时就能观察到派发，无需等它返回。断线后从上次事件序号补读。取消和修订与派发按提交顺序生效，迟到回执仍归原操作。 |
+| Agent | `tenant + subject + agent` identifies a particular user's agent. The product defines its role and consistent principles of judgment, such as explaining a trade-off when requirements conflict. These principles can carry over to another model. Actual behavior needs evaluation in real conversations. |
+| Conversation and task | A conversation determines the available context and recipients. It may contain several tasks. Each task has its own goal version, grants and event sequence. Collaborators receive only the questions and resources authorized for them. |
+| Work plan | The model can return `Decision::UpdatePlan` to record steps, dependencies and a reason for revising the current goal's plan. A completed step cites a tool observation or delivered collaborator reply from the same goal version. Plan dependencies describe order. `Act` dispatches a tool and `Delegate` starts independent branches across conversations. New evidence can prompt a plan revision. A changed user goal starts a new version and preserves the previous plan for replay. |
+| Intermediate state | A snapshot includes dispatched actions awaiting receipts, streaming progress, recorded observations and `waiting_on`. A wait can point to a user question, delivery approval or refusal, collaborator tasks, an external operation awaiting verification, or a pre-dispatch checkpoint. Waiting for a person or collaborator releases a slot. An uncertain write is reconciled using its original operation ID. |
+| Observation and control | The host reads or waits for events using a per-task cursor. The dispatch of a slow tool is visible while the tool runs. After a disconnect, the host reads forward from its last sequence number. Cancellation, revision and dispatch take effect in commit order. Late receipts stay with their original operation. |
 
-Core 当前为每个数据库运行一个调度器和有界工作线程组。独立任务、对话和协作分支共享这些槽位。模型或工具正在等待网络仍会占用相应线程。跨进程提交通过重扫发现，同一运行时可立即唤醒调度器。具体并发量需要结合宿主、连接池和服务商额度测量。
+Core currently runs one active scheduler and a bounded pool of worker threads per database. Independent tasks, conversations and collaboration branches share the slots. A model or tool waiting on the network still occupies its worker thread. The scheduler discovers cross-process submissions by rescanning. The same runtime can wake it immediately. Measure concurrency with the intended host, connection pool and provider quotas.
 
-### 同一对话怎样接新要求
+Each calling thread in a Rust host can hold its own `Kernel::session`. A Python web backend can open one `Runtime` for the application's lifetime and share it among request coroutines on the same event loop. A multiprocess web host routes requests to the runtime owner. Core acceptance covers correct delivery under concurrency, recipient isolation, timely control and recovery after restart. The web backend owns HTTP ingress, rate limiting, service discovery and replica scheduling.
 
-用户在工具执行中按发送，宿主可以用 `Control::Steer` 把这条消息交给原任务。追加会保留原目标和已授权的协作分支，替换会撤回原版本未完成的分支。控制连接独立于工作线程，更新目标版本、处理原有等待、记录在途动作数量和写入对话回执在同一个事务里完成。桌面可立即显示用户原话、已采用的版本和受影响的分支数。
+### Steering an active task
 
-调度器按任务和目标版本占用工作槽。宿主将模型推理或独立读取标为可重叠时，新版本有空槽就能开始，旧回复只能归入原操作记录。所有槽位已满时仍能接收新目标并回复控制回执。有外部效果的动作默认先等原回执，再推进新版本。已登记的步骤按新目标重新核验，追加时模型还可以参考上一版工作计划。断线后从任务历史恢复用户追加、替换和反馈的次序。
+When a user sends a message while a tool is running, the host can pass it to the original task with `Control::Steer`. Appending retains the original goal and authorized collaboration branches. Replacing withdraws unfinished branches from the old version. The control connection runs independently of worker threads. One transaction updates the goal version, handles outstanding waits, records the number of in-flight actions and writes the control receipt. Desktop can immediately display the user's words, the accepted version and the number of affected branches.
 
-## 记忆如何进入模型上下文
+The scheduler reserves slots by task and goal version. If the host marks model inference or an independent read as safe to overlap, the new version can start when a slot is available. An old response stays with its original operation. When every slot is busy, the runtime can still accept the new goal and acknowledge it. Actions with external effects wait for the original receipt by default before the new version advances. Existing steps are revalidated against the new goal. After an append, the model can consult the previous plan. Task history preserves the order of additions, replacements and feedback after a disconnect.
 
-- 任务工作记录保存该委托的计划、工具观察和回复。同一对话的近期问答由宿主组装。长期记忆按租户、用户、Agent、话题和名称保存，每条保留来源对话、来源任务和修订号。
-- 用户明确保存、纠正或删除，宿主调用 `change_memory`。写入检查来源身份和预期修订号。并发修改只有一项生效，同一指令重试取回原修订号。删除清除记忆正文，保留防止旧写入恢复它的修订号。原始聊天按聊天记录管理。
-- 新任务须有 `Grant::memory_topic` 才能把该话题放进模型快照。每次读取按当前内容重新组装。宿主可以分页查看来源，模型每次最多读取 16 条授权记忆。偏好提供判断依据，访问邮箱、发送消息和控制设备分别需要相应授权。
+## How memory enters the model context
 
-## 主动性何时产生用户消息
+- The task's working record contains its plan, tool observations and replies. The host assembles recent exchanges from the same conversation. Long-term memory is keyed by tenant, subject, agent, topic and name. Every entry retains its source conversation, source task and revision.
+- When the user explicitly saves, corrects or deletes a memory, the host calls `change_memory`. The write checks the source identity and expected revision. Only one concurrent edit at the same revision succeeds. Retrying the same command returns its original revision. Deletion clears the memory text and retains the revision that prevents a stale write from restoring it. The original chat follows its own history policy.
+- A new task needs a `Grant::memory_topic` to include that topic in the model snapshot. Each read uses the current memory contents. The host can page through entries and their sources. Each model read includes at most 16 authorized memories. Preferences can inform a decision. Accessing a mailbox, sending a message and controlling a device each require their own grants.
 
-用户约定「留意这个仓库，有影响 Windows 安装的变动再告诉我」。宿主把这个话题、只读来源、允许投递的私聊和唤醒条件对应起来。执行器收到时钟或来源信号后发起一次内部检查。模型查证后可以安静结束，也可以提出一条说明影响的发现。这样用户可以授权整个话题，Agent 自己决定何时查、怎样解释，以及这次是否值得打扰。
+## When proactive work produces a user message
 
-`schedule_background_check` 复用持久化定时和重启补办。唤醒本身只进入执行历史。用 `ConcludeCheck(Some(finding))` 发布时，Core 核对当前目标版本、当前任务的证据、收件授权和来源内的发现编号，一次事务完成去重和收件箱写入。`ConcludeCheck(None)` 安静结束。在查资料途中撤销会取消活动任务，晚到的读取结果不能再发消息。用户明确安排的定时提醒继续使用 `schedule_follow_up`。
+A user might ask, “Watch this repository and let me know when something affects Windows installation.” The host binds that topic to a read-only source, an authorized private conversation and a wake-up condition. A timer or source signal starts an internal check. After inspecting the evidence, the model can finish quietly or propose a finding explaining the impact. The user grants permission for the topic and the agent can judge when to check, how to explain the change and whether it warrants an interruption.
 
-这是运行时提供的机制。产品仍需决定从一次闲聊提议长期关注的时机、检查预算和打扰频率。首次产品试用建议允许用户按话题授权，在原私聊展示出处、具体影响和停止入口。[主体感的两项场景](../coordination.md#主体感怎样验收)
+`schedule_background_check` uses the durable timer and catches up after a restart. A wake-up alone is recorded in execution history. To publish `ConcludeCheck(Some(finding))`, Core verifies the current goal version, evidence from this task, the recipient grant and a source-scoped finding ID. Deduplication and inbox insertion commit in one transaction. `ConcludeCheck(None)` finishes quietly. Revoking the check while a read is in flight cancels the active task and prevents a late read from sending a message. User-scheduled reminders use `schedule_follow_up`.
 
-## 宿主能力怎样扩展
+The product still has to decide when casual conversation warrants proposing an ongoing interest, how much to spend on checks and how frequently the user may be interrupted. The first product trial should let users authorize a topic and see the source, the specific impact and a way to stop in the original private conversation. [Two scenarios for evaluating agent judgment and personality](../coordination.md#evaluating-agent-judgment-and-personality)
 
-图片是原生模型输入，宿主将用户选定的图片送入模型的视觉输入部分。文档读取插件接收已获准的文件字节，返回有页码、段落或单元格位置的摘录。文本与代码保留行号。文件夹由桌面宿主管理，按用户选择读取。Core 不依赖文件解析库。[文档插件接口](../../crates/lunima-attachment-api/src/lib.rs) · [随附读取器](../../crates/lunima-document-plugin/src/lib.rs)
+## Extending host capabilities
 
-网页搜索、按 URL 读取和 MCP 服务都可由宿主映射到具体工具和资源，返回来源与证据。已知仓库可直接读发布记录。以后接入 IoT 时，读取设备状态与改变设备状态分别授权，写入携带设备标识和操作编号。设备回执不明时先查询原动作，支持安全重试的适配器才可重发。设备协议、连接和凭据归宿主，这项扩展仍在设计阶段。[外部结果与重启](../task-lifecycle.md#外部结果与重启)
+Images are native model inputs. The host supplies images selected by the user through the model's vision input. Document plugins receive authorized file bytes and return excerpts with page, paragraph or cell locations. Text and code retain line numbers. The desktop host manages folders and reads the files the user selects. File parsers are host dependencies. [Document plugin interface](../../crates/lunima-attachment-api/src/lib.rs) · [Bundled readers](../../crates/lunima-document-plugin/src/lib.rs)
 
-对已知公开仓库，首个来源可以直接读 GitHub Releases API。对开放网页，搜索负责发现候选 URL，按地址读取负责取得可引用的原文。支持 Google Search grounding 的 Gemini 模型可以使用供应商的搜索；需要跨模型复用时，宿主可接独立搜索服务。Google Developer Knowledge MCP 的检索范围是 Google 开发者文档，Gmail 另有需要用户授权的专用 MCP，目前处于开发者预览。[GitHub Releases](https://docs.github.com/en/rest/releases/releases) · [Gemini 搜索](https://ai.google.dev/gemini-api/docs/google-search) · [Google Developer Knowledge MCP](https://developers.google.com/knowledge/mcp) · [Gmail MCP](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)
+The host can map web search, URL fetching and MCP services to concrete tools and resources that return sources and evidence. For a known repository, the host can read release records directly. In the proposed IoT extension, reading and changing a device's state would require separate grants. A write would carry a device ID and operation ID. Uncertain receipts would trigger a lookup of the original operation, with resubmission restricted to adapters that can safely retry it. The host would own device protocols, connections and credentials. [External results and restarts](../task-lifecycle.md#external-results-and-restarts)
 
-SQLite 与 PostgreSQL 使用同一组验收，覆盖跨对话记忆、并发纠正、忘记、计划恢复、静默检查、重复发现、在途撤销和按对话观察慢工具。[运行时验收](../../crates/lunima-core/tests/agent_runtime.rs) · [并行验收](../../crates/lunima-core/tests/parallel.rs) · [跨对话协调验收](../../crates/lunima-core/tests/agents.rs)
+For a known public repository, the GitHub Releases API is a direct first source. On the open web, search discovers candidate URLs and fetching retrieves citable source material. Gemini models that support Google Search grounding can use provider search. A host needing reuse across models can integrate an independent search service. Google's Developer Knowledge MCP searches Google developer documentation. Gmail has a separate MCP service requiring user authorization, described as a developer preview at the time of this decision. [GitHub Releases](https://docs.github.com/en/rest/releases/releases) · [Gemini search grounding](https://ai.google.dev/gemini-api/docs/google-search) · [Google Developer Knowledge MCP](https://developers.google.com/knowledge/mcp) · [Gmail MCP](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)
 
-## Python 如何复用内核
+SQLite and PostgreSQL run the same acceptance cases for cross-conversation memory, concurrent corrections, forgetting, plan recovery, quiet checks, duplicate findings, revocation during execution and observing slow tools within the right conversation. [Agent runtime tests](../../crates/lunima-core/tests/agent_runtime.rs) · [Parallel execution tests](../../crates/lunima-core/tests/parallel.rs) · [Cross-conversation tests](../../crates/lunima-core/tests/agents.rs)
 
-模型、工具提供者和产物核验都由宿主提供。授权、版本、外部回执和可见历史遵循统一的内核约定。[宿主扩展契约](0004-host-extensions.md)
+## Using Core from Python
 
-Python SDK 随平台 wheel 分发同一 Rust Core 编译出的执行程序。网站在应用生命周期内打开一次 `Runtime`，业务侧提供 `Model` 和 `Tool`，通过已认证的上下文提交任务。Python 的事件循环分别处理控制回执和来自 Rust 工作者的回调，慢工具可以继续等待，用户追加和取消仍能返回。任务编号、目标版本、操作编号和事件序号都由 Core 生成。跨语言交互的验收使用实际安装的 wheel，与桌面端使用同一组执行语义。[Python 接入说明](../../sdk/python/README.md) · [跨进程验收](../../sdk/python/tests/test_runtime.py)
+The host provides models, tools and artifact validation. Authorization, versioning, external receipts and visible history follow the same kernel contract. [Host extension contracts](0004-host-extensions.md)
 
-可参考 LangGraph 对有状态 Agent、持久执行和人工介入的定位。Lunima 当前提供任务、计划、工具调用、协作对话和事件流这些编程接口。计划记录依赖和依据，模型通过 `Act` 执行单项工具，通过 `Delegate` 发起独立协作分支。宿主可以在选择下一项决定时运行自己的业务图。[LangGraph 官方概述](https://docs.langchain.com/oss/python/langgraph/overview)
+The Python SDK distributes an executable built from the same Rust Core in platform wheels. A website opens a `Runtime` once for its application lifetime, supplies its own `Model` and `Tool` implementations and submits tasks with an authenticated context. The Python event loop handles control receipts and callbacks from Rust workers independently. Slow tools can keep waiting while an append or cancel returns a receipt. Core assigns task IDs, goal versions, operation IDs and event sequence numbers. Cross-language acceptance runs against an installed wheel and exercises the same execution semantics as desktop. [Python SDK](../../sdk/python/README.md) · [Cross-process acceptance](../../sdk/python/tests/test_runtime.py)
+
+LangGraph provides a point of comparison for stateful agents, durable execution and human intervention. Lunima currently exposes tasks, plans, tool calls, collaborating conversations and event streams. Plans record dependencies and evidence. A model executes an individual tool with `Act` and starts independent collaboration branches with `Delegate`. A host can run its own business graph to choose the next decision. [LangGraph overview](https://docs.langchain.com/oss/python/langgraph/overview)

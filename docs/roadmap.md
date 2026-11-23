@@ -1,51 +1,73 @@
-# 路线图
+# Roadmap
 
-第一个可用内核要能办完一项会被打断的委托，也要能在多个对话里并行推进不同工作。每个阶段留下可运行的演示或可检查的材料，再决定下一笔开发投入。
+English · [简体中文](roadmap.zh-CN.md)
 
-| 阶段 | 交付物 | 进入下一阶段的依据 |
+The first usable kernel must finish a task that gets interrupted and run independent work across conversations. Each milestone should produce a working demonstration or an artifact that the maintainer can inspect before deciding what to build next.
+
+## Current capabilities and next steps
+
+Core serves hosts such as desktop apps and websites. The host chooses how requests arrive, how many service instances to deploy, and where to route traffic. Core defines what happens when several callers submit or control tasks concurrently and advances work within the execution slots the host assigns. Customer support on the blog is one host that can exercise this contract.
+
+| Capability | What you can verify today | Next deliverable and acceptance criteria |
 | --- | --- | --- |
-| 立项 | 产品定位、职责边界、[首个任务](first-workflow.md)和[技术提案](adr/0001-local-runtime.md) | 维护者能按同一组材料明确判断结果对错，能够复现改要求的时机 |
-| 第一条可运行链路 | Rust 内核、单机状态、最小客户端和宿主的两项工具 | 客户端提交并重新连接后，可以打开同一任务的比较草稿，核对来源和结果 |
-| 异步与恢复 | 变更目标、取消、等待确认、执行进程重启和工具回执对账 | 单任务的各条故障验收可用固定响应重复通过，控制指令和在途动作的先后可以核对 |
-| 并行、自主协调与多对话 | 有界并行、步骤依赖和动态重排，具备发起、接收、关联与恢复对话消息的能力 | [多任务用例](coordination.md)能证明两个工具调用真实重叠、一项等待时另一项能完成、改优先级生效、消息送达正确且可恢复。首个可用内核须达到本阶段 |
-| 验证适用人群与宿主 | 在另一个实际场景试用，观察智能体何时主动跟进、何时提出异议，以及用户是否愿意继续与它协作 | 用[主体感的两项场景](coordination.md#主体感怎样验收)复核事实依据、性格的一致性、打扰频率和用户能否纠正它 |
-| 首次发布 | 可安装的内核与最小客户端、宿主示例、存储升级与恢复说明 | 在干净环境完成安装，用已有任务验证升级、恢复和继续执行，与发布版本对应的用例和测量结果可复核 |
+| Models and system instructions | The SDK passes trusted instructions separately to the model adapter. Desktop saves workspace instructions. Changing a goal creates a new goal version. | Connect a model to the tools it may call, return their receipts, and let it revise its plan. Give different providers the same tasks and compare the calls they make and when they stop. |
+| Tools and external protocols | Rust and Python hosts can register tools. Python can load extensions through package entry points. The MCP client can use selected tools. An MCP server can expose the task scope chosen by its host over local stdio. | Add extension management and per-tool authorization to Desktop. A remote, multi-tenant MCP endpoint needs authenticated identities and a credential lifecycle. Test revocation, disconnection, and recovery. |
+| Human decisions and execution boundaries | Each grant names a tool and a resource. Approval policies are stored per tenant and user. An approval covers one action. Changing the goal invalidates the old approval. An uncertain result can be reconciled against the original operation. | Gather pending actions for review and show the basis for each authorization. Configure budgets, deadlines, and call limits per identity. Verify how a long task pauses when it reaches a limit and how it resumes. |
+| Conversation and initiative | Ordinary follow-up instructions amend the active task. The host binds explicit goal changes, cancellations, and delivery decisions to the relevant version. Private checks and proactive messages have durable execution paths. | Test ambiguous instructions in several natural phrasings. Continuing follow-up across conversations needs explicit topics of interest, notification frequency, quiet hours, and a way to withdraw permission. |
+| Concurrency and recovery | One scheduler is active per database. Models and tools use a bounded number of slots, and control commands can be submitted independently. Pre-dispatch checkpoints, goal versions, plans, and operation receipts survive process restarts. | Mix submissions, revisions, cancellations, and restarts on one host over a sustained run. Measure slot recovery, task isolation, time to recover, and handling of late receipts. Collect queue-wait and control-latency percentiles at different loads. |
+| Observability | Rust and Python callers can read task events from a cursor. Event kind, timestamp, version, and operation ID relate progress to late receipts. | Expose backlog, in-flight work, and wait time to the host. These measurements should help size the slot pool, diagnose starvation, and locate time spent waiting for external services. |
+| Evaluation and release | Deterministic models and real databases exercise the state machine. An offline behavioral evaluation accepts interchangeable models and records the dataset version, per-case scores, and timeouts. | Establish quality baselines for actual models. Assess multi-turn collaboration, evidence, when the agent asks a question, and whether a proactive message is welcome. Record the model version, configuration, and reviewer disagreements before setting release criteria. |
 
-## 第一个工作项
+**Core’s next priority is stability under sustained concurrency.** On both SQLite and PostgreSQL, let long and short tasks share execution slots. Change or cancel tasks while a tool call is outstanding. Restart and resume a checkpoint or reconcile the original operation. Check the final state of every task, whether anything was dispatched twice, and how long it took to acknowledge control commands. Existing tests cover 24 conversations sharing four slots and continuing the same pending proposal after changing the process and model. [Concurrency tests](../sdk/python/tests/test_runtime.py) · [Checkpoint test](../scripts/test-host-checkpoint.py)
 
-**在本机提交一次委托，关闭客户端，再打开它取回有出处的草稿。** 初次实现只需要 Rust 内核及其本地执行进程、能提交与查看任务的最小客户端、一个 SQLite 文件和样例宿主。把它们放在能完成演示的最小工程里。
+The blog backend owns its HTTP framework, admission limits, process routing, and horizontal scaling. A website can route tasks from several entry points to the one Lunima scheduler for a database. The host chooses its slot count from measured load. A general model–tool loop, messaging channels, and desktop extension management can evolve independently against these interfaces. [Host contract](adr/0004-host-extensions.md) · [Policies](../sdk/python/docs/policies.md) · [Observability](../sdk/python/docs/observability.md) · [Behavioral evaluation](../sdk/python/docs/evaluation.md)
 
-1. 把[固定输入和首次委托](first-workflow.md#固定输入与可核对的结果)做成样例。通过工具读取材料，使用固定模型响应选择动作并出具结果，由草稿工具保存真实文件。费用和离线能力只出现在样例里。
-2. 执行进程在临时工作目录里启动。客户端提交后取得任务编号并退出，执行进程继续工作。再次启动客户端，用同一编号查看状态、事件和草稿位置。
-3. 用新的临时目录复验，检查实际产物中的两项价格、离线结论和乙的未知项，并打开对应的来源。把支持的启动、提交、重新连接和验证命令，以及如何找到产物，写回项目首页。这是第一个工作项的完成条件。
+## Milestones and acceptance criteria
 
-Windows 桌面宿主已接通私稿、共享确认、来源追问、用户补充、协作对话和主动跟进。可逐项核对独立调用是否重叠、取消是否隔离、哪位协作者回答了哪个问题，以及主智能体如何据此调整计划。SQLite 与 PostgreSQL 运行相同的收件授权、逆序回复和重启恢复用例。
+| Milestone | Deliverable | Evidence for moving on |
+| --- | --- | --- |
+| Project definition | Product scope, responsibility boundaries, a first task, and a technical proposal | Using the same materials, maintainers can judge the result and reproduce the point where the user changes the request. [First task](first-workflow.md) · [Technical proposal](adr/0001-local-runtime.md) |
+| First working implementation | Rust kernel, local persistence, a minimal client, and two host tools | After submitting a task and reconnecting, the client can open the same comparison draft and verify its sources and conclusions. |
+| Asynchronous execution and recovery | Goal revision, cancellation, waiting for approval, executor restart, and reconciliation of tool receipts | Fixed responses reproduce each single-task failure case. A reviewer can establish the order of control commands and actions already in flight. |
+| Parallel work, autonomous coordination, and multiple conversations | Bounded concurrency, step dependencies, replanning, and the ability to initiate, receive, correlate, and recover messages | Two tool calls actually overlap. One task can finish while another waits. Priority changes take effect, and messages reach the correct recipient after recovery. This milestone is required for the first usable kernel. [Coordination scenarios](coordination.md) |
+| Validation with users and hosts | Try a second real setting and observe when the agent follows up, when it challenges a request, and whether people want to keep working with it | Assess factual support, consistency of judgment, how often contact is unwelcome, and whether users can correct the agent. [Product scenarios](coordination.md#evaluating-agent-judgment-and-personality) |
+| First release | Installable kernel and minimal client, example host, and storage upgrade and recovery instructions | Install in a clean environment, upgrade with existing tasks, recover them, and continue execution. A reviewer can reproduce the scenarios and measurements for that release. |
 
-### 接下来怎样拆小验证
+## First work item
 
-| 下一步 | 可以单独演示的结果 |
+**Submit a local task, close the client, and reopen it to retrieve a draft with sources.** The first implementation needs the Rust kernel and local executor, a client that submits and inspects tasks, one SQLite file, and a sample host. Keep the project small enough to demonstrate this workflow end to end.
+
+1. Implement the fixed inputs and initial request as a fixture. Read the materials through tools. Let a deterministic model select actions and produce a result, and have the draft tool save an actual file. The fixture owns the pricing and offline-use details. [Fixed inputs and expected results](first-workflow.md#fixed-inputs-and-expected-results)
+2. Start the executor in a temporary working directory. The client receives a task ID and exits while the executor continues. Start the client again and use the same ID to inspect the status, events, and draft location.
+3. Repeat in a fresh temporary directory. Check both prices, the conclusion about offline use, and the remaining uncertainty about Plan B in the saved artifact. Open the relevant sources. Record the verified start, submit, reconnect, and verification commands and the artifact location in the project README. That completes the work item.
+
+Windows Desktop uses a configured model API to verify overlapping calls, goal changes, questions, collaboration, and follow-ups. The original document comparison remains available through the developer CLI to check historical artifacts and operation receipts. SQLite and PostgreSQL run the same recipient-authorization, out-of-order reply, and restart scenarios.
+
+### Smaller acceptance tests
+
+| Test | Result that can be demonstrated on its own |
 | --- | --- |
-| 一次性跟进（SQLite、PostgreSQL 已验收） | 到期前终止执行器，错过时间后重启，原会话得到一项任务。并发重投返回同一任务，提前撤销后重投也会返回已撤销。运行时能在工具槽繁忙时接收另一项到期跟进。系统空闲和渠道来信等事件源随产品场景接入。[进程与存储验收](../crates/lunima-core/tests/follow_ups.rs) |
-| 中途改口、取消 | 在写入前暂停，接受新要求后只交付离线比较。在同一位置取消则不会创建草稿 |
-| 重启与重复投递 | 同一指令重发只取得原任务，写入后的丢包能查回原草稿。分别验证能够对账和结果待核实两条路径 |
-| 人工决定与追问 | 共享写入要能说明请求范围，拒绝或已变更位置的请求都不能凭旧确认触发写入。完成后的追问仍能引用乙的材料 |
-| 多任务和多对话 | 独立任务的重叠与取消、跨对话求证、优先级变更和断线恢复已有回归。共享资源的业务冲突要结合具体宿主验证。完整条件见[协调验收](coordination.md#怎样在本地验收) |
-| 真实模型和第一次基线 | 用相同材料人工复核交付质量，得到首次读材料的延迟、端到端时长与模型成本，再确定下一项优化 |
+| One-time follow-up, verified on SQLite and PostgreSQL | Stop the executor before the scheduled time and restart it after the deadline. The original conversation gets one task. Concurrent redelivery returns that task. Redelivery after an early cancellation returns the cancelled state. The runtime can accept another due follow-up while tool slots are busy. Products can add event sources such as idle time or an incoming channel message as their use cases require. [Process and storage tests](../crates/lunima-core/tests/follow_ups.rs) |
+| Mid-task changes and cancellation | Pause before writing. Accept a new goal and deliver only the offline comparison. Cancelling at the same point leaves the workspace without a draft. |
+| Restart and duplicate delivery | Resubmitting the same command returns the original task. After a lost write response the original draft can be located. Exercise both a reconcilable operation and an outcome that requires review. |
+| Human decisions and follow-up questions | A proposed shared write shows its scope. Rejection or a destination change prevents an old approval from authorizing the write. A question after completion can still cite Plan B’s source. |
+| Multiple tasks and conversations | Regressions cover overlap and cancellation, cross-conversation questions, priority changes, and reconnection. Verify business-level conflicts over shared resources in a host that uses them. [Local acceptance tests](coordination.md#local-acceptance-tests) |
+| First baseline with a real model | Review the same materials manually. Record time to first read, end-to-end duration, and model cost. Use the measurements to choose the next optimization. |
 
-## 首个长期记忆用例
+## First long-term memory scenario
 
-内核及本地宿主已接通显式按话题记忆。Core 用固定模型验证保存、跨对话读取、纠正、忘记与来源隔离。产品试用以一条求职偏好验收。用户在私聊里说「记住，找远程工作时我优先看亚洲时区」。重启后，在新对话提供两份条件相同、时区不同的岗位，请 Lunima 帮忙选择。它应优先推荐亚洲时区的岗位，用户也能查看这条偏好的来源。把偏好改成欧洲时区后，再开对话，推荐随之改变。删除偏好后，新对话发给模型的上下文中应不再出现该条目。
+Core and the local host support explicit, topic-scoped memory. Core uses a deterministic model to verify saving, cross-conversation retrieval, correction, forgetting, and isolation by source. The product trial starts with a job-search preference. In a private chat the user says `记住，找远程工作时我优先看亚洲时区` (“Remember that I prefer Asian time zones when searching for remote work”). After a restart, give Lunima two otherwise equivalent jobs in different time zones in a new conversation. It should recommend the Asian time zone, and the user should be able to inspect the source of the preference. Correct it to a preference for European time zones and check that the next conversation changes its recommendation. After deletion, inspect the context sent to the model in a new conversation and confirm that the entry is gone.
 
-首版建议直接保存用户明确要求记住的内容。智能体推断出的偏好可以主动提议，由用户确认后再长期使用。是否允许用户为指定话题开启自动记忆，属于待决定的产品边界。
+The proposed first version saves preferences the user explicitly asks it to remember. The agent can propose an inferred preference for the user to confirm before using it long term. Whether users can enable automatic memory for particular topics remains a product decision.
 
-用 SQLite 和 PostgreSQL 跑同一组用例，核对来源消息、更新、删除和读取范围。无关话题、其他用户和未获授权的协作者都应拿不到这条偏好。主动查岗位或发提醒时，宿主仍须检查相应的工具与跟进授权。
+Run the same tests on SQLite and PostgreSQL. Check the source message, update and deletion, and scope of retrieval. Other topics, other users, and collaborators without a grant must not receive the preference. A host still checks tool and follow-up permissions before searching for jobs or sending a reminder.
 
-## 后续能力由什么触发
+## When to add capabilities
 
-- 下一步把同一条关注从用户授权、来源更新、私下查证一直走到有依据的主动消息。先用一个已知公开仓库的发布记录，观察哪些更新值得打扰用户。运行时的计划、记忆和静默检查约定见 [ADR 0003](adr/0003-agent-runtime.md)。
-- 用实际遗漏的旧记录或材料评估检索质量，再决定何时接入全文索引、向量检索和智能体自行维护的文档索引。
-- 首版有了单机并行和跨对话协作基线后，再用真实负载判断是否需要多执行节点、更复杂的公平调度或多个专业执行单元。
-- 通用能力以跨宿主契约验收。Rust 和 Python 宿主能组合独立工具提供者，授权和派发按同样的顺序生效，重启后使用原操作编号核实。下一项内核性能验证是用不同的模型延迟、工具延迟和工作槽配置，测量就绪队列等待、控制回执延迟与恢复成本。网站、桌面和设备应用可分别验证自己的业务流程。[宿主扩展契约](adr/0004-host-extensions.md) · [Python SDK](../sdk/python/README.md)
-- 有委托需要在本机关机时准时执行，或出现多机接管需求时，验证常在线执行节点与相应的存储方案。
+- Start a proactive-messaging trial with a public repository the user explicitly follows. Record the grant, the upstream change, what the agent verified, and whether it warranted a notification. [Runtime plans, memory, and silent checks](adr/0003-agent-runtime.md)
+- Evaluate retrieval against actual omissions from old records or documents before choosing full-text search, vector search, or an agent-maintained document index.
+- If traces show long tasks displacing short ones, compare scheduling policies in a single runtime. Measure the effect of fairness on wait time and throughput.
+- Test general capabilities across host implementations. Rust and Python hosts should be able to combine independent tool providers, apply grants and dispatch in the same order, and reconcile with the original operation ID after restart. The next kernel performance tests vary model latency, tool latency, and slot counts, and measure ready-queue wait time, control acknowledgements, and recovery cost. Web, desktop, and device hosts can test their own workflows against the same contract. [Host extension contract](adr/0004-host-extensions.md) · [Python SDK](../sdk/python/README.md)
+- When a task must run on time while the user’s computer is off, the host that needs the guarantee chooses an always-on execution environment and verifies deployment, routing, and takeover.
 
-开发按可演示的小改动推进。改变任务语义、授权边界或状态兼容性的选择留一条简短 ADR，记录理由与复审条件。路线图随验收和试用结果更新。
+Work proceeds in small changes that can be demonstrated. Record decisions that affect task semantics, authorization boundaries, or state compatibility in a short ADR with the rationale and conditions for revisiting it. Update the roadmap as acceptance tests and field trials produce evidence.

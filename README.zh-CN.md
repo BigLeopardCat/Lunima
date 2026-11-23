@@ -1,0 +1,212 @@
+# Lunima
+
+[English](README.md) · 简体中文
+
+Lunima 想做一个**有主见、做事有分寸的 AI 搭档**。我们用「主体感」描述这种体验。相处久了，你能认出它看问题的一贯风格。它记得你在意什么，能形成自己的判断，也愿意因为你补充的一条事实而改变看法。你把事情交给它，在约定的范围里，它会自己决定接下来什么值得做。
+
+比如，某天你聊起要准备 Web3 远程岗位的面试。你平时允许 Lunima 跟进求职话题、查公开资料，它就能在空闲时翻一翻招聘信息和面试经验。发现一份符合你时区的岗位后，它可以主动在原来的私聊里问你：「你上次担心远程协作这轮。这个岗位特别看重异步沟通，我建议先练一个跨时区交接的例子。」随消息附上岗位原文和练习题。你可以接着聊，也可以让它结束这个话题。联系招聘方、投递简历由你另行决定。
+
+它也应当敢于提出异议。假设你交代「选报价最低的供应商」，但最低报价写明下周才交货，而你此前定下的期限是本周五。Lunima 应该指出这两条要求冲突，给出自己的建议：「我倾向于选第二家，多花一点能保住周五的交期。如果预算优先，我们就得改日期。」它把依据和取舍告诉你，等你决定，再按新的要求继续。
+
+为支撑这样的搭档，项目先做一个**智能、稳定、通用的异步智能体内核**。判断要有依据，断线或改口后事情接得上，同一套执行机制也要能服务求职以外的任务。*Luna* 是月，呼应「泠月喵」的月；*anima* 是呼吸、灵魂。Lunima 想保留的主体感，就在它何时多想一步、何时说出不同意见，又何时把决定交还给你。
+
+## 第一版交付什么
+
+**Lunima Core** 是可嵌入的并发 Agent 运行时。宿主可同时提交多个对话，设置执行槽位，在工具执行期间追加要求或取消任务。Core 保证任务版本、授权、检查点和操作回执的一致性。网站开发者掌握入口限流、请求路由、进程分配与部署。
+
+**Lunima Desktop** 是使用 Core 的 Windows 应用。配置模型 API 后，可以逐轮切换模型、同时运行多个对话、在原对话补充要求，或允许智能体向协作者求证。React 界面通过 Tauri 2 连接 Rust 执行进程，SQLite 保存任务和回执。求职跟进与主动提出异议的产品目标另有[主体感验收用例](docs/coordination.zh-CN.md#主体感怎样验收)。
+
+### 仓库入口
+
+宿主可以分别替换模型、工具提供者和完成判据。一个任务可以交付工具的原始结果，也可以按宿主规则核验多项结果组成的答复。Core 统一处理任务版本、并行调度、资源授权、交付确认和回执恢复。Rust 宿主可组合多个提供者，Python 宿主可按名加载独立发行的工具包。[内核与宿主扩展契约](docs/adr/0004-host-extensions.zh-CN.md)
+
+Python 宿主还可以通过 MCP 接入已有工具服务，或向其他 MCP 客户端开放一组限定范围的任务接口。按主体配置的人工审批在 Core 派发动作前生效。宿主可按任务读取不含消息正文的运行记录，并以相同的固定用例比较不同模型适配器的行为。[MCP 工具接入](sdk/python/docs/mcp.zh-CN.md) · [向 MCP 客户端开放任务](sdk/python/docs/mcp-server.zh-CN.md) · [当前能力与下一步](docs/roadmap.zh-CN.md#当前能力与下一步)
+
+| 组件 | 从这里开始 |
+| --- | --- |
+| [Lunima Core](crates/lunima-core) | Rust 模型与工具接口、任务状态、调度、取消和回执。使用 `sqlite` 或 `postgres-store` 启用持久执行 |
+| [Python SDK](sdk/python/README.zh-CN.md) | 在 Python 中导入 `lunima`，注册模型、异步工具和协作者，复用同一 Rust 内核。支持 SQLite 和 PostgreSQL |
+| [本地宿主与 CLI](crates/lunima-local) | 独立执行进程和本机通信协议。命令行程序 `lunima` 另提供显式的开发者演示入口 `demo-serve` |
+| [Lunima Desktop](apps/desktop) | React 对话工作台和 Tauri 窗口。桌面与 CLI 共用本地宿主 |
+
+Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core 在工具派发前核验授权和任务状态。网站后端可通过 Rust 或 Python 接入。面向浏览器的 TypeScript SDK 随首个实际网站接入确定，iOS 和 Android 属于后续官方应用。
+
+微信私聊有一个独立的试接示例。它把本人发给 ClawBot 的一次测试口令交给本地执行器，再将实际生成的比较草稿回到原对话。可以先离线回放，或只实测腾讯绑定入口。[微信试接](examples/weixin/README.zh-CN.md)
+
+### 嵌入网站后端
+
+Python 后端在应用生命周期内打开一个 `Runtime`，由同一事件循环上的多个请求协程并发调用。每次请求用已认证的用户上下文提交任务，取回编号即可返回。后续请求可按版本追加要求、取消，或按事件游标取回进展。多进程网站可以把同一数据库的任务路由给持有该运行时的进程。[Python SDK](sdk/python/README.zh-CN.md) · [异步客服示例](sdk/python/examples/support.py)
+
+网站后端可直接依赖 `lunima-core`，推荐启用 `postgres-store`。例如，业务仓库与 Lunima 在同一父目录时，在业务项目的 `Cargo.toml` 中加入下面的依赖。
+
+```toml
+[dependencies]
+lunima-core = { path = "../Lunima/crates/lunima-core", features = ["postgres-store"] }
+```
+
+Core 默认提供公共类型及模型、工具接口。启用存储后，可将自己的 `Model` 和 `Host` 交给 `Runtime::start`。Rust 调用线程各自打开 `Kernel::session` 提交、查询或取消任务。每个数据库同时允许一个活动调度器，`workers` 控制同时执行的任务数。等待用户或检查点会释放槽位，正在等待网络的同步模型或工具调用仍占一个槽位。入口能承载的请求量取决于宿主、存储和外部服务。[调度与控制](docs/adr/0003-agent-runtime.zh-CN.md) · [任务与检查点](docs/task-lifecycle.zh-CN.md#派发前检查点)
+
+原来从 `lunima` 导入内核类型的 Rust 项目，可以保留依赖键 `lunima`，在依赖声明里指定 `package = "lunima-core"` 和所需的存储特性。使用本地宿主的代码改从 `lunima_local::executor`、`lunima_local::protocol` 或 `lunima_local::sample` 导入。
+
+客服示例用一个执行槽处理两张工单。付款工单先询问用户遇到了什么情况，另一张工单在等待期间完成分类。把 `DATABASE_URL` 指向专用的 PostgreSQL 示例库，即可运行下面的命令。[示例源码](crates/lunima-core/examples/embedded.rs)
+
+```powershell
+cargo run --locked -p lunima-core --example embedded --features postgres-store
+```
+
+输出依次是第一张工单的问题、第二张的 `support` 和第一张收到退款说明后的 `billing`。宿主用已认证的会话、任务编号、目标版本和问题编号提交回复。当前接口是同步 Rust API，异步服务器应从阻塞工作线程调用，模型和工具等待期间释放数据库事务。[执行与存储约定](docs/adr/0001-local-runtime.zh-CN.md)
+
+#### 一次性跟进
+
+网站或桌面宿主可以把一次获准的跟进交给 Core。下例中的 `context` 来自已认证会话，`due_at_ms` 是宿主根据用户约定换算的 UTC 时间，`event_id` 在重试时复用。到期时运行时会在原会话创建任务，执行器停机期间错过的时间会在重启后补上。[触发与撤销约定](docs/task-lifecycle.zh-CN.md#一次性跟进)
+
+```rust
+use lunima_core::{FollowUp, Grant};
+
+let follow_up = FollowUp {
+    source: "interview-reminder".into(),
+    event_id,
+    due_at_ms,
+    goal: "Check public roles for the interview follow-up".into(),
+    grants: vec![Grant { tool: "jobs.read".into(), resource: "public-listings".into() }],
+};
+kernel.schedule_follow_up(&context, &follow_up)?;
+runtime.handle().wake_follow_ups();
+```
+
+撤销时传入同一会话、来源和事件编号调用 `cancel_follow_up`。用 `follow_up_status` 可以区分等待到期、已撤销和已触发，已触发的回执附原任务编号。SQLite 和 PostgreSQL 的验收会终止真实执行器进程，等到期后再启动另一个进程，并核对任务和工具调用次数。[验收用例](crates/lunima-core/tests/follow_ups.rs)
+
+### 打开桌面版
+
+Windows 用户可直接打开新版 `Lunima_*_x64-setup.exe`。首次安装可选择目录。检测到已安装的旧版时，点「更新」即可在原目录替换程序，继续使用之前的对话、草稿和加密连接配置。同版本安装包提供「修复」。
+
+Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、Node.js（本机验证为 20.19.6）和 WebView2 Runtime。在仓库根目录运行：
+
+```powershell
+./scripts/desktop.ps1
+```
+
+桌面版使用一体化标题栏和可收起的会话侧栏。拖动顶栏空白处可移动窗口，按 `Ctrl+K` 按名称或委托内容搜索会话。点击搜索框外部、右上角的关闭按钮或按 `Esc` 都能退出搜索。窗口右上角可切换深浅外观。
+
+#### 设置模型和连接
+
+点击窗口最左侧活动栏底部的齿轮打开设置。收起会话列表时齿轮仍可用。设置面板左侧切换分类，右侧编辑对应内容。
+
+- **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。回到对话，点发送按钮左侧的模型名称即可切换。所选服务会收到下一条消息和本会话最近已完成的问答。新对话从空历史开始。
+- **智能体**　在设置里编辑本工作区的系统指令。保存后随下一次模型请求发送，切换服务或重启仍沿用。清空并保存即可恢复默认。
+- **QQ 机器人**　本机私聊测试使用 WebSocket。用测试应用在 QQ 开放平台选择 WebSocket 接入并保存，开通单聊事件并添加测试成员。在 Lunima 保存 AppID 和 AppSecret，点「验证凭据」和「开始私聊测试」。用测试成员 QQ 在 150 秒内把面板口令私聊发给机器人，回到原私聊查看连通性确认。Webhook 方式由部署在公网 HTTPS 路径的服务完成校验、验签和事件处理。[QQ 身份和访问凭证](https://bot.q.qq.com/wiki/develop/api-v2/dev-prepare/access-token.html) · [腾讯的两种接入方式](https://github.com/tencent-connect/openclaw-qqbot/blob/main/README.zh.md#webhook-传输模式)
+- **Gmail**　选择读取、整理或代发权限，点「使用 Google 账号登录」，在系统浏览器选择账号并同意授权。带有发行方客户端的安装包和已有配置均可直接登录。自建版本可在「自定义 OAuth 客户端」选择已启用 Gmail API 的桌面客户端 JSON。取消选择会留在 Gmail 设置，取消授权会保留此前的连接。发送邮件仍需核对收件人、主题和正文。[Google 桌面授权流程](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
+
+连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 私聊试接、Gmail 面板操作各自使用相应授权。
+
+#### 多智能体与主动跟进
+
+选好模型后，可在左下角设置的「本轮协作」允许下一条消息委派，默认协作者为资料研究和独立复核，也可选择已有对话。收件对话沿用自己的模型与历史，发起方收到这次问题的答复。任务进行时直接在同一输入框补充要求、回复问题，或说「目标改为……」「停止当前任务」。[对话控制与授权](docs/coordination.zh-CN.md)
+
+协作问题、分工及后续步骤由已配置的模型根据当前对话和协作者的实际回执决定。升级前使用旧示例生成的对话和文件可以继续查看，未结束的旧任务可以停止。
+
+左侧铃铛打开「通知与跟进」。可以按本地时间安排或撤销一次跟进。勾选「允许本轮主动安排一次后续对话」后，主智能体也可以决定是否跟进。到期后 Lunima 在新对话中发起消息，执行器停机期间错过的时间会在重启后补上。在通知中心打开消息会定位到对应对话。开启「后台显示 Windows 通知」后，执行器可在窗口切到后台或关闭后发出系统通知，窗口在前台时使用应用内通知。Windows 的通知设置决定横幅是否可见。
+
+OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/inference/go/openai/v1`，模型 ID 为 `deepseek-v4.1-flash`。Lunima 为同一对话发送稳定的会话标识。若该模型被工作区的地域策略拦截，可在 OpenCode 控制台查看「Settings → Privacy → Regions」中是否允许 Global。[OpenCode Go 官方说明](https://opencode.ai/docs/console/go/)
+
+要验证并行，可以在两个对话各发送一项耗时请求，然后在其中一个对话取消任务。桌面自动验收将两个对话连到可控的 HTTP 模型端点，等两次请求都进入后再取消第一项，核对第二项的最终答复，并按两个请求的实际起止时间计算交集。[桌面并行验收](apps/desktop/tests/parallel.mjs)
+
+默认工作区在 `%LOCALAPPDATA%\dev.lunima.desktop\workspace`。私稿在 `drafts/`，已确认的副本在 `shared/`。也可以用 `./scripts/desktop.ps1 -Workspace D:\LunimaTrial` 指定独立目录。客户端和执行进程使用同一个可执行文件，无需单独启动服务。桌面对话框的样式改编自[泠月喵对话框](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/frontend/public/live2d-widgets/chat-ui.css)。
+
+| 能力 | 用户应能观察到什么 |
+| --- | --- |
+| 异步执行 | 接到任务即返回编号。只要执行节点在线，关掉客户端后，已获准的工作仍可推进 |
+| 记住委托 | 重连后能看到当前目标、已完成的步骤和最后一个待解决的问题 |
+| 并行与自主协调 | 独立任务和同一目标中互不依赖的步骤能同时推进。某项工作等人回复时，其他工作仍可交付 |
+| 动态调整 | 新证据或工具失败时，内核能调整子目标、依赖和顺序。用户改优先级后能看见下一步安排及在途动作的去向 |
+| 多对话沟通 | 同一项任务能在获准的多个对话中持续，内核能主动去对应对话求证，把回复接回原任务。不同委托各自找到正确的收件方 |
+| 变更与取消 | 任务途中可以改要求或撤回。用户能分清新指令何时收到、何时生效，以及此前哪些动作已经发生 |
+| 有分寸地行动 | 内核可以在授权范围内调整步骤。遇到新的接收方、新的可访问资源或需要用户取舍的目标冲突时，把决定交还给用户 |
+| 可检查的交付 | 重要进展、待决定事项和完成结果可由宿主呈现。结果附可打开的产物或可核对的回执 |
+
+## 内核和宿主各负责什么
+
+内核负责任务执行、目标修订、恢复，以及在调用工具前核对授权。宿主提供用户身份、可用工具、允许访问的资源与交互界面，并在工具执行处落实相应权限。用户可以把一个目标托付给内核，新增权限仍由用户或宿主授予。
+
+在同一项委托里，用户可以问「你为什么这么判断」，得到与原始材料和当时要求对应的回答。任务的工作记录用于这次委托。跨任务复用偏好时，用户需要能看见、纠正和清除这些记录。
+
+Core 可以保存版本化计划、工具回执和具体等待原因。宿主按话题授权后，同一个 Agent 在新对话中可以读取用户明确保存的偏好。后台调查可以安静结束，有证据且获得通知授权的新发现才进入收件箱。[Agent 运行时设计](docs/adr/0003-agent-runtime.zh-CN.md) · [协作验收](docs/coordination.zh-CN.md#怎样在本地验收) · [首个长期记忆用例](docs/roadmap.zh-CN.md#首个长期记忆用例)
+
+同一段模型对话正在执行时，可以直接输入追加要求，也可以改目标。Lunima 会先在原对话确认哪条要求已生效、还有哪些工作在途。追加保留未完成的协作分支，替换会撤回旧分支。有空闲执行槽时，新版对话可以在旧模型请求返回前继续。[同一对话的运行约定](docs/adr/0003-agent-runtime.zh-CN.md#同一对话怎样接新要求)
+
+Windows 桌面的左侧面板可以打开本地文件夹。普通模型对话支持粘贴 PNG、JPEG 截图或选择附件，使用支持视觉输入的模型可直接读图。文本和代码保留行号。随附的可选文档插件读取 PDF 的文字层、DOCX 正文段落与表格、XLSX 的工作表与单元格。只有选择并发送的文件才进入该轮模型请求。[文件读取接口](crates/lunima-attachment-api) · [文档读取插件](crates/lunima-document-plugin)
+
+## 在本地开始开发
+
+需要 Rust 1.92 或更新的工具链及 C 编译环境（SQLite 随程序编译，无需单独安装数据库）。首次构建需要下载 Cargo 依赖；之后固定模型演示不访问模型服务。
+
+在 Windows PowerShell 里一键复验：
+
+```powershell
+./scripts/demo.ps1
+```
+
+脚本编译后在新的系统临时目录启动执行进程。提交客户端退出后，脚本用同一任务编号重新查询，并核对重复提交回执、快照和最后一条事件。成功时终端显示 `Status: completed`、事件数、游标、草稿路径和全文。打开 `Draft` 指向的 Markdown 文件，四条相对链接可跳到本次运行的材料小节。`snapshot.json`、`events.json`、`materials/`、`drafts/` 和数据库都保留在打印的工作目录中。脚本结束时停止执行进程。
+
+手动运行时，在第一个终端执行：
+
+```powershell
+cargo build --locked
+./target/debug/lunima --workspace .lunima demo-serve
+```
+
+在第二个终端提交，记下返回的 `task` 后即可关闭第二个终端。稍后重新打开终端，使用原编号查询：
+
+```powershell
+./target/debug/lunima --workspace .lunima submit --command-id compare-001
+./target/debug/lunima --workspace .lunima show <task>
+./target/debug/lunima --workspace .lunima events <task> --after 0
+```
+
+`show` 的 `artifact` 是实际草稿的绝对路径，`cursor` 是与状态快照一致的事件序号。将它传给 `events --after` 可以补取后续事件。重发同一 `command-id` 返回原任务，新的独立委托应换一个编号。关闭客户端后执行可继续，关闭执行进程后用相同工作目录重新运行 `demo-serve`。Linux/macOS 使用 `target/debug/lunima`，其余命令相同。
+
+日常开发可以一次运行格式、Clippy 和测试检查。
+
+```powershell
+./scripts/check.ps1
+```
+
+提交格式、各模块的实现约定、测试分层及对应的 Cargo 命令见[贡献指南](CONTRIBUTING.zh-CN.md)。当前可演示的功能及恢复边界见[原型约定](docs/adr/0002-first-chain.zh-CN.md)。
+
+### 在写入前修改或取消
+
+保持前面的执行进程运行。在仓库根目录用 PowerShell 7 提交一项带暂停点的任务。`show` 返回 `waiting` 时，固定模型已提出含费用的草稿，执行进程正在等客户端放行。此时可以关闭终端，记下任务编号后再连接。
+
+```powershell
+$cli = './target/debug/lunima'
+$runId = [guid]::NewGuid().ToString()
+$task = (& $cli submit --command-id "$runId-submit" --pause-before-write | ConvertFrom-Json).task
+& $cli show $task
+```
+
+看到 `waiting` 后，在同一任务把目标改为只比较离线能力。修订回执中的 `version` 应为 2。放行后用 `show` 查询到 `completed`，打开 `artifact` 中的路径，能看到甲的离线行为、乙的已知条件和待确认项，以及两条来源。
+
+```powershell
+& $cli revise $task --version 1 --command-id "$runId-edit" --goal offline-only
+& $cli release $task --version 2 --command-id "$runId-release"
+& $cli show $task
+```
+
+要验收取消，重新执行第一段创建另一项任务，等它进入 `waiting`，再运行下面的命令。两次回执都显示 `cancelled`，这项任务的草稿数为零。
+
+```powershell
+& $cli cancel $task --version 1 --command-id "$runId-stop"
+& $cli release $task --version 1 --command-id "$runId-release"
+& $cli events $task
+```
+
+`--version` 填客户端上次看到的目标版本，`--command-id` 在重试同一指令时复用。[写入前控制约定](docs/task-lifecycle.zh-CN.md#派发前检查点)
+
+### 写入后中断与恢复
+
+运行 `cargo test --locked --test recovery` 可复验真实执行进程在草稿写完、SQLite 尚缺回执时被终止的场景。重启后，内核按原操作编号查询工具。查到原稿便关联它并完成任务；如果查询超时且重试可能重复写入，任务显示「结果待核实」，保留编号和证据。即使再次重启，这项写入也会继续等待。回执服务恢复后，运行 `lunima recheck <task> --operation <operation>` 核对原结果。[恢复用例](crates/lunima-local/tests/recovery.rs)
+
+- [首个任务与验收](docs/first-workflow.zh-CN.md) 给出两份输入、改口前后的预期草稿，以及可重复的故障场景。
+- [任务运行约定](docs/task-lifecycle.zh-CN.md) 定义提交回执、目标修订、取消和工具结果在什么时刻生效。
+- [并行协调与多对话验收](docs/coordination.zh-CN.md) 给出两项委托、三个对话和可复现的调度、路由、恢复检查。
+- [本地执行与存储的技术提案](docs/adr/0001-local-runtime.zh-CN.md) 记录内核、执行进程、宿主的分工，以及何时重新评估单机方案。

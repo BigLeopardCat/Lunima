@@ -1,10 +1,12 @@
-# 参与 Lunima 开发
+# Contributing to Lunima
 
-## 提交与评审
+English · [简体中文](CONTRIBUTING.zh-CN.md)
 
-一次提交解决一个可以独立说明和验证的问题。行为变更、对应的回归用例和受影响的使用说明放在一起。依赖变更时一并提交 `Cargo.lock`。
+## Commits and reviews
 
-Git 提交消息统一使用英文 Conventional Commits。标题采用 `type(scope): description`，范围可省略。用英文祈使句说明这次改动做了什么。可选的正文、页脚及 `BREAKING CHANGE:` 说明也使用英文。使用 squash merge 时，最终写入历史的标题和正文遵循同一约定。
+Keep each commit focused on one change a reviewer can explain and verify. Include the regression coverage and usage notes affected by a behavior change. Update the relevant `Cargo.lock` when changing Rust dependencies.
+
+Use English Conventional Commits for the subject, body, and footers, including `BREAKING CHANGE:`. Write the subject as an imperative using `type(scope): description`. The scope is optional. Apply the same convention to the final message of a squash merge.
 
 ```text
 fix(demo): decode client output as UTF-8
@@ -13,48 +15,68 @@ Read native stdout as UTF-8 so Windows PowerShell can parse the task
 receipt when the console uses a different code page.
 ```
 
-功能用 `feat`，修复用 `fix`，其他常见类型有 `test`、`docs`、`refactor` 和 `ci`。省略范围的例子是 `docs: explain how to reconnect after a restart`。
+Use `feat` for features and `fix` for bug fixes. Other common types are `test`, `docs`, `refactor`, and `ci`. An example without a scope is `docs: explain how to reconnect after a restart`.
 
-PR 描述写明触发条件、用户可见的结果，以及实际运行的检查。修复问题时给出能复现它的输入。改变任务语义、持久化或授权时，在同一项改动中更新对应的[运行约定](docs/task-lifecycle.md)或 ADR。
+In the pull request, describe how the behavior is triggered, what the user sees, and the checks you actually ran. Include a reproducing input for a bug. Changes to task semantics, persistence, or permissions should update the corresponding contract or architecture decision record in the same change. [Task lifecycle](docs/task-lifecycle.md)
 
-## 代码风格与实现约定
+## Documentation languages
 
-- Rust 遵循项目的 2024 edition 和 rustfmt 默认格式。运行 `cargo fmt --all` 整理代码。Clippy 检查库、命令行程序和测试。PowerShell 使用四个空格缩进，YAML 使用两个。
-- `crates/lunima-core` 定义公开接口，`src/kernel/` 负责持久执行、授权和回执。`crates/lunima-local` 提供本地协议、样例工具和 CLI。`apps/desktop` 包含 React 前端及 `src-tauri` 窗口宿主。
-- 文件、数据库和外部输入的失败通过 `Result` 传递，在任务状态或 CLI 边界给出可定位的错误。任务状态和事件在同一事务提交，派发记录提交后再调用工具。重试沿用已记录的操作编号。
+English is the primary documentation language. Keep the English page at its conventional path (for example, `README.md`) and its Simplified Chinese counterpart next to it (`README.zh-CN.md`). Include a language switch under both titles. Link to the reader’s language when a translation exists. Keep the two versions aligned when commands, APIs, runtime contracts, or acceptance criteria change. Preserve exact fixture inputs and current UI labels when readers need them to reproduce a result.
 
-## 选择测试
+Run `python -I scripts/check-docs.py` to check translation pairs, repository links, and section references. CI runs the same check.
 
-从行为的风险选最小能发现回归的测试。正在开发的用例可以用 `cargo test --locked <测试名>` 单独运行。
+## Code style and implementation
 
-| 要验证的行为 | 验证方式 |
+- Use the project’s Rust 2024 edition and the default rustfmt rules. Run `cargo fmt --all`. Clippy checks libraries, binaries, and tests. Indent PowerShell with four spaces and YAML with two.
+- `crates/lunima-core` defines the public interfaces. Its `src/kernel/` implements durable execution, permissions, and receipts. `crates/lunima-local` supplies the local protocol, CLI, and demo tools. `apps/desktop` contains the React frontend and the `src-tauri` window host.
+- Propagate file, database, and external-input errors through `Result`. Surface an actionable error at the task or CLI boundary. Commit task state and its event in the same transaction. Commit the dispatch record before calling the tool. Reuse the recorded operation ID when retrying.
+
+## Choose a test
+
+Model behavior evaluations run separately from kernel contract tests. Install the candidate wheel in a clean environment and run `python -I sdk/python/evals/run.py --report target/agent-behavior.json`. The report records each case in the fixed dataset and the process exits with a nonzero status on failure. For MCP tests, install the `mcp` extra for the same wheel. Tests use independent service processes or loopback HTTP and require no external account. [Behavior scoring and model adapters](sdk/python/docs/evaluation.md)
+
+Choose the smallest test that catches the regression. Use `cargo test --locked <test_name>` to run a single Rust case during development.
+
+| Behavior | How to verify it |
 | --- | --- |
-| 纯逻辑或参数校验 | 在模块内写单元测试，覆盖会改变结果的边界输入 |
-| 授权、事务、重复提交和恢复 | 用临时目录、真实 SQLite 和受控宿主调用内核，核对状态、事件及实际写入次数 |
-| 客户端退出、重连和演示输出 | 启动独立进程，按任务编号读取回执并打开落地文件。样例草稿的每条来源要能定位到原文小节 |
+| Pure logic or argument validation | Test the boundary inputs that change the result in the module’s unit tests. |
+| Authorization, transactions, retries, and recovery | Exercise the kernel with a temporary workspace, real SQLite, and a controlled host. Check state, events, and the number of actual writes. |
+| Client exit, reconnection, and demo output | Start a separate process, reconnect by task ID, and open the persisted file. Each source link should resolve to the original fixture passage. |
 
-基础交付与 Windows PowerShell 5.1 的中文输出由[工作流测试](crates/lunima-local/tests/workflow.rs)覆盖。修改目标、取消、重发控制指令及迟到的工具回执由[任务控制测试](crates/lunima-local/tests/task_controls.rs)覆盖。写入后的真实进程中断与人工核实由[恢复测试](crates/lunima-local/tests/recovery.rs)覆盖。日常回归使用固定模型，真实模型的质量由[首个任务的验收材料](docs/first-workflow.md)单独复核。
+The workflow tests cover baseline delivery and Chinese output on Windows PowerShell 5.1. Control tests cover revisions, cancellations, command retries, and late tool receipts. Recovery tests stop a real process after an external write and cover human verification. Routine tests use a deterministic model. Evaluate live model quality with the first-workflow materials. [Workflows](crates/lunima-local/tests/workflow.rs) · [Controls](crates/lunima-local/tests/task_controls.rs) · [Recovery](crates/lunima-local/tests/recovery.rs) · [Acceptance materials](docs/first-workflow.md)
 
-SQLite 与 PostgreSQL 共用[并行调度测试](crates/lunima-core/tests/parallel.rs)、[双向协作测试](crates/lunima-core/tests/agents.rs)、[一次性跟进测试](crates/lunima-core/tests/follow_ups.rs)以及[目标修订、记忆和后台检查测试](crates/lunima-core/tests/agent_runtime.rs)。单独复验 SQLite 跟进可运行 `cargo test --locked -p lunima-core --features sqlite --test follow_ups`。PostgreSQL 回归使用专用的空测试库。设置 `LUNIMA_TEST_DATABASE_URL` 后运行 `cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups --test agents --test agent_runtime -- --ignored`。本机已有 PostgreSQL 工具时也可运行 `python scripts/test-postgres.py --bin <PostgreSQL-bin目录>` 创建临时库并复验嵌入示例。
+SQLite and PostgreSQL share suites for scheduling, collaboration, one-time follow-ups, goal revisions, memory, and background checks. Run a SQLite suite with `cargo test --locked -p lunima-core --features sqlite --test follow_ups`. For PostgreSQL, set `LUNIMA_TEST_DATABASE_URL` to a **dedicated empty test database** and run the command below. Alternatively, `python scripts/test-postgres.py --bin <postgres-bin-directory>` creates an isolated temporary cluster and exercises the embedded host. [Scheduling](crates/lunima-core/tests/parallel.rs) · [Collaboration](crates/lunima-core/tests/agents.rs) · [Follow-ups](crates/lunima-core/tests/follow_ups.rs) · [Agent runtime](crates/lunima-core/tests/agent_runtime.rs)
 
-## 运行检查
-
-Python SDK 使用 `src` 布局和独立的原生 Cargo 锁文件。在仓库根目录用 `python -m pip install --group sdk/python/pyproject.toml:dev` 安装开发工具（pip 25.1+）。运行 `ruff check sdk/python`、`ruff format --check sdk/python` 和 `mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima`。原生桥接用 `cargo clippy --locked --manifest-path sdk/python/native/Cargo.toml --all-targets -- -D warnings` 检查。
-
-用 `python -m build --outdir target/python-dist sdk/python` 打源码包并从源码包重建 wheel。CI 的 Linux x86_64 构建环境为 Ubuntu 24.04，安装 `patchelf` 并设置 `MATURIN_PEP517_ARGS="--compatibility manylinux_2_39"`，由 Maturin 检查 glibc 版本要求并处理动态库。Windows 使用原生 x64 编译工具链。以 `twine check --strict "target/python-dist/*"` 验证元数据，再在独立环境安装 wheel。运行 `python -I -m unittest discover -s sdk/python/tests -v` 复验 SQLite。使用该环境的 Python 运行 `scripts/test-postgres.py --bin <PostgreSQL-bin目录> --python-sdk` 会在独立 PostgreSQL 实例上复验相同契约。[发行物与安装](sdk/python/README.md)
-
-Windows 桌面改动运行 `./scripts/check.ps1 -Desktop`，包含 TypeScript 检查、Vite 生产构建和真实 WebView2 窗口回归。窗口测试使用临时工作区，覆盖中文组合输入的回车事件、草稿来源、共享确认和重开。前端依赖由 `apps/desktop/package-lock.json` 锁定。首次在 `apps/desktop/` 运行 `npm ci` 后，`npm run desktop:dev` 启动热更新窗口，`npm run desktop:package` 构建 Windows 安装包。
-
-桌面模型回归启动一个本机 HTTP 服务，检查两轮请求中的模型 ID、消息内容、新对话隔离以及断线后的调用次数。QQ 与 Gmail 使用测试凭据。Windows 原生测试覆盖 DPAPI、OAuth 回调校验和单次邮件预览的 MIME 请求。真实账号授权、手机收发和线上模型质量单独验收。
-
-发行方为 Lunima 注册 Google Cloud 桌面 OAuth 客户端并启用 Gmail API 后，构建前将环境变量 `LUNIMA_GOOGLE_OAUTH_CLIENT_FILE` 指向该客户端 JSON 的绝对路径，再执行 `npm --prefix apps/desktop run desktop:package`。构建只嵌入验证过的桌面客户端 ID 和客户端密钥。Google 将桌面客户端视作公开客户端，用户授权采用系统浏览器、PKCE 和回环地址。客户端文件保存在源码库外，由发行方管理。未指定此变量的构建支持导入个人客户端及沿用旧版已保存的配置。
-
-Windows 安装器的升级回归使用两个发行版。构建旧版后先备份 `target/release/nsis/x64` 和 `target/release/lunima-desktop.exe`，再构建新版。运行 `./apps/desktop/tests/upgrade.ps1 -PreviousSource <旧版NSIS目录> -PreviousBinary <旧版exe>`。脚本用独立的安装标识和临时目录走普通交互升级，核对旧卸载器的执行标记、程序版本、原安装路径、对话、草稿、主题及连接凭据。`-Screenshots <目录>` 可保存实际安装窗口。
-
-在仓库根目录运行以下命令，按顺序检查格式、Clippy 和 Cargo 测试，任何一项失败都会返回错误。
-
-```powershell
-./scripts/check.ps1
+```console
+cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups --test agents --test agent_runtime -- --ignored
 ```
 
-也可从任意 shell 分别运行 `cargo fmt --all --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`。GitHub Actions 在 PR 和推送到 `main` 时，在 Windows 与 Ubuntu 上调用同一脚本。想保留一份草稿和事件供人工检查，可在 Windows 运行 [scripts/demo.ps1](scripts/demo.ps1)。
+## Run the checks
+
+From the repository root, run `./scripts/check.ps1` for formatting, Clippy, and Cargo tests. Each failed check returns an error. The equivalent shell commands are `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`. GitHub Actions invokes the PowerShell checks on Windows and Ubuntu for pull requests and pushes to `main`. The Windows demo script leaves its draft and events in a temporary workspace for inspection. [Demo script](scripts/demo.ps1)
+
+### Python SDK
+
+The SDK uses a `src` layout and a separate lockfile for its native Rust bridge. With pip 25.1 or newer, install development tools from the repository root, then check lint, formatting, types, and the native bridge.
+
+```console
+python -m pip install --group sdk/python/pyproject.toml:dev
+ruff check sdk/python
+ruff format --check sdk/python
+mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima
+cargo clippy --locked --manifest-path sdk/python/native/Cargo.toml --all-targets -- -D warnings
+```
+
+Build a source distribution and reconstruct its wheel with `python -m build --outdir target/python-dist sdk/python`. Linux x86_64 CI uses Ubuntu 24.04, `patchelf`, and `MATURIN_PEP517_ARGS="--compatibility manylinux_2_39"` so Maturin checks the glibc floor and handles dynamic libraries. Windows uses a native x64 toolchain. Check metadata with `twine check --strict "target/python-dist/*"`, then install the wheel in its own environment. [Distribution and installation](sdk/python/README.md)
+
+Run `python -I -m unittest discover -s sdk/python/tests -v` against SQLite. Run `python -I scripts/test-host-checkpoint.py -v` to exercise two held tasks, an independent chat reusing the only worker, a host restart with a different model, cancellation, and duplicate release. Use the installed environment’s Python for `scripts/test-postgres.py --bin <postgres-bin-directory> --python-sdk` to run the same contracts and checkpoint test against an isolated PostgreSQL instance.
+
+### Windows desktop and installer
+
+Run `./scripts/check.ps1 -Desktop` for TypeScript checks, the Vite production build, and a real WebView2 window regression. The tests use temporary workspaces and cover IME Enter events, restored chats, model selection, overlapping requests, and cancellation. Frontend dependencies are pinned in `apps/desktop/package-lock.json`. Run `npm ci` once in `apps/desktop/`, then `npm run desktop:dev` for a hot-reloading window or `npm run desktop:package` for a Windows installer.
+
+The model tests start a local HTTP endpoint to inspect model IDs, requests across turns, new-chat isolation, and call counts after a disconnect. QQ and Gmail use test credentials. Native tests cover Windows DPAPI, OAuth callback validation, and MIME generation for a confirmed mail preview. Live account consent, sending via a real phone, and hosted model quality have separate acceptance checks.
+
+For a build with a publisher-provided Google sign-in, register a Google Cloud desktop OAuth client for Lunima and enable the Gmail API. Set `LUNIMA_GOOGLE_OAUTH_CLIENT_FILE` to the JSON file’s absolute path before running `npm --prefix apps/desktop run desktop:package`. The build validates and embeds the desktop client ID and secret. Google treats installed apps as public clients. The flow uses the system browser, PKCE, and a loopback callback. Keep the publisher’s JSON outside source control. Builds without the variable can import a personal client or reuse an existing configuration.
+
+Installer upgrade tests need two releases. Before building the new one, save the old `target/release/nsis/x64` directory and `target/release/lunima-desktop.exe`. Run `./apps/desktop/tests/upgrade.ps1 -PreviousSource <old-NSIS-directory> -PreviousBinary <old-exe>`. The test uses a separate install identity and temporary directory, performs an interactive upgrade, and checks the uninstaller marker, version, original install location, chats, drafts, theme, and connection credentials. Pass `-Screenshots <directory>` to save the installer windows.

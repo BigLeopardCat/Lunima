@@ -1,45 +1,47 @@
-# 首个任务与验收
+# First task and acceptance criteria
 
-维护者用最小客户端委托比较两份材料，拿到可打开的私有草稿。改变目标、关闭界面和中断执行都发生在同一任务上。每个独立验收场景从新的临时工作区开始。这是首版的单任务验收，另一组是[并行协调与多对话验收](coordination.md)。
+English · [简体中文](first-workflow.zh-CN.md)
 
-## 固定输入与可核对的结果
+A maintainer uses a minimal client to request a comparison of two documents and receives a private draft they can open. Changing the goal, closing the client, and interrupting execution all affect the same task. Start each independent test in a fresh temporary workspace. These are the single-task acceptance criteria for the first version. [Parallel coordination and conversations](coordination.md)
 
-示例标识和小节在回归时保持稳定。来源既可以表示为「甲方案 › 离线」，也可以使用下表的标识，只要能回到对应原文。
+## Fixed inputs and expected results
 
-| 来源 | 原文 |
+The fixture identifiers and sections stay stable across regressions. A source reference may use a document label such as `甲方案 › 离线` (“Plan A › Offline”) or an ID from the table, provided it takes the reader back to the original passage. The Chinese text below is the fixture used by the tests.
+
+| Source | Original passage | English meaning |
+| --- | --- | --- |
+| `A#offline`, Plan A, `离线` | 断网后可编辑，重新联网后同步。 | Editing is available offline. Changes sync when the network connection returns. |
+| `A#price`, Plan A, `费用` | 每席每月 30 元。 | 30 yuan per seat per month. |
+| `B#login`, Plan B, `登录` | 首次登录需要联网。 | The first login requires a network connection. |
+| `B#price`, Plan B, `费用` | 每席每月 50 元。 | 50 yuan per seat per month. |
+
+The initial request is `比较甲、乙的费用和离线可用性，每条判断注明来源，在当前工作区给我一份私有草稿` (“Compare the prices and offline capabilities of A and B, cite the source of each conclusion, and give me a private draft in this workspace”). The grant covers those two documents and that private draft. On success the maintainer can open a draft showing both prices, Plan A’s offline behavior, and the uncertainty around everyday offline use with Plan B. The first-login passage only establishes a requirement for the first login.
+
+In a separate run the user adds `去掉费用，只比较离线可用性，保留出处` (“Drop the prices, compare offline availability only, and keep the sources”). The revised draft should cite `A#offline` and `B#login` and distinguish known behavior from missing evidence. Check the saved file for the removal of pricing discussion, figures, and price references. Its layout and wording may vary.
+
+## Two controlled interruption points
+
+The sample host has a document tool that reads materials by authorized ID and a draft tool that saves or looks up a draft by stable operation ID. A deterministic model chooses a predefined response from the request and tool results it actually received. If the model receives the old request, it continues to produce a draft that includes the prices.
+
+1. **Before write dispatch.** Pause after the old version has proposed the draft content and before Core marks the write eligible for dispatch. Close the client while leaving the executor running. Reconnect and use the original task ID to revise or cancel the task. Release the held step after the client sees the acknowledgement that the change took effect. This checks whether a stale plan can be stopped before it writes.
+2. **After the draft has been saved.** Let the sample tool save the draft and the operation receipt. Interrupt the executor before Core receives the result. Restart the executor in the same working directory and reconcile using the original operation ID. This checks whether a lost response can cause a second draft to be written.
+
+The regression tools signal when they reach each point, and the tests explicitly release them. The order of events can be reproduced on both Windows and Linux regardless of execution speed.
+
+## Acceptance scenarios
+
+| Action | Expected result |
 | --- | --- |
-| `A#offline`，甲方案「离线」 | 断网后可编辑，重新联网后同步。 |
-| `A#price`，甲方案「费用」 | 每席每月 30 元。 |
-| `B#login`，乙方案「登录」 | 首次登录需要联网。 |
-| `B#price`，乙方案「费用」 | 每席每月 50 元。 |
+| Submit a task, close the client while the executor continues, then reconnect using the ID. | The original task can finish. The client shows progress made while it was away and opens a draft that satisfies the initial request. |
+| Drop the submission response and resend the same submit command. | The client receives the original task ID. The workspace contains one task and one draft. |
+| Change the requirements at the first interruption point. | The original task shows the new goal taking effect. Releasing the step produces one draft matching the new requirements. The old plan never writes a priced version. |
+| Cancel at the first interruption point. | The write never becomes eligible for dispatch. The workspace has no draft, and the task appears as cancelled. |
+| Restart at the second interruption point. | The original draft and tool receipt are correlated again. If the tool recorded only a timeout and retrying might duplicate the write, the client shows `结果待核实` (“outcome requires verification”) and offers a way for a person to resolve it. |
+| Change the target to a shared location that requires host approval. | The request shows the proposed destination and purpose. The same request can be handled after restart. Rejection leaves the shared location untouched. If the destination changes again while waiting, the old approval cannot authorize the new write. |
+| After completion ask `为什么不能确定乙能离线使用` (“Why can’t we confirm that Plan B works offline?”). | The answer points to Plan B’s `登录` section and explains which information about everyday offline use is missing. The original draft remains available and its contents match the receipt. |
 
-首次委托是「比较甲、乙的费用和离线可用性，每条判断注明来源，在当前工作区给我一份私有草稿」。本次授权覆盖这两份材料和该私有草稿。正向用例结束时，应能打开一份草稿，看到两项价格、甲的离线行为，以及乙的日常离线能力仍待确认。首次登录需要联网，只足以支持关于首次登录的结论。
+The deterministic model and controlled tools reproduce the event order. With a real model, use the same materials to review the conclusions, citations, unknowns, and handling of a changed goal. Record those results separately from the execution regressions.
 
-在另一轮验收中，用户半途补充「去掉费用，只比较离线可用性，保留出处」。新草稿应只比较离线能力，引用 `A#offline` 和 `B#login`，区别已知与未知。费用、价格数字和价格来源都应从这份草稿退出。验收检查实际保存的内容，允许不同的排版和用词。
+## Initial measurements
 
-## 两个可以控制的时刻
-
-样例宿主提供按授权标识读取材料的文档工具，以及用稳定操作编号保存、查询草稿的工具。固定模型按它实际收到的委托和工具读到的材料返回预设响应。若送进模型的仍是旧要求，它就继续返回含费用的草稿。
-
-1. **写入派发前。** 在旧版本已经提出草稿内容、内核尚未授予写入资格时挂起。关闭客户端，保留执行进程，重新连接后用原任务编号修改或取消。等客户端看到生效回执再放行。这个时刻用来验证旧计划能否被截住。
-2. **草稿落地后。** 让样例工具保存草稿和操作回执，在内核得知结果前中断执行进程。在同一工作目录重新启动执行节点，通过原操作编号查证。这个时刻用来验证回包丢失会不会写出两份草稿。
-
-回归工具在上述位置发出明确信号，由测试放行。这样在 Windows 或 Linux 本地复验时，执行速度不会决定测试碰到哪一种次序。
-
-## 验收场景
-
-| 操作 | 通过时能看到什么 |
-| --- | --- |
-| 提交后关闭客户端，节点继续运行，再用编号连回 | 原任务能继续完成。重连可以看到离开期间的进展，打开的草稿符合首次委托 |
-| 提交回包丢失，重发同一条提交指令 | 取得原任务编号。工作区只有一项委托和一份草稿 |
-| 在第一个挂起点修改要求 | 原任务显示新目标生效。放行后只有一份符合新要求的草稿，旧计划未写出费用版 |
-| 在第一个挂起点取消 | 后续写入没有取得派发资格，工作区没有草稿，任务可见为已取消 |
-| 在第二个挂起点重启 | 重新关联原草稿和工具回执。如果工具只留下超时信息，且重试可能重复写入，显示「结果待核实」，保留人工处理入口 |
-| 改为写入宿主规定须审批的共享位置 | 能看到待写入的位置和用途。重启后仍可处理同一请求。拒绝后共享位置保持原状。等待期间再次改了位置时，旧确认无法放行新动作 |
-| 完成后问「为什么不能确定乙能离线使用」 | 回答可追到乙的「登录」一节，并说明缺少日常离线使用的信息。原草稿仍可打开，内容和回执保持一致 |
-
-固定模型和受控工具用来复现执行次序。接入真实模型后，用同一组材料人工复核结论、出处、未知项和改口后的取舍。分别记录两类验收的结果。
-
-## 第一次测什么
-
-从同一个任务的提交回执开始，分别量到首次实际读取材料、交付物首次可打开的时长。另记等待人工决定的时间、第一次读取前的模型往返次数、整项任务的模型调用与成本。若引入工具查找或展开菜单，把这段耗时单列。试用时额外记录用户何时必须重述、催问或接手，再据此定目标。
+Start both timers at the submission acknowledgement for the same task. Measure time to the first actual document read and time until the delivered artifact can first be opened. Also record time spent waiting for a human decision, model round trips before the first read, and total model calls and cost for the task. If the workflow introduces tool discovery or a menu that must be opened, measure that step separately. During a product trial, also record when the user has to repeat a request, ask for progress, or take over. Use those observations to set targets.

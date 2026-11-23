@@ -1,31 +1,33 @@
-# ADR 0002 · 第一条本地链路的实现边界
+# ADR 0002 · Scope of the first local workflow
 
-状态：已用于第一条可运行链路；尚未完成首个可用内核的全部验收。
+English · [简体中文](0002-first-chain.zh-CN.md)
 
-## 实现选择
+**Status.** The first runnable workflow adopted this design. The acceptance cases below cover that workflow. The first usable kernel has additional acceptance criteria.
 
-Cargo workspace 包含 `lunima-core`、`lunima-local` 和桌面应用。`lunima-local` 通过 Core 的公开接口执行委托，并为 CLI 和桌面提供样例工具及本地协议。执行进程独占工作目录的文件锁，通过仅监听 `127.0.0.1` 的逐行 JSON 协议接收命令。端口与每次启动更新的会话令牌写入 `endpoint.json`。客户端只经执行进程访问任务状态。当前仅支持同一个可信操作系统用户的本地实验，不提供跨用户认证；工作目录应仅向该用户开放。不能将端点公开给其他机器。
+## Implementation choices
 
-内核保存不透明目标、工具/资源授权、动作、观察和回执。样例宿主与固定模型负责材料标识、比较规则、价格和离线用语。第一条链路以文档规定的首次委托验收。材料与固定输入不匹配时失败，避免沿用不受证据支持的预设结论。真实模型的交付质量单独验证。
+The Cargo workspace includes `lunima-core`, `lunima-local` and the desktop application. `lunima-local` runs tasks through the public Core API, provides the local protocol and loads the document-comparison sample through the explicit `lunima demo-serve` entry point. The desktop executor uses the configured model API. The executor holds an exclusive file lock on the workspace and accepts newline-delimited JSON commands over `127.0.0.1`. It writes the port and a fresh session token to `endpoint.json` on startup. The workspace and endpoint belong to the same trusted OS user.
 
-任务提交与接受事件同事务落库，指令编号在本地宿主/单用户工作区内唯一。同编号但不同内容或授权会冲突。任务快照和事件游标在同一读事务取得。派发事务复核授权、目标版本和状态，持久保存操作编号和参数后才调用宿主；观察与事件同事务保存。外部调用不持有数据库事务。
+Core stores opaque goals, tool and resource grants, actions, observations and receipts. The sample host and its fixed model own document identifiers, comparison rules, prices and the language used to describe offline capabilities. The documented first task defines acceptance. If the material differs from the fixed input, the sample fails because its expected conclusion can no longer be supported. Output quality from a real model is evaluated separately.
 
-本地执行进程默认有两个工作槽位，命令连接独立于工具工作线程。每个任务同一时刻由一个槽位推进。不同任务可以同时等待工具回执，客户端此时可以取消其中一项。CLI 可用 `serve --workers 1` 复验单槽行为。
+Task submission and the acceptance event commit together. Command IDs are unique within the local, single-user workspace. Reusing an ID with different content or grants produces a conflict. One read transaction returns the task snapshot and its event cursor. The dispatch transaction rechecks grants, goal version and state, then persists the operation ID and parameters before calling the host. The observation and its event commit together. External calls do not hold database transactions.
 
-## 恢复和限制
+The local executor defaults to two worker slots. Command connections run independently of tool workers, so different tasks can wait for receipts simultaneously while the client cancels one of them. Run `demo-serve --workers 1` to verify single-slot behavior.
 
-Windows 桌面宿主使用 Tauri 2、React、TypeScript 和 Vite。独立窗口与命令行复用同一个本地协议。桌面进程以无窗口模式启动或重连工作区的执行进程，前端只经宿主查询和提交决定。空闲执行进程阻塞等候客户端，界面通过事件游标检查变化，文档渲染按需加载。多平台窗口和真实模型分别验证。
+## Recovery and limitations
 
-默认样例按操作 UUID 保存草稿，先同步临时文件再重命名。恢复时宿主核对完整内容，返回原文件的位置。另一种样例服务每次写入都会分配新文件名，并保存操作编号到产物的回执。工作区另外记录该服务的写入语义，回执存储丢失也会保留原来的重试限制。
+The Windows desktop host uses Tauri 2, React, TypeScript and Vite. Its window uses the same local protocol as the CLI. Desktop starts a windowless workspace executor or reconnects to an existing one. The frontend queries state and submits decisions through the host. An idle executor blocks waiting for a client, the interface checks for changes through an event cursor, and document rendering loads on demand. Cross-platform windows and real models have separate acceptance cases.
 
-进程验收在新工作区使用 `serve --sample-append-only --sample-fault pause-after-save`。宿主在草稿与工具回执落地后发布 `after-save.json` 并挂起，测试确认 SQLite 中操作结果仍为空，然后终止该执行进程。在同目录正常启动时查回原稿。以 `--sample-fault receipt-timeout` 启动时，任务进入持久的人工核实等待。查询恢复正常后可用 `recheck` 取回原回执。测试按草稿实际数量检验是否重复写入。这组验收模拟进程终止，机器突然断电与目录项的掉电持久性仍需单独验证。[恢复测试](../../crates/lunima-local/tests/recovery.rs)
+The default sample saves drafts by operation UUID. It syncs a temporary file before renaming it. On recovery, the host checks the full content and returns the path to the original file. An alternative sample service assigns a new filename on every write and keeps a receipt mapping each operation ID to its artifact. The workspace records the service's write semantics separately, so loss of the receipt store preserves the original retry restrictions.
 
-第一条链路的基线只有版本 1。后续实现通过新增 SQLite 表记录暂停点与控制回执，支持修订和取消。旧任务编号、提交回执和事件游标继续有效。当前的版本检查和迟到回执语义见[写入前控制约定](../task-lifecycle.md#本地原型的写入前控制)。
+The process-level acceptance test starts a fresh workspace with `demo-serve --sample-append-only --sample-fault pause-after-save`. After persisting the draft and the tool receipt, the host publishes `after-save.json` and pauses. The test verifies that the operation result in SQLite is still empty, then terminates the executor. A normal restart in the same directory finds the original draft. Starting with `--sample-fault receipt-timeout` puts the task into a durable verification wait. Once receipt lookup works again, `recheck` retrieves the original receipt. The test counts actual draft files to detect duplicate writes. It exercises process termination. Power loss and durability of directory entries after a power failure require separate tests. [Recovery tests](../../crates/lunima-local/tests/recovery.rs)
 
-## 复验记录
+The first workflow baseline had only goal version 1. Later implementations added SQLite tables for checkpoints and control receipts to support revision and cancellation. Existing task IDs, submission receipts and event cursors remain valid. [Version checks and late receipts](../task-lifecycle.md#pre-dispatch-checkpoint)
 
-2026-11-22，在 Windows、Rust 1.92.0 和内嵌 SQLite 环境运行 `./scripts/check.ps1`，格式检查、Clippy 和 6 项集成测试通过。其中一项在 Windows PowerShell 5.1 的中文代码页下运行演示，使用含中文、空格和 `#` 的临时路径，检查终端中的草稿、磁盘文件、来源小节和 UTF-8 JSON。
+## Verification record
 
-另在 PowerShell 7 中运行 `./scripts/demo.ps1`。固定模型读取两份样例材料后交付一份草稿。与数据库核对，导出的快照及 8 条事件均一致，3 份工具回执分别对应两次读取与一次写入。草稿保存于本次工作目录的 `drafts/` 下，四条来源链接相对于草稿定位材料。真实模型质量、首次读取延迟和模型成本留待真实模型验收。
+On 2026-11-22, `./scripts/check.ps1` passed formatting, Clippy and six integration tests on Windows with Rust 1.92.0 and bundled SQLite. One test ran the demo under Windows PowerShell 5.1 with a Chinese code page. Its temporary path included Chinese characters, spaces and `#`. It checked the draft displayed in the terminal, the file on disk, the sources section and the UTF-8 JSON.
 
-加入回执核实后，同一套 Windows 检查通过 16 项集成测试，其中 5 项覆盖恢复。另用上一版数据库的副本启动新执行进程，已完成任务的版本 2 快照、游标和草稿路径与升级前一致。
+A separate PowerShell 7 run of `./scripts/demo.ps1` produced a draft after the fixed model read both samples. The exported snapshot and eight events matched the database. Three tool receipts accounted for the two reads and one write. The draft was saved under the run's `drafts/` directory, with four source links resolved relative to the draft. Model quality, latency to the first read and model cost remain part of real-model evaluation.
+
+After receipt reconciliation was added, the same Windows checks passed 16 integration tests, five of which exercised recovery. A new executor was also started against a copy of the previous database. The completed task retained its version 2 snapshot, cursor and draft path from before the upgrade.

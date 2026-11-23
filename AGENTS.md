@@ -1,11 +1,13 @@
-# 在 Lunima 仓库协作
+# Working in the Lunima repository
 
-第一次在本地接手时，先看 [README](README.md) 的产品范围，再看[路线图的第一个工作项](docs/roadmap.md#第一个工作项)。根据当前代码判断哪一段已经可运行，接着做下一个可验收的改动。
+English · [简体中文](AGENTS.zh-CN.md)
 
-Git 提交消息一律使用英文 Conventional Commits，包括标题、正文和页脚。示例、Rust 风格、测试选择和本地检查入口见[贡献指南](CONTRIBUTING.md)。
+Start with the project scope and the current roadmap. Check which parts already work in the repository before choosing the next independently verifiable change. [README](README.md) · [Current capabilities and next steps](docs/roadmap.md#current-capabilities-and-next-steps)
 
-- 改任务状态、授权、恢复或动作派发时，用[任务运行约定](docs/task-lifecycle.md)核对并发次序和失败路径。工具和模型可以替换，这些行为应能在同一组用例里验证。
-- 实现并行、调度或消息时，用[多任务与多对话用例](docs/coordination.md)核对在途动作是否真有重叠、等待是否局限于对应分支，以及消息有没有送对地方。
-- 文档比较属于样例宿主。费用、离线能力、样例材料的路径和措辞留在样例及其验收里。内核处理任务、资源授权、动作和回执。
-- 日常回归在临时工作目录里运行，使用本地 SQLite、固定模型响应和样例工具。注明实际使用的宿主、执行方式及产物。真实模型的交付质量单独验证。
-- 首个可运行版本在 README 补上经过验证的本地启动与复验命令，以及草稿从哪里打开。改变跨宿主行为、持久化语义或权限边界的决定，更新对应约定或 ADR。
+Use English Conventional Commits for all subjects, bodies, and footers. Write project documentation in English at the default path and maintain its Simplified Chinese sibling. Code style, test selection, and local checks are documented in the [contribution guide](CONTRIBUTING.md).
+
+- When changing task state, authorization, recovery, or dispatch, check concurrent ordering and failure paths. The same contracts should hold with different tools and models. [Task lifecycle](docs/task-lifecycle.md)
+- When implementing scheduling, parallelism, or messaging, verify that calls overlap in flight, a wait affects only its own branch, and messages reach the authorized recipient. [Coordination acceptance tests](docs/coordination.md)
+- Document comparison belongs to the sample host. Keep prices, offline behavior, fixture paths, and fixture wording in the example and its tests. Core operates on tasks, grants, actions, and receipts.
+- Use temporary workspaces, SQLite, deterministic model responses, and sample tools for routine regressions. Record the host, how the work ran, and the resulting artifacts. Evaluate hosted models separately.
+- For a runnable feature, add the verified startup and reproduction commands to the README, including where to find its output. Update a contract or an architecture decision record when behavior across hosts, persistence semantics, or authorization boundaries change.

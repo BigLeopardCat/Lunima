@@ -1,32 +1,42 @@
-# ADR 0004 · 通用内核与宿主扩展契约
+# ADR 0004 · Core and host extension contracts
 
-Lunima Core 提供有界并行、版本化任务、授权、持久化事件和回执恢复。宿主选择模型、接入工具并定义业务交付的依据。桌面、Python 应用和其他宿主都依赖这一层。新增模型供应商、检索系统、文件格式或设备协议，通常只需实现对应的宿主接口。
+English · [简体中文](0004-host-extensions.zh-CN.md)
 
-## 扩展点
+Lunima Core provides bounded parallel execution, versioned tasks, authorization, durable events and recovery through receipts. The host chooses the model, integrates tools and defines the evidence required for a business deliverable. Desktop, Python applications and other hosts all depend on Core. Adding a model provider, retrieval system, file format or device protocol usually requires implementing the relevant host interface.
 
-| 契约 | 内核负责 | 实现者负责 |
+## Extension points
+
+| Contract | Core responsibilities | Implementer responsibilities |
 | --- | --- | --- |
-| `Model` | 提供当前目标版本的快照，校验决定并推进状态 | 依据快照选择执行、计划、委派、提问或交付。可使用外部模型、业务规则或两者组合 |
-| `CompletionPolicy` | 检查计划和待处理的委派，用目标版本提交已接受的产物，要求外部交付时核对批准和原操作回执 | 根据当前快照检验模型提出的产物，决定如何使用观察、协作者结果或其他可核对的依据 |
-| `Host` / `ToolRegistry` | 将精确工具名路由给已登记的提供者，在派发事务中核验资源授权 | 提供动作处理器、可重叠策略和原操作的回执查询，管理凭据和外部系统 |
-| `TaskContext` / `Grant` | 校验租户、用户、会话、Agent、工具和资源边界 | 从可信身份生成上下文，选择授予本次任务的能力和可达协作者 |
-| `Kernel` / `Scheduler` | 提交、修订、取消、恢复、任务事件游标、会话历史和调度所有权 | 选择数据库与执行槽，决定消息如何传输、呈现和通知 |
+| `Model` | Provide a snapshot at the current goal version, validate the decision and advance the task. | Use the snapshot to choose an action, plan, delegation, question or deliverable. The implementation may use an external model, business rules or both. |
+| `CompletionPolicy` | Check the plan and pending delegations. Commit an accepted artifact against its goal version. Verify approval and the original operation receipt when external delivery is required. | Validate the proposed artifact against the current snapshot and decide how to use observations, collaborator results or other verifiable evidence. |
+| `Host` / `ToolRegistry` | Route exact tool names to registered providers and check resource grants in the dispatch transaction. | Implement action handlers, declare which operations may overlap and provide lookup for original operation receipts. Manage credentials and external systems. |
+| `TaskContext` / `Grant` | Enforce tenant, subject, conversation, agent, tool and resource boundaries. | Derive context from a trusted identity. Select the capabilities and collaborators available to this task. |
+| `Kernel` / `Scheduler` | Manage submissions, revisions, cancellations, recovery, task event cursors, conversation history and scheduler ownership. | Choose the database and number of worker slots. Decide how to transport and present messages and notify recipients. |
 
-普通宿主可以直接实现 `Host`。组合多个独立提供者时，按工具名加入 `ToolRegistry`。一个提供者可以服务多个名字。重复名字在注册时就会报错。宿主把注册表交给运行时后，该运行时使用这份配置。安装和授权是两个独立决定，工具出现在注册表中后，每次实际派发仍需相应的资源授权。
+A host can implement `Host` directly. To combine independent providers, register them by tool name in `ToolRegistry`. One provider may serve several names. Registration rejects duplicate names. The running host uses the registry supplied at startup. Installation and authorization are separate decisions. Every dispatch of a registered tool still requires a grant for its resource.
 
-## 动作从提议到恢复
+## From proposal to recovery
 
-1. 模型提出包含工具名、资源和输入的 `Action`。Core 在派发前复核任务是否仍在运行、目标版本是否匹配、交付确认或工具授权是否有效，以及宿主是否能承接该动作。新动作缺少实现时，任务留下失败原因，工具调用次数为零。
-2. 内核先持久化操作编号和派发事件，再把上下文、任务号和目标版本交给提供者。耗时调用在数据库事务外运行，宿主可继续接收控制指令。能够安全跨版本重叠的独立读取由提供者显式声明。
-3. 进程重启或外部结果不明时，原操作编号会进入回执查询。提供者可以返回已取得的结果、允许复用原编号重试，或结果仍未知。已派发操作的提供者暂时缺失时，保留待核实记录。原实现重新接入后可以按原编号核实。
-4. Python 工具抛出 `TimeoutError` 时，SDK 把超时种类传给 Core。即使工具支持按原编号安全重试，这次超时也会先进入待核实状态。宿主发起 `recheck` 后，Core 再根据当前目标和授权决定是否重试。迟到结果始终关联原操作和原版本。
+1. The model proposes an `Action` containing a tool name, resource and input. Before dispatch, Core verifies that the task is still running, the goal version matches, the applicable grants and delivery approval are valid, and the host supports the action. If a newly proposed action lacks an implementation, the task records a failure and the tool receives zero calls.
+2. Core persists the operation ID and dispatch event before passing the context, task ID and goal version to the provider. Slow calls run outside the database transaction while the host continues receiving controls. A provider explicitly declares independent reads that can safely overlap goal versions.
+3. After a restart or an uncertain external outcome, Core requests a receipt for the original operation ID. The provider can return an applied result, confirm that a retry under the original ID is safe, or report that the outcome remains unknown. If the provider for an already dispatched operation is temporarily missing, Core keeps the record pending verification. When the original implementation is available again, the host can recheck by ID.
+4. If a Python tool raises `TimeoutError`, the SDK preserves that error category for Core. The operation first waits for verification, even when the tool supports safe retries under the same ID. After the host requests `recheck`, Core uses the current goal and grants to decide whether to retry. A late result always retains its original operation and version.
 
-## 产物与外部交付
+## Artifacts and external delivery
 
-Rust 的 `Runtime::start` 和 `Kernel::tick` 默认使用 `ObservedOutput`，要求产物逐字匹配当前版本的一次工具回执。宿主也可以通过 `start_with_completion` 或 `tick_with_completion` 注入自己的判据。判据使用提议时的快照，在事务外运行。恢复后可能再次调用，因此实现应可重复且无外部副作用。拒绝只会让仍然有效的目标版本失败。组成待交付内容时使用同一判据，批准后记录的最终结果来自已执行的外部操作。后台检查另有显式的静默结束或发布发现决定。
+Rust's `Runtime::start` and `Kernel::tick` default to `ObservedOutput`, which requires an artifact to match a tool receipt from the current version exactly. A host can supply its own policy with `start_with_completion` or `tick_with_completion`. The policy runs outside a transaction using the snapshot from the proposal. Recovery can call it again, so it must be repeatable and have no external side effects. A rejection can fail only the goal version that is still current. The same policy validates content proposed for delivery. Once delivery is approved, the recorded final result comes from the executed external operation. Background checks have explicit decisions for quiet completion and publishing a finding.
 
-## 可观察状态
+## Observable state
 
-单任务事件流用任务内单调序号恢复，可分批补读。会话历史按完整身份范围查询可见任务，以本会话的任务编号作为翻页游标。每页按创建顺序返回，宿主把较早的页加在前面。私下执行的检查保持隐藏，已发布的发现只展示交付内容。模型适配器按宿主策略选择需要放进上下文的历史、记忆和材料。
+A task event stream resumes from its monotonically increasing per-task sequence number and can be read in pages. Conversation history is scoped to the full identity and returns visible tasks. A task ID from the same conversation acts as the page cursor. Each page is returned in creation order and the host prepends earlier pages. Private background checks stay hidden. A published finding exposes only its delivered content. The model adapter uses host policy to select history, memory and source material for the model context.
 
-Python 提供者可通过发行包的 `lunima.tools` entry point 分发，由宿主选择加载。Rust 应用可以直接注册实现 `Host` 的类型。协议适配、插件发现与发行交给各语言宿主，状态推进和回执判断由同一份 Rust 实现执行。[Python 扩展示例](../../sdk/python/docs/extensions.md) · [Rust 组合契约](../../crates/lunima-core/tests/tool_registry.rs) · [跨语言验收](../../sdk/python/tests/test_extensions.py)
+Python providers can distribute tools using the `lunima.tools` package entry point. The host selects which providers to load. Rust applications can register types implementing `Host` directly. Language-specific hosts handle protocol adapters, plugin discovery and distribution. The same Rust implementation advances state and interprets receipts. [Python extension examples](../../sdk/python/docs/extensions.md) · [Rust registry contracts](../../crates/lunima-core/tests/tool_registry.rs) · [Cross-language acceptance](../../sdk/python/tests/test_extensions.py)
+
+## Policy, protocol and diagnostics
+
+A trusted host supplies system instructions to the model adapter. External service descriptions, tool results, user input and long-term memory retain their distinct origins. Tool providers map an authorized resource to the actual file, collection or service account. Core checks the exact tool and resource, then applies the tenant and subject's rules for human approval. Review binds the task, goal version and complete proposed action. Rust Core 0.3 adds variants to `Control` and `WaitReason`. Hosts that exhaustively match those enums need to handle the new approval and refusal states. [System instructions and human approval](../../sdk/python/docs/policies.md)
+
+MCP is an optional adapter. When consuming external tools, the host chooses the server, tools, argument mappings and credentials. When exposing tasks to clients, the host restricts their identity scope and capabilities. The standard-stream protocol between the SDK and its bundled native executable is private to that distribution. External applications connect through the public SDK or MCP. [Importing MCP tools](../../sdk/python/docs/mcp.md) · [Exposing tasks over MCP](../../sdk/python/docs/mcp-server.md)
+
+Diagnostic reads reuse durable event sequences and their access controls. New events record the database time, goal version and original operation ID where applicable. Diagnostic records omit user text, system instructions, action arguments and receipt bodies. Fields absent from older databases are returned as null. Behavioral evaluations run the candidate model in a separate process and score its actual proposals, permissions and receipts. [Observability](../../sdk/python/docs/observability.md) · [Behavioral evaluation](../../sdk/python/docs/evaluation.md)

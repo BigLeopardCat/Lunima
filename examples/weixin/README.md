@@ -1,8 +1,10 @@
-# 在微信私聊试用一次 Lunima
+# Weixin direct-message trial
 
-这个一次性示例连接微信的 ClawBot 对话。扫码者在自己的机器人私聊里发送本次口令，Lunima 在新的临时工作区比较两份样例材料，把实际草稿作为文本回到原对话，随后退出。手机上能看到草稿里的来源标签，文件留在本机。该示例对应腾讯公开的 iLink 文本消息与本人扫码流程。[腾讯微信渠道协议](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md)
+English · [简体中文](README.zh-CN.md)
 
-在仓库根目录，可以分别检查官方入口和本地工具循环。
+This one-time example connects a Weixin (WeChat) ClawBot direct message to Lunima. The person who scans the QR code sends a one-time phrase in their own bot chat. The script explicitly starts `lunima demo-serve` in a fresh temporary workspace, compares two sample documents using deterministic responses, and sends the resulting draft as text to the same chat before exiting. The phone displays the source labels in the draft. Files are kept locally for the duration of the trial. The example uses Tencent’s public iLink text-message and personal QR-pairing flow. [Tencent Weixin channel protocol, in Chinese](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol_zh_CN.md)
+
+From the repository root, check the official pairing endpoint and the local tool loop independently.
 
 ```powershell
 python examples/weixin/trial.py probe
@@ -10,15 +12,15 @@ cargo build --locked -p lunima-local
 python examples/weixin/trial.py replay
 ```
 
-`probe` 通过 HTTPS 验证腾讯能否返回配对码和展示内容，随后丢弃它们。`replay` 用一条模拟入站消息启动真实 CLI 和 SQLite 执行器，核对草稿、收件人和回复上下文。回放可离线运行。
+`probe` makes an HTTPS request to verify that Tencent returns a pairing code and content to display, then discards both. `replay` starts the real CLI and SQLite executor with a simulated inbound message and checks the draft, recipient, and reply context. The replay runs offline.
 
-### 在手机上收发一条消息
+## Test on a phone
 
-本机 Python 需要二维码渲染库。可以用单独的虚拟环境安装它。运行下列命令后，用本人手机扫描终端列出的本地 PNG，再把终端显示的一次性口令发给微信里的 ClawBot。
+The local Python environment needs a QR-code renderer. You can install it in a separate virtual environment. Run the commands below, scan the local PNG identified in the terminal with your own phone, and send the terminal’s one-time phrase to ClawBot in Weixin.
 
 ```powershell
 python -m pip install "qrcode[pil]==8.2"
 python examples/weixin/trial.py self-chat
 ```
 
-腾讯若要求校验码，在运行示例的本机终端输入。收到本人私聊的口令后，示例只回复这条入站消息，并回传其 `context_token`。绑定令牌在进程内使用，临时二维码和本次任务工作区在程序退出时清理。手机收到含 `A#offline`、`B#login` 的草稿才算真机收发通过。
+If Tencent requests a verification code, enter it in the local terminal running the example. The script replies only to the matching inbound message from the paired user’s direct chat and sends back that message’s `context_token`. It keeps the binding token in process memory and cleans up the temporary QR code and task workspace on exit. The live test passes when the phone receives a draft containing `A#offline` and `B#login`.

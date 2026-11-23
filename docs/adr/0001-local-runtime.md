@@ -1,45 +1,47 @@
-# ADR 0001 · 内核首先支持单机持久执行
+# ADR 0001 · Durable execution on a single node
 
-**已采纳单节点运行时。** 桌面宿主默认使用 SQLite，嵌入网站后端推荐 PostgreSQL。两种存储共享任务状态转换、工具授权和回执逻辑。
+English · [简体中文](0001-local-runtime.zh-CN.md)
 
-## 需要决定的事
+**Decision adopted.** The desktop host uses SQLite by default. PostgreSQL is the recommended store for a website that embeds Lunima. Both stores use the same task transitions, tool authorization checks and receipt handling.
 
-Lunima 以内核为首个交付物。桌面应用和 Web 应用都可能成为宿主，两者都需要可靠地在关闭界面后找到原任务。操作系统让设备休眠或关机时，本地执行会停下来。若有必须准点完成的工作，执行节点需要在相应时间保持在线。
+## Decision
 
-## 原型方案
+Lunima's first deliverable is its kernel. Desktop and web applications can both host it. Users must be able to close either interface and find the original task again. Local execution stops while the device sleeps or is powered off. Work with a firm deadline needs an execution node that will be online at the required time.
 
-| 部分 | 选择与理由 |
+## Prototype design
+
+| Component | Choice and rationale |
 | --- | --- |
-| 执行 | 用 Rust 编写内核库，由一个独立于界面的本地执行进程持有它。最小命令行客户端提交、观察、修改和取消任务。这样可以单独结束客户端或执行进程来验证两种不同的恢复路径 |
-| 持久化 | 桌面随程序提供 SQLite。网站启用 `postgres-store`，后端持有 PostgreSQL 连接。每次任务状态变化与对应事件在同一短事务提交。模型调用、工具执行和人工等待都在事务外进行 |
-| 宿主集成 | 模型和工具经明确的接口接入。宿主授予最小的资源和操作范围，内核在派发时检查。第一组实现包含固定模型回放、两份可读材料以及可查询回执的草稿工具 |
+| Execution | A Rust library runs in a local executor process independent of the interface. A small CLI submits, observes, revises and cancels tasks. Tests can terminate the client or the executor separately to exercise each recovery path. |
+| Persistence | Desktop bundles SQLite. A website enables `postgres-store` and owns its PostgreSQL connections. Each state transition and its event commit in one short transaction. Model calls, tool execution and waits for people take place outside transactions. |
+| Host integration | Models and tools implement explicit interfaces. The host grants only the resources and operations a task needs. Core checks those grants at dispatch. The first sample uses fixed model responses, two readable source documents and a draft tool with receipts the host can look up. |
 
-执行进程持有内核和数据库连接，客户端通过命令和事件与它交互。普通的单机回归使用临时工作目录，替换模型与工具便能模拟断开、回包丢失和重启。初版的两项工具可以直接提供给模型，之后是否引入动态工具发现，由工具数量和首次业务动作的实际延迟决定。
+The executor owns the kernel and its database connections. Clients interact with it through commands and events. Routine single-node tests use a temporary workspace and substitute model and tool implementations to reproduce disconnection, a lost response or a restart. The first two tools can be presented directly to the model. The number of tools and measured latency to the first business action will determine when dynamic discovery is worthwhile.
 
-## 一项委托怎样执行
+## How a task runs
 
-1. 内核取出当前版本的目标、相关材料、已有结果、可用工具和授权范围，交给模型选择下一步。模型可以提出一个工具动作、给出结果或说明需要用户决定的事。
-2. 内核核对动作和当前目标的版本、授权与参数，宿主执行工具并返回实际观察。下次调用模型时带上这次观察。材料不足时可以继续调查，越出范围时转为等待用户决定。
-3. 交付时将产物与当前目标及来源关联。若工具反复失败且没有可行的后续动作，或达到宿主为本次执行设定的预算，记录停在哪里和可选的下一步，让用户能接手或继续。
+1. Core supplies the current goal version, relevant material, observations, available tools and grants. The model can propose a tool action, a result or a question that requires the user's decision.
+2. Core checks the action against the goal version, grants and parameters. The host runs the tool and returns an observation for the next model call. The agent can investigate further when evidence is missing and ask the user for a decision when the next step would exceed its scope.
+3. On delivery, the artifact is associated with the current goal and its sources. If a tool repeatedly fails with no viable next action, or the host's execution budget is exhausted, the task should record where it stopped and what the user can do to resume or take over.
 
-任务当前状态与对外可见的事件在同一事务里更新。[任务运行约定](../task-lifecycle.md)定义重试时复用哪个编号、谁能批准，以及哪些结果需要核实。SQLite 同时只允许一个写事务，执行进程在提交派发记录后释放事务，再调用工具。等待模型、工具或用户期间，其他任务仍能登记进展。[SQLite 事务说明](https://www.sqlite.org/lang_transaction.html)
+Task state and its externally visible event change in one transaction. The lifecycle contract specifies which ID a retry reuses, who may approve an action and which outcomes require verification. SQLite permits one write transaction at a time. The executor commits the dispatch record before calling the tool, so other tasks can record progress while a model, a tool or a person is taking time to respond. [Task lifecycle](../task-lifecycle.md) · [SQLite transactions](https://www.sqlite.org/lang_transaction.html)
 
-桌面与 CLI 共用本地执行进程。网站可以直接嵌入 Rust 库，保留已有 API、身份验证、业务配额和数据库连接池。每个工作线程使用独立数据库会话，另有一条连接协调就绪任务。PostgreSQL 使用会话级咨询锁保证一个数据库只有一个调度器，状态更新按任务行加锁，重发的命令在事务内按编号互斥。运行时可在多个调用线程同时接收命令。[PostgreSQL 锁的语义](https://www.postgresql.org/docs/17/explicit-locking.html)
+The desktop and CLI share the local executor architecture and command protocol. Desktop uses its configured model API. The CLI starts the sample explicitly with `demo-serve`. Websites can embed the Rust library and keep their existing API, authentication, quotas and connection pool. Each worker uses its own database session, with a separate connection to coordinate ready tasks. PostgreSQL uses a session-level advisory lock for one active scheduler per database. A task row lock serializes state updates, and a transaction-scoped lock on the command ID serializes retries. Multiple calling threads can submit commands concurrently. [PostgreSQL locking](https://www.postgresql.org/docs/17/explicit-locking.html)
 
-## 单机如何承载并行与对话
+## Parallel tasks and conversations on one node
 
-同一个执行进程可以持有多项任务。调度时按任务和步骤的依赖、当前目标版本、宿主并发额度及资源写入条件选择可执行的动作。工具在短数据库事务之外并发运行。尚在等回复或等确认的步骤保留状态、释放执行额度。用户发来修改、取消或对话回复时，即使工具名额已满也能持久接收。
+One executor can own several tasks. Scheduling takes account of task and step dependencies, the current goal version, available worker capacity and the conditions for writing a resource. Tools run concurrently outside short database transactions. A step waiting for a reply or approval retains its state and releases its slot. The executor can durably accept revisions, cancellations and conversation replies even when all tool slots are busy.
 
-对话属于宿主，任务属于内核。宿主提供身份、可达的收件方和能力范围，内核保存获准的任务与对话关联，以及需要送达的消息记录。真实界面、模型供应商和多台机器可以替换，同一组[协调与投递用例](../coordination.md)应能复验。
+The host owns conversations and supplies identities, reachable recipients and capabilities. Core owns tasks and persists their authorized conversation links and outgoing message records. The same coordination cases should be reproducible with different interfaces, model providers or deployment arrangements. [Coordination and delivery scenarios](../coordination.md)
 
-桌面自由对话的每一轮以独立任务登记。授权绑定本轮的服务编号和模型 ID。宿主按租户、主体、会话和智能体读取同一对话截至本轮的历史，只将最近已完成的问答送到用户选定的服务。桌面原生层负责凭据、HTTP 和外部消息渠道。收到明确的模型回复后，宿主保存操作回执。如果请求已发出但响应中断，执行器等待核实，避免自动发起第二次计费请求。
+Each desktop chat turn is a separate task whose grant binds the provider profile and model ID chosen for that turn. The host reads history through that turn under the tenant, subject, conversation and agent, and sends recent completed exchanges to the chosen service. The native desktop layer handles credentials, HTTP and external channels. A definitive response produces an operation receipt. If the response is interrupted after a request was sent, the executor waits for verification to avoid a second billable request.
 
-首个补资料用例只向委托所在对话提问。问题和回复保存在任务的当前目标版本，人工等待释放执行槽，也不占数据库事务。桌面通过本地会话显示问题，网站按已验证的 `TaskContext` 取回同一问题。需要让不同身份在另一个对话回答时，再扩展收件人授权和消息投递。[回复与撤回约定](../task-lifecycle.md#等用户补充资料)
+The first user-input scenario sends questions to the conversation that owns the task. Questions and replies are stored against the current goal version. Waiting for a person releases the worker slot and holds no database transaction. Desktop presents the question in its local session. A website retrieves it using the authenticated `TaskContext`. Answers from another identity or conversation require additional recipient authorization and delivery rules. [User replies and withdrawal](../task-lifecycle.md#waiting-for-user-input)
 
-## 代价与复审条件
+## Trade-offs and review criteria
 
-- 框架验收并行上限、取消、幂等和恢复。网站的容量目标、入口压测与横向扩容由接入方根据真实业务评估。出现多执行节点共同领取工作的需求时，再评估租约和故障接管。
-- 记忆检索有了实际用例后，可在已有 PostgreSQL 上启用 pgvector，连同来源与权限一起查询嵌入向量。当前工具循环直接使用任务记录。[pgvector](https://github.com/pgvector/pgvector)
-- 独立执行进程多了一处启动、退出和连接失败的处理。若它给安装或使用造成明显负担，在同样的断线、重启和回执验收下复审宿主内运行方案。
-- 首个宿主的接口先满足这项完整委托。第二个独立宿主接入后，根据两边的实际差异确定 SDK 和兼容承诺。
-- 模型或编排库的选用通过真实任务比较工具可控性、恢复正确性、延迟和维护成本。新组件应能通过同一组验收。
+- Framework tests cover worker limits, control commands while workers are busy, isolated cancellation, idempotency and recovery. Website operators own capacity targets, admission limits, routing, deployment and horizontal scaling. Web processes sharing a database route work to its active scheduler. A successor can take ownership after the previous scheduler releases it.
+- Once a memory retrieval scenario warrants embeddings, an existing PostgreSQL instance can run pgvector and query vectors alongside their sources and permissions. The current tool loop uses task records. [pgvector](https://github.com/pgvector/pgvector)
+- A separate executor introduces startup, shutdown and connection failure paths. If those add substantial installation or usage costs, revisit in-process hosting against the same disconnect, restart and receipt tests.
+- The first host interface serves one complete task. Differences observed in a second independent host should inform the SDK and compatibility guarantees.
+- Evaluate model and orchestration libraries on real tasks for control over tools, recovery correctness, latency and maintenance cost. New components should pass the same acceptance cases.

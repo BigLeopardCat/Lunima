@@ -1,86 +1,90 @@
-# 任务运行约定
+# Task lifecycle
 
-这些约定定义首轮原型应能证明的行为。客户端命令拼写、传输格式和数据库表结构由实现决定。
+English · [简体中文](task-lifecycle.zh-CN.md)
 
-## 提交、观察与继续对话
+These contracts define the behavior the first prototype must demonstrate. Implementations choose their own command spelling, transport format and database schema.
 
-- **提交。** 客户端为一次用户指令生成稳定编号。内核持久记录任务和收到的指令后才返回回执。相同宿主和用户重发同一编号、同一内容，在仍有权访问时得到第一次的结果。复用编号却改变内容时返回冲突，保留原结果。即使首次提交的回包丢失，也能拿到同一任务编号。
-- **观察。** 读取任务时返回当前目标版本、状态、交付物或待处理事项，以及与这一快照对应的事件游标。之后可按游标取该任务的后续事件。同一事件重复到达时，客户端按任务内的事件序号去重。读取快照和开始订阅之间发生的变化也须能补回。
-- **继续对话。** 用户在同一任务里能回看要求、依据和产物。完成后的解释性追问可以使用已有材料。若用户要再产出或改写东西，新委托关联原任务并取得自己的授权和回执，已交付的版本仍可查。
+## Submitting, observing and continuing a task
 
-一个任务可以关联多个获准的对话，一个对话也可以容纳多项委托。任务的目标版本和工具回执只有一份。面向不同收件方的消息另按[对话关联与投递约定](coordination.md#跨对话沟通)处理。
+- **Submission.** The client generates a stable command ID for a user instruction. Core returns a receipt only after durably recording the task and instruction. When the same host and user retry the same ID and content, they receive the original result if they still have access. Different content under the same ID produces a conflict and preserves the original result. A lost initial response can therefore be recovered with the same task ID.
+- **Observation.** A task read returns the current goal version, state, deliverable or outstanding work, and an event cursor from the same snapshot. The client can read subsequent task events after that cursor and deduplicate them by their per-task sequence number. It must be possible to recover changes committed between reading a snapshot and starting a subscription.
+- **Continuing the conversation.** Within the original task, the user can review requirements, evidence and artifacts. A follow-up question asking for an explanation may use the existing material after completion. A request to produce or revise an artifact starts a linked task with its own authorization and receipts. The delivered version remains available.
 
-任务可以处于已接收、执行中、等待处理、已完成、失败或已取消。等待时给出具体原因和可执行的下一步，例如确认共享位置或核实一次写入。成功要对应当前目标版本的真实产物。进程退出后，任务从已持久记录的位置继续。
+A task can be associated with several authorized conversations, and a conversation can contain several tasks. Each task has one authoritative goal version and set of tool receipts. Routing messages to different recipients follows the conversation delivery contract. [Cross-conversation messaging](coordination.md#cross-conversation-messaging)
 
-默认完成判据要求产物匹配当前版本的工具回执。宿主可以注册可重复执行的判据，例如核验多条观察汇总而成的答案。判据运行期间仍可修订目标或取消；内核只提交当前有效版本的结果。有计划时要先完成各步骤，指定外部交付时要取得批准并收到原操作回执。[宿主扩展契约](adr/0004-host-extensions.md)
+Task states are `accepted`, `running`, `waiting`, `completed`, `failed` and `cancelled`. A waiting task identifies the reason and an available next action, such as confirming a shared destination or checking whether a write occurred. Success requires a real artifact for the current goal version. After process exit, the task resumes from its durable state.
 
-通过网站嵌入时，宿主把已核实的租户、操作者、对话和 agent 作为 `TaskContext` 传入。带上下文的接口按这组标识匹配任务，命令编号也在同一范围内去重。并行执行的不同任务各有操作编号和事件顺序。取消提交后，新工具动作停止派发，已经在途的调用可正常返回。迟到回执记入原任务的操作历史，已取消任务不会据此继续生成产物。
+The default completion policy requires the artifact to match a tool receipt from the current version. Hosts can register repeatable policies, for example to validate an answer synthesized from several observations. Users can still revise or cancel a task while its policy runs. Core commits a result only for the version that remains current. All plan steps must be complete when a plan exists. Required external delivery needs approval and a receipt from the original operation. [Host extension contracts](adr/0004-host-extensions.md)
 
-### 一次性跟进
+A web host passes its verified tenant, subject, conversation and agent as `TaskContext`. Context-aware APIs require the task to match this scope and deduplicate command IDs within it. Concurrent tasks have independent operation IDs and event sequences. Once cancellation commits, new tool dispatch stops. In-flight calls can return. Their late receipts are recorded in the original task's operation history and cannot advance the cancelled task to a new deliverable.
 
-宿主在用户授权后调用 `schedule_follow_up`，传入已认证的 `TaskContext`、事件来源、稳定事件编号、UTC 到期时间（Unix 毫秒）、目标和工具授权。登记成功时回执为 `Scheduled`。租户、主体、会话、智能体、来源和事件编号共同标识这一次跟进。用相同定义重投会得到当前回执。复用编号却改变时间、目标或授权，返回冲突。
+### One-time follow-ups
 
-运行时按数据库时钟检查到期项，启动时也会补办已过期的登记。宿主也可以用原身份调用 `deliver_follow_up`，提前投递仍返回 `Scheduled`。到期后，内核在同一事务中创建原会话下的任务、保存原授权、写入 `follow_up_fired` 事件并把跟进回执改为 `Fired { task }`。多个会话连接同时投递同一事件，均可查回同一任务编号。模型及工具在事务提交后按普通任务流程调度。工具对外产生的效果继续按操作编号和回执核对。
+With user authorization, the host calls `schedule_follow_up` with the authenticated `TaskContext`, event source, stable event ID, UTC deadline in Unix milliseconds, goal and tool grants. Successful registration returns `Scheduled`. The tenant, subject, conversation, agent, source and event ID together identify the occurrence. Retrying the same definition returns the current receipt. Changing the time, goal or grants under the same ID produces a conflict.
 
-调用 `cancel_follow_up` 可以撤销尚未触发的跟进。撤销先提交时，回执为 `Cancelled`，重投和重启都会保留这一决定。触发先提交时，撤销返回已经创建的任务编号，宿主可通过普通任务取消接口停止后续动作。只读查询使用 `follow_up_status`。同进程宿主可在登记或撤销后调用 `Scheduler::wake_follow_ups()` 提醒调度器立即重读到期时间。来自其他进程的提交也会被自动发现。
+The runtime checks the database clock for due occurrences and catches up on overdue registrations at startup. The host can also call `deliver_follow_up` using the original identity. Early delivery still returns `Scheduled`. Once due, one transaction creates a task in the original conversation, preserves the original grants, records `follow_up_fired` and updates the receipt to `Fired { task }`. Concurrent database sessions delivering the same event all obtain the same task ID. Models and tools enter normal task scheduling after the transaction commits. External tool effects are reconciled by operation ID and receipt.
 
-### 等用户补充资料
+Call `cancel_follow_up` to revoke a pending occurrence. If cancellation commits first, the receipt is `Cancelled` and persists through retries and restarts. If firing commits first, cancellation returns the ID of the task already created. The host can use ordinary task cancellation to stop further actions. Use `follow_up_status` for a read-only lookup. An in-process host can call `Scheduler::wake_follow_ups()` after registration or cancellation to have deadlines reread immediately. Submissions from other processes are also discovered automatically.
 
-模型可返回 `Decision::RequestInput(question)`，向委托所在对话提问。内核在同一事务保存问题编号、目标版本、等待状态和 `input_requested` 事件，随即释放执行槽。宿主重连后从快照的 `input_requests` 取得当前版本的问答，用问题编号合并重复读取。
+### Waiting for user input
 
-宿主用原会话调用 `control_in_context`，提交 `Control::Reply { request, text }`、任务编号、已看到的目标版本和稳定命令编号。只有对应的未答问题能接收回复。回复、`input_replied` 事件和重新就绪一起提交；重复同一命令返回原回执。模型在下一步可以引用回复，工具仍按原授权执行。修订或取消会撤回未答问题，原始提问仍可从事件历史查询。
+The model can return `Decision::RequestInput(question)` to ask a question in the task's conversation. Core stores the question ID, goal version, waiting state and `input_requested` event in one transaction and releases the worker slot. After reconnecting, the host reads the current version's questions and answers from `input_requests` in the snapshot and merges repeated reads by question ID.
 
-## 目标修订与谁先发生
+From the original conversation, the host calls `control_in_context` with `Control::Reply { request, text }`, the task ID, observed goal version and a stable command ID. Only the matching unanswered question accepts the reply. The reply, `input_replied` event and transition back to ready commit together. Retrying the same command returns the original receipt. The next model step can cite the reply. Tools retain their existing grants. Revision or cancellation withdraws outstanding questions and preserves the original question in event history.
 
-同一对话可以在任务进行中提交 `Control::Steer { mode, text }`。使用 `append` 追加要求、保留仍在执行的协作者，或使用 `replace` 替换目标、撤回原分支。确认回执和新目标版本一次提交，有界执行槽耗尽时仍然可以收到。聊天历史保留原始目标和随后每条指令。模型推理或只读操作能否跨版本并行，由宿主的 `Host::can_overlap_revision` 声明。外部动作默认等原操作取得回执。[执行与在途调整](adr/0003-agent-runtime.md#同一对话怎样接新要求)
+## Goal revisions and commit order
 
-修改应带上客户端看到的目标版本。内核接受修改时递增版本，保留原要求与生效次序。两个界面同时修改同一版目标，先提交的一方生效，另一方收到冲突和当前版本，可以重新决定。重发已经生效的同一条指令，仍取回原回执。
+The same conversation can submit `Control::Steer { mode, text }` while the task runs. Use `append` to add a requirement and retain active collaborators, or `replace` to change the goal and withdraw the original branches. The acknowledgment and new goal version commit together even when all worker slots are occupied. Chat history preserves the original goal and each subsequent instruction. The host uses `Host::can_overlap_revision` to declare model inference or reads that can safely overlap goal versions. Actions with external effects wait for the original receipt by default. [Steering an active task](adr/0003-agent-runtime.md#steering-an-active-task)
 
-内核给有外部效果的动作发放派发资格时，在一次本地事务里复核目标版本、任务状态和仍有效的权限，记录操作编号及其参数。这个提交点决定了修改或取消与该动作的先后。真正调用工具在事务结束之后。
+A revision carries the goal version observed by the client. Accepting it increments the version and preserves the original requirements and their effective order. If two interfaces revise the same version, the first commit takes effect. The second receives a conflict and the current version, so it can decide how to proceed. Replaying an already accepted command returns its original receipt.
 
-| 先提交的事实 | 随后到来的事实 | 客户端应看到的结果 |
+Before granting dispatch to an action with external effects, Core rechecks the goal version, task state and current authorization, and records the operation ID and parameters in one local transaction. Its commit establishes the order between dispatch and a revision or cancellation. The actual tool call runs afterward.
+
+| First commit | Later event | What the client should observe |
 | --- | --- | --- |
-| 修改目标 | 旧计划申请派发 | 丢弃旧计划的这次申请，之后按新目标执行 |
-| 取消任务 | 计划申请派发 | 停止派发新的业务动作，保留已知结果 |
-| 动作取得派发资格 | 修改或取消 | 该动作可能已经发生，展示其所依据的旧版本及实际回执。旧版本的产物不能被标成新版本已完成 |
-| 取得派发资格后的动作结果未知 | 取消任务 | 任务可以显示已取消，同时列出该动作待核实。查到的真实结果仍可补入记录 |
+| Goal revision | The old plan requests dispatch | Core discards that request and continues under the new goal. |
+| Cancellation | A plan requests dispatch | New business actions stop. Known results remain available. |
+| Dispatch authorization | Revision or cancellation | The action may already have happened. Show the old version it used and its actual receipt. An artifact from the old version cannot complete the new version. |
+| Dispatch authorization with an uncertain result | Cancellation | The task can be shown as cancelled while the action still awaits verification. Its actual result can be added later. |
 
-「收到」表示用户指令已经被持久接收。「生效」表示控制状态已按该指令更新，后续派发会受它约束。两者允许在一次本地事务里达成。工具是否已经完成，以其动作回执为准。
+“Received” means the user's instruction has been durably accepted. “Effective” means control state has been updated and constrains subsequent dispatch. Both can happen in one local transaction. The tool's own receipt establishes whether the operation finished.
 
-### 本地原型的写入前控制
+### Pre-dispatch checkpoint
 
-提交时可指定在首次调用某项已授权工具前暂停。内核把模型提出的动作、依据的版本、`waiting` 状态和 `before_dispatch` 事件一并提交。暂停只影响这项任务。客户端重连或执行进程重启后，可以继续处理同一个暂停点。
+At submission the host can use `pause_before` to name a tool. When that tool is first proposed for dispatch, Core stores the complete proposal, goal version, `waiting` state and `before_dispatch` event together. The worker slot is released while the tool has yet to start. The checkpoint can be released once for this task.
 
-`revise`、`cancel` 和 `release` 都带任务编号、预期目标版本和稳定指令编号。控制事务先查原回执，再检查当前版本，最后一起提交状态、生效事件和回执。同一编号改了内容会返回冲突。提交和控制指令共用工作区的指令编号范围。
+`revise`, `cancel` and `release` each carry the task ID, expected goal version and stable command ID. The control transaction looks up an earlier receipt first, then checks the current version before committing state, the event recording the decision and its receipt together. Reusing an ID with different content produces a conflict. Submission and control commands share the workspace's command-ID scope.
 
-修订会递增版本，保留历史回执，新版重新读取材料。放行时只有仍属当前版本的提案可以沿用，随后派发事务再次核对状态、版本和授权。取消会保留目标版本并停止这项任务的后续派发。已经获派发的旧动作仍按操作编号记录真实结果，快照的 `pending_receipts` 可列出尚缺回执的编号、版本和动作。
+Revision increments the version and preserves historical receipts. The new version rereads its material. Release can reuse a saved proposal only if it still belongs to the current version. The dispatch transaction then checks state, version and grants once more. Cancellation leaves the goal version in place and stops further dispatch for this task. Actual results from already dispatched actions remain associated with their original operation IDs. The snapshot's `pending_receipts` can list outstanding IDs, versions and actions.
 
-执行进程在两次同步工具调用之间处理客户端请求。写入前的控制和迟到回执分别按派发版本入库。写入后的查证方式见[外部结果与重启](#外部结果与重启)。
+After restarting, a Python host reopens the task handle using the same database, identity and task ID. Read `task.snapshot()` for the wait reason and `task.plan_history(version)` for changes to that version's plan. When authorized to release the checkpoint, call `await task.release(version=seen_version, command_id=stable_id)`. The new process can dispatch the proposal saved for the original version even if the host has changed models. [Cross-process acceptance test](../scripts/test-host-checkpoint.py)
 
-## 授权与人工决定
+Executing models and tools occupy configured worker slots. Control requests take a separate path, so revisions and cancellations remain available with all slots busy. The public API supports resuming the current task and querying history. Custom state snapshots at arbitrary nodes and forks from historical versions remain future work. Dispatched actions use their operation IDs to look up external results. [External results and restarts](#external-results-and-restarts)
 
-宿主定义可访问的资源、允许的操作和能作出决定的身份。内核可以调整实现目标的步骤。若要把私有草稿改为写入共享位置，先展示将写入哪里、写什么、因何需要决定。工具执行处仍核验宿主权限。
+## Authorization and human decisions
 
-确认绑定任务、目标版本、动作参数、资源和作决定的身份。重复确认只产生一次决定。变更位置或内容后需要重新判断是否获准。等待确认及其后续决定都可恢复。拒绝会终止被拒的动作，用户仍能看见已完成的进展并修改委托。
+The host defines accessible resources, permitted operations and the identities allowed to decide. Core can change the steps used to reach a goal. Before changing a private draft into a write to a shared destination, show where it would be written, what would be written and why a decision is needed. The tool execution boundary also checks host permissions.
 
-本地宿主在提交或修订时确定当前版本必需的交付目的地。要求共享时，私稿回执只能证明阶段性进展，完成还需要经确认的共享回执。拒绝后保留私稿并等待修改或取消。如果原目标只要求私稿，内核先完成原任务。用户接受可选分享时才创建一项关联委托。确认绑定提案编号、版本、精确内容和目的地，工作区会话代表本机用户。分享以提案编号派发一次，重启通过原编号和内容对账。
+Approval binds the task, goal version, action arguments, resource and deciding identity. Repeated confirmation produces a single decision. Changing the content or destination requires checking authorization again. Both the wait for confirmation and its outcome survive a restart. Refusal stops the proposed action. The user can still see completed progress and revise the task.
 
-## 外部结果与重启
+The local host establishes the required delivery destination for each version on submission or revision. When sharing is required, the private draft receipt establishes intermediate progress and completion needs the approved sharing receipt. Refusal keeps the private draft and waits for revision or cancellation. A task requesting only a private draft completes with that draft. Accepting an optional sharing proposal creates a separate linked task. Approval binds the proposal ID, version, exact content and destination. The workspace session represents the local user. Sharing is dispatched once under the proposal ID, and a restart reconciles it by original ID and content.
 
-并行分支各自保留操作编号、所依据的目标版本和使用的资源。汇集结果时，只将对当前目标仍然适用的结果纳入交付。
+## External results and restarts
 
-同一个业务动作沿用同一操作编号。草稿工具将编号、写入内容与可查询的产物关联起来，同一编号的重试可取回同一份草稿。样例宿主可用操作编号定位到固定草稿文件，并从已写完整的文件重建回执。若相同编号携带的内容改变，工具返回冲突，保留原稿。
+Each parallel branch retains its operation ID, the goal version it used and the resources it accessed. A combined deliverable includes only results still applicable to the current goal.
 
-| 重启后查到什么 | 应如何继续 |
+The same business action uses the same operation ID. The draft tool associates the ID and content with a retrievable artifact, so a retry can retrieve the same draft. The sample host derives a fixed draft path from the operation ID and can reconstruct its receipt from the complete file on disk. Different content under the same ID produces a conflict and preserves the original draft.
+
+| Evidence available after restart | Next action |
 | --- | --- |
-| 工具有成功回执和产物引用 | 关联已有产物，记录真实结果 |
-| 工具能明确证明尚未执行，或支持按原编号安全地重复请求 | 先复核当前目标和授权，仍需执行时使用原编号。已经失效的动作停止派发 |
-| 只有超时、暂时查不到结果或无法对账，工具也无法保证幂等 | 挂起该动作，显示「结果待核实」。保留操作编号、已有证据和人工核对入口，以免再次写入 |
+| The tool has a success receipt and an artifact reference. | Associate the existing artifact and record the actual result. |
+| The tool can establish that it did not run, or guarantees safe repetition with the original ID. | Recheck the current goal and grants. Reuse the original ID if the action is still required. Stop dispatch of an obsolete action. |
+| The request timed out, the result is temporarily unavailable or cannot be reconciled, and the tool cannot guarantee idempotency. | Suspend the action and show that the result needs verification. Keep the operation ID, available evidence and access to manual review to avoid a duplicate write. |
 
-内核自身的事务无法回滚工具已经造成的外部效果。进程恢复和网络重试都需要按上述约定对账。[关于请求编号和安全重试的工程实践](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)
+Core transactions cannot roll back effects a tool has already produced in an external system. Process recovery and retries after network failures both require reconciliation. [Request IDs and safe retries](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)
 
-若用户已改口，旧版本的外部写入仍在途，执行器会先保存新要求和操作编号。重启后，Core 用原编号查询一次宿主回执。核清后继续新版本，原写入的结果留在历史；结果未知则挂起，宿主取得新证据时可再发起核实。
+If the user changes the request while an old-version write is in flight, the executor first records the new requirement and the original operation ID. After a restart, Core queries the host once for that ID. If the outcome is established, the new version can continue and the original write's result stays in its history. An unknown outcome suspends the action. The host can recheck when new evidence becomes available.
 
-本地原型通过宿主的只读 `reconcile` 查询原操作。只有宿主明确保证安全重试时，调度器才能复核当前版本、状态与授权，使用原编号重新执行。查到已有产物时，核对回执和产物后一次记录观察与事件。证据不足时，`show` 在 `pending_receipts` 中列出操作、版本、参数和证据。
+The local prototype queries original operations through the host's read-only `reconcile` method. Only an explicit guarantee of safe retries allows the scheduler to recheck the current version, state and grants and execute again under the original ID. When an artifact already exists, the host verifies its receipt and content before the observation and event are recorded together. If the evidence is insufficient, `show` lists the operation, version, parameters and evidence in `pending_receipts`.
 
-操作者可以随时运行 `recheck <task> --operation <operation>` 重新查询。相同证据重复返回只保留一次待核实事件。重启保留等待；已取消或已换版的动作查得的结果归入原操作历史。这个命令只向工具查询回执，业务写入仍须经过调度器。
+An operator can run `recheck <task> --operation <operation>` whenever new information is available. Repeated identical evidence produces a single pending-verification event. The wait survives restart. Results discovered for cancelled or superseded actions remain with the original operation. The command only queries the tool for a receipt. A subsequent business write still requires scheduler dispatch.
