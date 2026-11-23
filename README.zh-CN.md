@@ -35,6 +35,8 @@ Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core
 
 ### 嵌入网站后端
 
+Core 0.4.0 和 Python SDK 0.3.0 支持结构化工具、任务内定时等待、按任务限制执行、带来源的检索和获得同意后的主动联系。安装 wheel 后，在仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v`，终端将显示参数纠错、审批和工具回执的逐项结果。[双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
+
 Python 后端在应用生命周期内打开一个 `Runtime`，由同一事件循环上的多个请求协程并发调用。每次请求用已认证的用户上下文提交任务，取回编号即可返回。后续请求可按版本追加要求、取消，或按事件游标取回进展。多进程网站可以把同一数据库的任务路由给持有该运行时的进程。[Python SDK](sdk/python/README.zh-CN.md) · [异步客服示例](sdk/python/examples/support.py)
 
 网站后端可直接依赖 `lunima-core`，推荐启用 `postgres-store`。例如，业务仓库与 Lunima 在同一父目录时，在业务项目的 `Cargo.toml` 中加入下面的依赖。
@@ -77,6 +79,8 @@ runtime.handle().wake_follow_ups();
 ```
 
 撤销时传入同一会话、来源和事件编号调用 `cancel_follow_up`。用 `follow_up_status` 可以区分等待到期、已撤销和已触发，已触发的回执附原任务编号。SQLite 和 PostgreSQL 的验收会终止真实执行器进程，等到期后再启动另一个进程，并核对任务和工具调用次数。[验收用例](crates/lunima-core/tests/follow_ups.rs)
+
+用户希望持续关注某个主题时，可通过 Python SDK 记录授权和静默时段。在安装了候选 wheel 的环境中运行 `python -I -m unittest discover -v -s sdk/python/tests -p test_initiative.py`，终端会输出通知、抑制和撤回测试结果。指南还提供真实模型评测与 Windows 升级的复验命令和报告路径。[受控主动联系](sdk/python/docs/initiative.zh-CN.md)
 
 ### 打开桌面版
 

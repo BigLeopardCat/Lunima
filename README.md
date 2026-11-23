@@ -29,6 +29,8 @@ Products choose the topics an agent may follow and the tone of a notification. R
 
 ## Embed Core in a web backend
 
+Core 0.4.0 and Python SDK 0.3.0 add structured tool contracts, deadlines within a running task, per-task execution limits, cited retrieval and consent-based proactive contact. To exercise a provider's parameter repair and receipt checks with an installed wheel, run `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v` from the repository root. The terminal shows each provider test result. [Two-host acceptance and upgrade results](docs/host-validation.md) · [Cited context and retrieval](sdk/python/docs/retrieval.md)
+
 In Python, open one `Runtime` during the application lifecycle and share it among request coroutines on the same event loop. Submit with an authenticated user context and return the task ID. A later request can change the goal, cancel it using the observed version, or read progress after an event cursor. A multi-process web application can route work for a database to its runtime owner. [Python SDK](sdk/python/README.md) · [Async support example](sdk/python/examples/support.py)
 
 For a Rust website, enable `postgres-store`. If the two repositories share a parent directory, add the following dependency to your application.
@@ -69,6 +71,8 @@ runtime.handle().wake_follow_ups();
 ```
 
 Call `cancel_follow_up` with the same context, source, and event ID to withdraw it. `follow_up_status` distinguishes scheduled, cancelled, and fired events. A fired receipt includes the original task ID. The SQLite and PostgreSQL tests stop an executor, let the due time pass, then start another process and count the resulting tasks and tool calls. [Follow-up contract](docs/task-lifecycle.md#one-time-follow-ups) · [Process tests](crates/lunima-core/tests/follow_ups.rs)
+
+For a topic the user wants to follow, register consent and contact hours through the Python SDK. From an environment with the candidate wheel installed, run `python -I -m unittest discover -v -s sdk/python/tests -p test_initiative.py` to see delivery, suppression and withdrawal results in the terminal. The guide also gives the real-model and Windows upgrade commands and report paths. [Proactive contact](sdk/python/docs/initiative.md)
 
 ## Use the Windows desktop app
 
