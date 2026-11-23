@@ -150,6 +150,7 @@ fn writer_fixture() -> Result<()> {
             )
         })
         .collect();
+    std::fs::write(root.join(format!("writer-{}", std::process::id())), [])?;
     append(&root, &batch.iter().collect::<Vec<_>>())
 }
 
@@ -157,16 +158,42 @@ fn writer_fixture() -> Result<()> {
 fn diagnostics_serialize_independent_processes_and_keep_running_after_a_write_failure() -> Result<()>
 {
     let root = tempfile::tempdir()?;
+    let mut db = Connection::open(root.path().join(FILE_NAME))?;
+    let owner = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let fixture = || {
         Command::new(env::current_exe().unwrap())
             .args(["--ignored", "--exact", "diagnostics::tests::writer_fixture"])
             .env("LUNIMA_DIAGNOSTICS_WRITER_ROOT", root.path())
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
     };
-    let (mut first, mut second) = (fixture()?, fixture()?);
-    assert!(first.wait()?.success() && second.wait()?.success());
+    let writers = [fixture()?, fixture()?];
+    let markers = writers
+        .each_ref()
+        .map(|child| root.path().join(format!("writer-{}", child.id())));
+    let start = Instant::now();
+    while !markers.iter().all(|path| path.exists()) {
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("diagnostics fixture writers did not start".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(read(root.path(), Query::default())?.entries.is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    owner.commit()?;
+    drop(db);
+    let results = writers.map(|child| child.wait_with_output());
+    for output in results {
+        let result = output?;
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     let page = read(root.path(), Query::default())?;
     assert_eq!(page.entries.len(), 40);
     assert_eq!(

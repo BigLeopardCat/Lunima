@@ -237,10 +237,11 @@ fn write_batches(receiver: &mpsc::Receiver<Pending>) {
 
 fn append(root: &Path, entries: &[&Pending]) -> Result<()> {
     let mut db = Connection::open(root.join(FILE_NAME))?;
-    db.busy_timeout(Duration::from_millis(100))?;
-    // Keep SQLite's rollback journal transient. Serialized short transactions
-    // and recycling deleted pages bound the file without a separate safe rename.
-    db.execute_batch(
+    // Only the background writer waits. Another process can be creating the first
+    // table or committing a batch when the desktop and its executor start together.
+    db.busy_timeout(Duration::from_secs(5))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
         "PRAGMA max_page_count=1024;
       CREATE TABLE IF NOT EXISTS diagnostic_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp_ms INTEGER NOT NULL,
@@ -249,7 +250,6 @@ fn append(root: &Path, entries: &[&Pending]) -> Result<()> {
         http_status INTEGER, elapsed_ms INTEGER, count INTEGER
       );",
     )?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     {
         let mut insert = tx.prepare(
             "INSERT INTO diagnostic_log (timestamp_ms,domain,level,event,process_id,
@@ -355,6 +355,9 @@ pub fn read(root: &Path, query: Query) -> Result<Page> {
     }
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_millis(100))?;
+    if !db.table_exists(None, "diagnostic_log")? {
+        return Ok(page);
+    }
     let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
     let mut statement = db.prepare("SELECT id,timestamp_ms,domain,level,event,process_id,
       task_id,operation_id,correlation_id,status,action,http_status,elapsed_ms,count FROM diagnostic_log
