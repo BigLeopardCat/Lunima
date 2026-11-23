@@ -7,6 +7,32 @@ mod kernel;
 pub use kernel::{Database, Kernel, Runtime, Scheduler};
 
 use serde::{Deserialize, Serialize};
+mod memory;
+pub use memory::{MemoryChange, MemoryEntry};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StepEvidence {
+    Observation { index: usize },
+    Peer { task: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub after: Vec<String>,
+    /// Filled when a current-version observation or a completed delegated task supports this step.
+    pub evidence: Option<StepEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPlan {
+    pub revision: i64,
+    pub reason: String,
+    pub steps: Vec<PlanStep>,
+}
 
 #[derive(Debug)]
 pub enum CommandError {
@@ -78,6 +104,24 @@ pub struct FollowUp {
     pub grants: Vec<Grant>,
 }
 
+/// A finding from a private background check. The observation index identifies its evidence
+/// in the current goal revision. A source-specific key prevents duplicate messages.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Finding {
+    pub key: String,
+    pub message: String,
+    pub observation: usize,
+}
+
+impl TaskContext {
+    pub fn notification_grant(&self) -> Grant {
+        Grant {
+            tool: "conversation.notify".into(),
+            resource: self.conversation.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum FollowUpState {
@@ -99,6 +143,19 @@ pub struct Observation {
     pub output: String,
 }
 
+/// Durable reasons for suspending a task. IDs refer to its requests, operations or child tasks.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitReason {
+    PriorOperation { operation: String },
+    UserInput { request: String },
+    DeliveryApproval { request: String },
+    DeliveryDeclined { request: String },
+    PeerReplies { tasks: Vec<String> },
+    ReceiptReview { operation: String },
+    BeforeDispatch { tool: String, proposed_version: i64 },
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +167,11 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grants: Vec<Grant>,
     pub observations: Vec<Observation>,
+    #[serde(default)]
+    pub background_check: bool,
+    /// User-confirmed memories explicitly authorized for this task, refreshed on every snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memories: Vec<MemoryEntry>,
     pub artifact: Option<String>,
     pub problem: Option<String>,
     pub cursor: i64,
@@ -128,6 +190,13 @@ pub struct Snapshot {
     pub requested_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_on: Vec<WaitReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<TaskPlan>,
+    /// Previous plan offered as a reference after the user adds to the goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_plan: Option<TaskPlan>,
     #[serde(default)]
     pub urgent: bool,
 }
@@ -167,6 +236,10 @@ pub struct ContextEntry {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_goal: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steering: Vec<SteeringMessage>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -207,6 +280,7 @@ pub struct ScheduledFollowUp {
     pub goal: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Decision {
     Act(Action),
     Complete(String),
@@ -215,6 +289,12 @@ pub enum Decision {
     RequestInput(String),
     /// Issue a batch of independent questions and resume once each peer has settled.
     Delegate(Vec<AgentQuestion>),
+    /// Suspend until the current group of delegated tasks settles, freeing the worker.
+    AwaitPeers,
+    /// Finish private research. Only a supported, authorized, new finding enters the inbox.
+    ConcludeCheck(Option<Finding>),
+    /// Publish the next revision of this goal's working plan. Execution still uses Act or Delegate.
+    UpdatePlan(TaskPlan),
 }
 
 pub trait Model {
@@ -229,6 +309,11 @@ pub struct ToolCall<'a> {
     pub context: Option<&'a TaskContext>,
 }
 pub trait Host {
+    /// A newer goal may advance while this operation is still in flight. Opt in for independent
+    /// reads or model inference. External writes use the conservative default.
+    fn can_overlap_revision(&self, _action: &Action) -> bool {
+        false
+    }
     /// An indeterminate timeout may be returned as an io::ErrorKind::TimedOut.
     fn execute(&self, operation: &str, action: &Action) -> Result<String>;
 
@@ -256,6 +341,10 @@ pub struct TaskOptions<'a> {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Control {
+    Steer {
+        mode: SteeringMode,
+        text: String,
+    },
     Revise {
         goal: String,
     },
@@ -291,9 +380,29 @@ pub struct ControlReceipt {
     pub version: i64,
     pub state: String,
     pub cursor: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<SteeringMessage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteeringMode {
+    Append,
+    Replace,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteeringMessage {
+    pub version: i64,
+    pub mode: SteeringMode,
+    pub text: String,
+    pub in_flight: i64,
+    pub withdrawn_peers: i64,
+    pub retained_peers: i64,
 }
 
 /// The model may propose an exact action against a previously observed artifact.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DeliveryRequest {
     pub artifact: String,
     pub action: Action,
@@ -314,6 +423,7 @@ pub struct Delivery {
     pub result: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
 pub enum Reconciliation {
     /// The host verified this output against the original operation and inputs.
     Applied(String),

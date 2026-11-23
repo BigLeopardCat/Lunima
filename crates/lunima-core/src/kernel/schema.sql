@@ -75,3 +75,31 @@ CREATE TABLE IF NOT EXISTS inbox_events (
     /* insertion order */
     task TEXT NOT NULL, sequence BIGINT NOT NULL, seen BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY(task,sequence), FOREIGN KEY(task,sequence) REFERENCES events(task,sequence));
+
+CREATE TABLE IF NOT EXISTS agent_memories (
+    tenant TEXT NOT NULL, subject TEXT NOT NULL, agent TEXT NOT NULL,
+    topic TEXT NOT NULL, name TEXT NOT NULL, revision BIGINT NOT NULL,
+    value TEXT, source_conversation TEXT NOT NULL, source_task TEXT NOT NULL REFERENCES tasks(id),
+    PRIMARY KEY(tenant,subject,agent,topic,name));
+CREATE TABLE IF NOT EXISTS memory_receipts (
+    entry TEXT NOT NULL, command TEXT NOT NULL, fingerprint TEXT NOT NULL, revision BIGINT NOT NULL,
+    PRIMARY KEY(entry,command));
+
+CREATE TABLE IF NOT EXISTS background_checks (
+    event_key TEXT PRIMARY KEY REFERENCES follow_ups(event_key), task TEXT UNIQUE REFERENCES tasks(id),
+    published BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS published_findings (
+    scope TEXT NOT NULL, finding TEXT NOT NULL, task TEXT NOT NULL REFERENCES tasks(id),
+    PRIMARY KEY(scope,finding));
+
+CREATE TABLE IF NOT EXISTS task_plans (
+    task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL, revision BIGINT NOT NULL,
+    plan TEXT NOT NULL, PRIMARY KEY(task,version,revision));
+
+CREATE TABLE IF NOT EXISTS task_steering (
+    task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL, feedback TEXT NOT NULL,
+    PRIMARY KEY(task,version));
+CREATE TABLE IF NOT EXISTS overlap_actions (operation TEXT PRIMARY KEY REFERENCES actions(operation));
+CREATE TABLE IF NOT EXISTS steering_barriers (
+    operation TEXT PRIMARY KEY REFERENCES actions(operation), task TEXT NOT NULL REFERENCES tasks(id));
+CREATE INDEX IF NOT EXISTS steering_barriers_task ON steering_barriers(task);

@@ -5,6 +5,34 @@ use super::{
 use crate::{Host, Observation, PendingReceipt, Reconciliation, Result, Snapshot, ToolCall};
 
 impl Kernel {
+    /// A superseded external write can outlive the process that owned it. The scheduler only
+    /// claims this wait when the original worker is gone. Inspect the original ID once.
+    pub(super) fn reconcile_prior_operation(
+        &mut self,
+        task: &Snapshot,
+        host: &impl Host,
+    ) -> Result<bool> {
+        let pending = task.pending_receipts.iter().find(|receipt| {
+            receipt.evidence.is_none() && task.waiting_on.iter().any(|reason| {
+                matches!(reason, crate::WaitReason::PriorOperation { operation } if operation == &receipt.operation)
+            })
+        });
+        let Some(pending) = pending else {
+            return Ok(false);
+        };
+        match Self::lookup(host, task, pending) {
+            Reconciliation::Applied(output) => {
+                self.record_output(&task.id, pending, &output, true)?
+            }
+            Reconciliation::Unknown(reason) => self.hold_for_review(&task.id, pending, &reason)?,
+            Reconciliation::SafeToRetry => self.hold_for_review(
+                &task.id,
+                pending,
+                "the goal changed; verify the original outcome before continuing",
+            )?,
+        }
+        Ok(true)
+    }
     pub(super) fn lookup(
         host: &impl Host,
         task: &Snapshot,
@@ -96,10 +124,19 @@ impl Kernel {
             params![pending.operation, output, id, pending.version])? == 0 {
             return Ok(());
         }
+        tx.execute(
+            "DELETE FROM task_progress WHERE task=?1 AND version=?2",
+            params![id, pending.version],
+        )?;
+        let cleared_barrier = tx.execute(
+            "DELETE FROM steering_barriers WHERE operation=?1",
+            params![pending.operation],
+        )? != 0;
         if tx.execute(
             "DELETE FROM receipt_reviews WHERE operation=?1",
             params![&pending.operation],
         )? == 1
+            || cleared_barrier
         {
             resume_after_review(&tx, id)?;
         }
@@ -133,10 +170,13 @@ impl Kernel {
 
 fn resume_after_review(tx: &Transaction<'_>, id: &str) -> Result<()> {
     tx.execute("UPDATE tasks SET state='running',problem=NULL WHERE id=?1 AND state='waiting'
+        AND NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=?1)
+        AND NOT EXISTS (SELECT 1 FROM agent_requests WHERE parent=?1 AND version=tasks.version AND pending=1)
         AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=?1 AND d.version=tasks.version
                         AND d.required=1 AND d.state IN ('pending','declined'))
         AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM input_requests WHERE task=?1 AND state='pending')
-        AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1)", params![id])?;
+        AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation)
+                        WHERE a.task=?1 AND a.version=tasks.version)", params![id])?;
     Ok(())
 }

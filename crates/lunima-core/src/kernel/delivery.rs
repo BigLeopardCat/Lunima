@@ -68,6 +68,7 @@ impl Kernel {
         task: &Snapshot,
         request: DeliveryRequest,
     ) -> Result<()> {
+        super::plan::check_finished(task)?;
         if !task
             .observations
             .iter()

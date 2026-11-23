@@ -21,31 +21,40 @@ impl AgentRoute {
 
 impl Kernel {
     /// Waiting parents become runnable from persisted child states, including after a crash.
-    pub(super) fn ready(&self, cursor: i64, limit: i64) -> Result<Vec<(i64, String)>> {
+    pub(super) fn ready(&self, cursor: i64, limit: i64) -> Result<Vec<(i64, String, i64)>> {
         // A host running ordinary conversations can page directly through its ready index.
-        // Only priorities and delegated waits need the merged eligibility query.
+        // Use the merged query for priorities, peer waits and interrupted superseded writes.
         if !self.db.exists("SELECT 1 FROM agent_requests WHERE pending=1 UNION ALL
+            SELECT 1 FROM steering_barriers UNION ALL
             SELECT 1 FROM urgent_tasks u JOIN tasks t ON t.id=u.task WHERE t.state IN ('accepted','running','waiting') LIMIT 1", params![])? {
             let read = |sql: &str, count: i64| {
-                self.db.all(sql, params![cursor,count], |r| Ok((r.get(0)?, r.get(1)?)))
+                self.db.all(sql, params![cursor,count], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             };
-            let mut rows = read("SELECT rowid,id FROM tasks WHERE state IN ('accepted','running') AND rowid>?1 ORDER BY rowid LIMIT ?2", limit)?;
+            let mut rows = read("SELECT rowid,id,version FROM tasks WHERE state IN ('accepted','running') AND rowid>?1 ORDER BY rowid LIMIT ?2", limit)?;
             let remaining = limit - rows.len() as i64;
             if cursor > 0 && remaining > 0 {
-                rows.extend(read("SELECT rowid,id FROM tasks WHERE state IN ('accepted','running') AND rowid<=?1 ORDER BY rowid LIMIT ?2", remaining)?);
+                rows.extend(read("SELECT rowid,id,version FROM tasks WHERE state IN ('accepted','running') AND rowid<=?1 ORDER BY rowid LIMIT ?2", remaining)?);
             }
             return Ok(rows);
         }
         self.db.all("WITH runnable AS (
-            SELECT id,rowid AS seq FROM tasks WHERE state IN ('accepted','running')
-            UNION ALL SELECT t.id,t.rowid FROM (
+            SELECT id,rowid AS seq,version FROM tasks WHERE state IN ('accepted','running')
+            UNION ALL SELECT t.id,t.rowid,t.version FROM tasks t WHERE t.state='waiting' AND EXISTS (
+                SELECT 1 FROM steering_barriers b WHERE b.task=t.id
+                AND NOT EXISTS (SELECT 1 FROM receipt_reviews r WHERE r.operation=b.operation))
+            UNION ALL SELECT t.id,t.rowid,t.version FROM (
                 SELECT DISTINCT parent,version FROM agent_requests WHERE pending=1
             ) w JOIN tasks t ON t.id=w.parent AND t.version=w.version AND t.state='waiting'
-            WHERE NOT EXISTS (SELECT 1 FROM agent_requests a JOIN tasks c ON c.id=a.child
+            WHERE NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=t.id)
+            AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=t.id AND a.version=t.version)
+            AND NOT EXISTS (SELECT 1 FROM input_requests i WHERE i.task=t.id AND i.state='pending')
+            AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=t.id AND d.version=t.version AND d.required=1 AND d.state IN ('pending','declined'))
+            AND NOT EXISTS (SELECT 1 FROM checkpoints p WHERE p.task=t.id AND p.released=0 AND p.proposed_version IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM agent_requests a JOIN tasks c ON c.id=a.child
                 WHERE a.parent=w.parent AND a.version=w.version AND a.pending=1 AND c.state NOT IN ('completed','failed','cancelled'))
-        ) SELECT r.seq,r.id FROM runnable r LEFT JOIN urgent_tasks u ON u.task=r.id
+        ) SELECT r.seq,r.id,r.version FROM runnable r LEFT JOIN urgent_tasks u ON u.task=r.id
           ORDER BY CASE WHEN u.task IS NULL THEN 1 ELSE 0 END, CASE WHEN r.seq>?1 THEN 0 ELSE 1 END, r.seq LIMIT ?2",
-          params![cursor,limit], |r|Ok((r.get(0)?,r.get(1)?)))
+          params![cursor,limit], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
     }
 
     pub(super) fn delegate(&mut self, task: &Snapshot, questions: &[AgentQuestion]) -> Result<()> {
@@ -103,9 +112,28 @@ impl Kernel {
         tx.commit()
     }
 
+    pub(super) fn await_peers(&mut self, task: &Snapshot) -> Result<()> {
+        let tx = self.db.write(Some(&task.id), None)?;
+        if !tx.exists(
+            "SELECT 1 FROM agent_requests WHERE parent=?1 AND version=?2 AND pending=1",
+            params![task.id, task.version],
+        )? {
+            return Err("no pending peer group for this version".into());
+        }
+        if tx.execute("UPDATE tasks SET state='waiting' WHERE id=?1 AND version=?2 AND state IN ('accepted','running')",params![task.id,task.version])?==1 {
+            event(&tx,&task.id,"waiting_for_peers",&task.version.to_string())?;
+        }
+        tx.commit()
+    }
+
     pub(super) fn resume_agents(&mut self, task: &Snapshot) -> Result<bool> {
         let tx = self.db.write(Some(&task.id), None)?;
-        if tx.execute("UPDATE tasks SET state='running',problem=NULL WHERE id=?1 AND version=?2 AND state='waiting'
+        if tx.execute("UPDATE tasks SET state='running',problem=NULL WHERE id=?1 AND version=?2 AND state IN ('waiting','running')
+            AND NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=?1)
+            AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1 AND a.version=?2)
+            AND NOT EXISTS (SELECT 1 FROM input_requests WHERE task=?1 AND state='pending')
+            AND NOT EXISTS (SELECT 1 FROM deliveries WHERE task=?1 AND version=?2 AND required=1 AND state IN ('pending','declined'))
+            AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
             AND EXISTS (SELECT 1 FROM agent_requests WHERE parent=?1 AND version=?2 AND pending=1)
             AND NOT EXISTS (SELECT 1 FROM agent_requests a JOIN tasks c ON c.id=a.child WHERE a.parent=?1 AND a.version=?2
                 AND a.pending=1 AND c.state NOT IN ('completed','failed','cancelled'))",params![task.id,task.version])? == 0 { return Ok(false); }

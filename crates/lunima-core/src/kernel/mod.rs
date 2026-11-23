@@ -9,14 +9,19 @@ use std::path::Path;
 use uuid::Uuid;
 
 mod agents;
+mod background;
 mod context;
 mod control;
 mod delivery;
 mod follow_up;
 mod input;
+mod memory;
+mod plan;
 mod recovery;
 mod runtime;
+mod steering;
 mod storage;
+mod wait;
 pub use runtime::{Runtime, Scheduler};
 pub use storage::Database;
 use storage::{Db, StorageError, Transaction, params};
@@ -151,10 +156,20 @@ impl Kernel {
     }
 
     pub fn list(&self) -> Result<Vec<TaskSummary>> {
+        self.list_tasks(false)
+    }
+
+    /// Desktop conversation list. Hosts serving multiple users must also scope listing to the caller.
+    pub fn visible_tasks(&self) -> Result<Vec<TaskSummary>> {
+        self.list_tasks(true)
+    }
+
+    fn list_tasks(&self, visible_only: bool) -> Result<Vec<TaskSummary>> {
         self.db.all(
-            "SELECT t.id,t.goal,t.state,t.version,c.tenant,c.subject,c.conversation,c.agent FROM tasks t
-             LEFT JOIN task_context c ON c.task=t.id ORDER BY t.rowid DESC",
-            params![],
+            "SELECT t.id,CASE WHEN ?1=1 AND b.published=1 THEN t.artifact ELSE t.goal END,t.state,t.version,c.tenant,c.subject,c.conversation,c.agent FROM tasks t
+             LEFT JOIN task_context c ON c.task=t.id LEFT JOIN background_checks b ON b.task=t.id
+             WHERE (?1=0 OR b.task IS NULL OR b.published=1) ORDER BY t.rowid DESC",
+            params![visible_only],
             |r| {
                 Ok(TaskSummary {
                     id: r.get(0)?,
@@ -173,8 +188,8 @@ impl Kernel {
     pub fn snapshot(&mut self, id: &str) -> Result<Snapshot> {
         let tx = self.db.read()?;
         let mut task = tx.one(
-            "SELECT t.id,t.goal,t.version,t.state,t.observations,t.artifact,t.problem,t.grants,u.task
-             FROM tasks t LEFT JOIN urgent_tasks u ON u.task=t.id WHERE t.id=?1",
+            "SELECT t.id,t.goal,t.version,t.state,t.observations,t.artifact,t.problem,t.grants,u.task,b.task
+             FROM tasks t LEFT JOIN urgent_tasks u ON u.task=t.id LEFT JOIN background_checks b ON b.task=t.id WHERE t.id=?1",
             params![id],
             |r| {
                 Ok(Snapshot {
@@ -183,6 +198,8 @@ impl Kernel {
                     version: r.get(2)?,
                     state: r.get(3)?,
                     observations: serde_json::from_str(&r.get::<String>(4)?)?,
+                    background_check: r.get::<Option<String>>(9)?.is_some(),
+                    memories: Vec::new(),
                     artifact: r.get(5)?,
                     problem: r.get(6)?,
                     grants: serde_json::from_str(&r.get::<String>(7)?)?,
@@ -196,10 +213,30 @@ impl Kernel {
                     delegates: Vec::new(),
                     requested_by: None,
                     progress: None,
+                    waiting_on: Vec::new(),
+                    plan: None,
+                    prior_plan: None,
                 })
             },
         )?;
         task.context = context::get(&tx, id)?;
+        task.plan = plan::latest(&tx, id, task.version)?;
+        if task.version > 1 && task.plan.is_none() {
+            let latest = tx.optional(
+                "SELECT feedback FROM task_steering WHERE task=?1 AND version=?2",
+                params![id, task.version],
+                |r| r.get::<String>(0),
+            )?;
+            if let Some(json) = latest
+                && serde_json::from_str::<crate::SteeringMessage>(&json)?.mode
+                    == crate::SteeringMode::Append
+            {
+                task.prior_plan = plan::latest(&tx, id, task.version - 1)?;
+            }
+        }
+        if let Some(ctx) = &task.context {
+            task.memories = memory::for_task(&tx, ctx, &task.grants)?;
+        }
         task.pending_receipts = tx.all(
             "SELECT a.operation,a.version,a.action,r.evidence FROM actions a
             LEFT JOIN receipt_reviews r ON r.operation=a.operation
@@ -217,6 +254,9 @@ impl Kernel {
         task.delivery = delivery::get(&tx, id, task.version)?;
         task.input_requests = input::list(&tx, id, task.version)?;
         task.delegates = agents::replies(&tx, id, task.version)?;
+        if task.state == "waiting" {
+            task.waiting_on = wait::reasons(&tx, &task)?;
+        }
         task.requested_by = tx.optional(
             "SELECT parent FROM agent_requests WHERE child=?1",
             params![id],
@@ -267,24 +307,39 @@ impl Kernel {
 
     /// Advance a manually driven, single-owner kernel by one step. Use Runtime for concurrent hosting.
     pub fn tick(&mut self, model: &impl Model, host: &impl Host) -> Result<bool> {
-        let id = self.ready(0, 1)?.into_iter().next().map(|(_, id)| id);
-        let Some(id) = id else {
+        let Some((_, id, version)) = self.ready(0, 1)?.into_iter().next() else {
             return Ok(false);
         };
-        self.step(&id, model, host)?;
+        self.step(&id, version, model, host, &|| {})?;
         Ok(true)
     }
 
-    fn step(&mut self, id: &str, model: &impl Model, host: &impl Host) -> Result<()> {
+    fn step(
+        &mut self,
+        id: &str,
+        claimed_version: i64,
+        model: &impl Model,
+        host: &impl Host,
+        dispatched: &impl Fn(),
+    ) -> Result<()> {
         let mut task = self.snapshot(id)?;
-        if task.state == "waiting" && self.resume_agents(&task)? {
+        if task.version != claimed_version {
+            return Ok(());
+        }
+        if task.state == "waiting" && self.reconcile_prior_operation(&task, host)? {
+            return Ok(());
+        }
+        if (task.state == "waiting" || (task.state == "running" && !task.delegates.is_empty()))
+            && self.resume_agents(&task)?
+        {
             task = self.snapshot(id)?;
         }
-        if !matches!(task.state.as_str(), "accepted" | "running") {
+        if task.version != claimed_version || !matches!(task.state.as_str(), "accepted" | "running")
+        {
             return Ok(());
         }
         let version = task.version;
-        if let Err(error) = self.advance(task, model, host) {
+        if let Err(error) = self.advance(task, model, host, dispatched) {
             // A storage failure after tool execution must leave the durable
             // dispatch recoverable when the executor is restarted.
             if error.downcast_ref::<StorageError>().is_some() {
@@ -304,7 +359,13 @@ impl Kernel {
         Ok(())
     }
 
-    fn advance(&mut self, task: Snapshot, model: &impl Model, host: &impl Host) -> Result<()> {
+    fn advance(
+        &mut self,
+        task: Snapshot,
+        model: &impl Model,
+        host: &impl Host,
+        dispatched: &impl Fn(),
+    ) -> Result<()> {
         let pending = task
             .pending_receipts
             .iter()
@@ -336,7 +397,32 @@ impl Kernel {
                 Some(json) => Decision::Act(serde_json::from_str(&json)?),
                 None => model.next(&task)?,
             };
+            let pending_peers = task
+                .delegates
+                .iter()
+                .any(|peer| matches!(peer.state.as_str(), "accepted" | "running" | "waiting"));
             match decision {
+                Decision::AwaitPeers => return self.await_peers(&task),
+                Decision::Complete(_) | Decision::RequestDelivery(_) if pending_peers => {
+                    return self.await_peers(&task);
+                }
+                Decision::UpdatePlan(plan) => return self.update_plan(&task, plan),
+                Decision::ConcludeCheck(finding) => return self.conclude_check(&task, finding),
+                Decision::RequestInput(_)
+                | Decision::Delegate(_)
+                | Decision::RequestDelivery(_)
+                    if task.background_check =>
+                {
+                    return Err("background checks can only dispatch granted tools or conclude their research".into());
+                }
+                Decision::Act(ref action)
+                    if matches!(
+                        action.tool.as_str(),
+                        "conversation.notify" | "memory.recall"
+                    ) =>
+                {
+                    return Err("this capability is interpreted by the kernel".into());
+                }
                 Decision::Complete(artifact) => return self.complete(&task, &artifact),
                 Decision::Act(action) => (action, None),
                 Decision::RequestDelivery(request) => return self.request_delivery(&task, request),
@@ -344,9 +430,11 @@ impl Kernel {
                 Decision::Delegate(questions) => return self.delegate(&task, &questions),
             }
         };
-        let Some(operation) = self.dispatch(&task, &action, retry)? else {
+        let overlap = host.can_overlap_revision(&action);
+        let Some(operation) = self.dispatch(&task, &action, retry, overlap)? else {
             return Ok(());
         };
+        dispatched();
         // Outside the transaction. A crash leaves the original operation ID
         // available for reconciliation. A revised goal cannot reuse its output.
         let pending = PendingReceipt {
@@ -387,6 +475,7 @@ impl Kernel {
         task: &Snapshot,
         action: &Action,
         retry: Option<&str>,
+        overlap: bool,
     ) -> Result<Option<String>> {
         let tx = self.db.write(Some(&task.id), None)?;
         let (version, state, json): (i64, String, String) = tx.one(
@@ -439,6 +528,12 @@ impl Kernel {
             "INSERT INTO actions(operation,task,version,action) VALUES(?1,?2,?3,?4)",
             params![operation, task.id, version, proposal],
         )?;
+        if overlap {
+            tx.execute(
+                "INSERT INTO overlap_actions(operation) VALUES(?1)",
+                params![operation],
+            )?;
+        }
         tx.execute("UPDATE checkpoints SET proposal=NULL WHERE task=?1 AND released=1 AND proposal IS NOT NULL", params![&task.id])?;
         tx.execute(
             "UPDATE tasks SET state='running' WHERE id=?1",
@@ -455,6 +550,7 @@ impl Kernel {
     }
 
     fn complete(&mut self, task: &Snapshot, artifact: &str) -> Result<()> {
+        plan::check_finished(task)?;
         if !task.observations.iter().any(|o| o.output == artifact) {
             return Err("completion requires an observed tool receipt".into());
         }
@@ -517,7 +613,11 @@ fn event(db: &Db, task: &str, kind: &str, detail: &str) -> Result<()> {
         params![task, kind, detail])?;
     if matches!(
         kind,
-        "agent_received" | "agent_replies_received" | "follow_up_fired" | "input_requested"
+        "agent_received"
+            | "agent_replies_received"
+            | "follow_up_fired"
+            | "input_requested"
+            | "finding_published"
     ) {
         db.execute(
             "INSERT INTO inbox_events(task,sequence) SELECT e.task,MAX(e.sequence) FROM events e

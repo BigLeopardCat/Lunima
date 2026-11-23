@@ -76,6 +76,7 @@ impl Kernel {
         let members = serde_json::to_string(&[tenant, subject])?;
         let prefix = format!("{},", &members[..members.len() - 1]);
         self.db.all("SELECT event_key,due_at_ms,goal FROM follow_ups WHERE state='scheduled'
+            AND NOT EXISTS (SELECT 1 FROM background_checks b WHERE b.event_key=follow_ups.event_key)
             AND substr(event_key,1,length(CAST(?1 AS TEXT)))=?1 ORDER BY due_at_ms,event_key LIMIT ?2",params![prefix,limit.clamp(1,200)],|row|{
             let key:String=row.get(0)?;
             let [_,_,conversation,agent,source,event_id]:[String;6]=serde_json::from_str(&key)?;
@@ -90,13 +91,37 @@ impl Kernel {
         ctx: &TaskContext,
         follow_up: &FollowUp,
     ) -> Result<FollowUpState> {
+        self.schedule_occurrence(ctx, follow_up, false)
+    }
+
+    /// Schedule a private evaluation. The host supplies read capabilities and may separately
+    /// grant notification of this conversation. A wake-up alone is never a message.
+    pub fn schedule_background_check(
+        &mut self,
+        ctx: &TaskContext,
+        check: &FollowUp,
+    ) -> Result<FollowUpState> {
+        self.schedule_occurrence(ctx, check, true)
+    }
+
+    fn schedule_occurrence(
+        &mut self,
+        ctx: &TaskContext,
+        follow_up: &FollowUp,
+        background: bool,
+    ) -> Result<FollowUpState> {
         let key = event_key(ctx, &follow_up.source, &follow_up.event_id)?;
         if follow_up.goal.trim().is_empty() {
             return Err("follow-up goal must not be empty".into());
         }
         let tx = self.db.write(None, Some(&key))?;
         if let Some(previous) = load(&tx, &key)? {
-            if previous.due_at_ms != follow_up.due_at_ms
+            let was_background = tx.exists(
+                "SELECT 1 FROM background_checks WHERE event_key=?1",
+                params![key],
+            )?;
+            if was_background != background
+                || previous.due_at_ms != follow_up.due_at_ms
                 || previous.goal != follow_up.goal
                 || previous.grants != follow_up.grants
             {
@@ -117,6 +142,12 @@ impl Kernel {
                 serde_json::to_string(&follow_up.grants)?
             ],
         )?;
+        if background {
+            tx.execute(
+                "INSERT INTO background_checks(event_key) VALUES(?1)",
+                params![key],
+            )?;
+        }
         tx.commit()?;
         Ok(FollowUpState::Scheduled)
     }
@@ -144,6 +175,12 @@ impl Kernel {
             params![key],
         )?;
         let result = receipt(&tx, &key)?;
+        if let FollowUpState::Fired { task } = &result
+            && tx.exists("SELECT 1 FROM background_checks WHERE event_key=?1", params![key])?
+            && tx.execute("UPDATE tasks SET state='cancelled',problem=NULL WHERE id=?1 AND state IN ('accepted','running','waiting')", params![task])? == 1
+        {
+            event(&tx, task, "cancelled", "background check revoked")?;
+        }
         tx.commit()?;
         Ok(result)
     }
@@ -189,7 +226,16 @@ impl Kernel {
         let cause = serde_json::json!({
             "source": source, "event_id": event_id, "due_at_ms": pending.due_at_ms,
         });
-        event(&tx, &task, "follow_up_fired", &cause.to_string())?;
+        let internal = tx.execute(
+            "UPDATE background_checks SET task=?2 WHERE event_key=?1",
+            params![key, task],
+        )? == 1;
+        let kind = if internal {
+            "background_check_started"
+        } else {
+            "follow_up_fired"
+        };
+        event(&tx, &task, kind, &cause.to_string())?;
         tx.commit()?;
         Ok(FollowUpState::Fired { task })
     }

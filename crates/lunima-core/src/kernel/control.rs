@@ -53,7 +53,21 @@ impl Kernel {
             .into());
         }
         let active = matches!(state.as_str(), "accepted" | "running" | "waiting");
+        let mut steering = None;
         let kind = match &change {
+            Control::Steer { mode, text } => {
+                if !active {
+                    return Err(crate::CommandError::Conflict(format!(
+                        "cannot steer a {state} task"
+                    ))
+                    .into());
+                }
+                let (message, new_state) = super::steering::apply(&tx, task, version, *mode, text)?;
+                version = message.version;
+                steering = Some(message);
+                state = new_state;
+                "steered"
+            }
             Control::SetPriority { urgent } => {
                 if !active {
                     return Err("only active tasks can be reprioritized".into());
@@ -170,6 +184,7 @@ impl Kernel {
             |r| r.get(0),
         )?;
         let receipt = ControlReceipt {
+            steering,
             command_id: command_id.into(),
             task: task.into(),
             version,

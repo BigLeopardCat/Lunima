@@ -71,7 +71,7 @@ impl Kernel {
         before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<crate::InboxEvent>> {
-        self.db.all("SELECT i.rowid,i.task,i.sequence,c.conversation,c.agent,e.kind,t.goal,i.seen
+        self.db.all("SELECT i.rowid,i.task,i.sequence,c.conversation,c.agent,e.kind,CASE WHEN e.kind='finding_published' THEN t.artifact ELSE t.goal END,i.seen
           FROM inbox_events i JOIN task_context c ON c.task=i.task JOIN events e ON e.task=i.task AND e.sequence=i.sequence
           JOIN tasks t ON t.id=i.task WHERE c.tenant=?1 AND c.subject=?2 AND i.rowid<?3 ORDER BY i.rowid DESC LIMIT ?4",
           params![tenant,subject,before.unwrap_or(i64::MAX),limit.clamp(1,200)], |r|Ok(crate::InboxEvent{cursor:r.get(0)?,task:r.get(1)?,sequence:r.get(2)?,
@@ -117,7 +117,7 @@ impl Kernel {
         )
     }
 
-    fn authorize(&self, context: &TaskContext, id: &str) -> Result<()> {
+    pub(super) fn authorize(&self, context: &TaskContext, id: &str) -> Result<()> {
         if get(&self.db, id)?.as_ref() == Some(context) {
             Ok(())
         } else {
@@ -131,8 +131,10 @@ impl Kernel {
     }
     /// The same opening subject a host can present in a conversation picker.
     pub fn conversation_subject(&self, ctx: &TaskContext) -> Result<Option<String>> {
-        self.db.optional("SELECT SUBSTR(t.goal,1,80) FROM tasks t JOIN task_context c ON c.task=t.id
-            WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4 ORDER BY t.rowid LIMIT 1",
+        self.db.optional("SELECT SUBSTR(CASE WHEN b.published=1 THEN t.artifact ELSE t.goal END,1,80) FROM tasks t
+            JOIN task_context c ON c.task=t.id LEFT JOIN background_checks b ON b.task=t.id
+            WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
+            AND (b.task IS NULL OR b.published=1) ORDER BY t.rowid LIMIT 1",
             params![ctx.tenant,ctx.subject,ctx.conversation,ctx.agent], |r| r.get(0))
     }
     /// Read a bounded history through an authorized task, oldest first.
@@ -144,14 +146,27 @@ impl Kernel {
     ) -> Result<Vec<crate::ContextEntry>> {
         self.authorize(ctx, through)?;
         let mut rows = self.db.all(
-            "SELECT t.id,t.goal,t.state,t.artifact,t.problem,t.grants,
-               CASE WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END
+            "SELECT t.id,CASE WHEN b.published=1 THEN '' ELSE t.goal END,t.state,t.artifact,t.problem,t.grants,
+               CASE WHEN b.published=1 THEN 'finding' WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END,
+               CASE WHEN EXISTS (SELECT 1 FROM task_steering s WHERE s.task=t.id) THEN t.submission END,t.version
              FROM task_context c JOIN tasks t ON t.id=c.task LEFT JOIN follow_ups f ON f.task=t.id LEFT JOIN agent_requests a ON a.child=t.id
+             LEFT JOIN background_checks b ON b.task=t.id
              WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
+               AND (b.task IS NULL OR b.published=1)
                AND t.rowid<=(SELECT rowid FROM tasks WHERE id=?5) ORDER BY t.rowid DESC LIMIT ?6",
             params![ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, through, limit.clamp(1,100)],
-            |r| Ok(crate::ContextEntry { id:r.get(0)?, goal:r.get(1)?, state:r.get(2)?, artifact:r.get(3)?,
-                problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)?, origin:r.get(6)? }),
+            |r| {
+                let id:String=r.get(0)?;
+                let (original_goal,steering)=match r.get::<Option<String>>(7)? {
+                    Some(value) => {
+                        let (goal,_):(String,serde::de::IgnoredAny)=serde_json::from_str(&value)?;
+                        (Some(goal),super::steering::history(&self.db,&id,r.get(8)?)?)
+                    }
+                    None => (None,Vec::new()),
+                };
+                Ok(crate::ContextEntry { id, goal:r.get(1)?, state:r.get(2)?, artifact:r.get(3)?,
+                    problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)?, origin:r.get(6)?,original_goal,steering })
+            },
         )?;
         rows.reverse();
         Ok(rows)
