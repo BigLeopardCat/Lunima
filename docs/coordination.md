@@ -56,6 +56,37 @@ Run each case independently, providing the delayed response, priority update, or
 
 On the first run, record peak in-flight actions, time from ready to dispatch, time from receiving a control command until it takes effect, and any missing, misrouted, or duplicate messages after reconnection. Keep the measurements alongside the pass/fail evidence as separate results, then choose concurrency limits and scheduling policies against the actual load.
 
+### Measuring sustained concurrency
+
+Install the candidate Python wheel, then run the following commands from the repository root. Each command opens one native scheduler. The first uses a temporary SQLite database. The second creates an isolated loopback PostgreSQL cluster and stops it on exit. To use an existing **dedicated test database**, set `LUNIMA_TEST_DATABASE_URL` and pass `--backend postgres` directly to the workload.
+
+```console
+python -I scripts/measure-runtime.py --workers 4 --windows 4 16 --tasks 4096 --timeout 1500 --report target/runtime-stability/sqlite-4096.json
+python -I scripts/test-postgres.py --bin <postgres-bin-directory> --measure-runtime --workers 4 --windows 4 16 --tasks 4096 --timeout 1500 --report target/runtime-stability/postgres-4096.json
+```
+
+Each window is a rolling set of client coroutines. A client submits its next task as soon as the previous task is terminal. The model is deterministic. Tools use 10 ms and 120 ms delays, and the first calls wait until every worker has entered a tool. One task in eight receives a cancellation and one receives a replacement goal while its first tool is still in flight. The workload verifies every final artifact, context, operation ID, and receipt version, including receipts arriving after the control took effect. Each profile uses fresh identities in the same database, retaining the completed history of earlier profiles.
+
+| JSON field | Measurement |
+| --- | --- |
+| `submit_ack_to_first_model_ms` | Host-observed wait from the SDK submission receipt to entry into the first model callback, using a monotonic clock. A call already in the model at acknowledgment contributes zero and increments `model_before_ack`. |
+| `accept_to_first_dispatch_ms` | Time between the database’s `accepted` and first `dispatched` trace entries. It includes scheduling, the first model decision, and the storage work before dispatch. |
+| `cancel_ack_ms`, `revise_ack_ms` | SDK command round trip to its persisted control receipt. The original tool is held until the caller has received that receipt. |
+| `recovery` | Time from observing the fixture host exit to the replacement being ready, then to all runnable tasks reaching their expected terminal states. The checkpoint’s release-to-completion time is recorded separately. |
+
+The crash fixture records an external write for every occupied slot and exits the Python process before any receipt can return. The new host checks the original operation IDs against those files, completes queued work, preserves a queued cancellation and revision, and releases a held checkpoint. The test counts physical writes per task. The report includes sample counts and nearest-rank P50, P95, and maximum latencies. CI runs a small correctness case. Choose production capacity from the host’s own workload. [Workload source](../scripts/measure-runtime.py)
+
+**Local baseline, 2026-11-23.** Windows x64, Python 3.12.11, Lunima SDK 0.2.0, four workers. The two database runs were sequential. Every row includes 4,096 tasks and 512 samples of each control. Times below are P95 in milliseconds, rounded to the nearest millisecond.
+
+| Storage | Client window | Submission acknowledgment to first model | Acceptance to first dispatch | Cancel acknowledgment | Revision acknowledgment |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 4 | 9 | 91 | 33 | 45 |
+| SQLite | 16 | 216 | 268 | 31 | 35 |
+| PostgreSQL 17.12 over loopback TCP | 4 | 8 | 25 | 13 | 18 |
+| PostgreSQL 17.12 over loopback TCP | 16 | 288 | 347 | 59 | 65 |
+
+Each profile delivered 3,584 tasks, including 512 revisions, and cancelled the other 512. All 4,608 tool calls per profile had a matching receipt for the original version. The longest individual acceptance-to-dispatch sample was 2,233 ms on SQLite and 626 ms on PostgreSQL. After host exit, recovery of the runnable backlog took 335 ms and 989 ms respectively. In each database, all four outstanding writes were reconciled and each expected task wrote exactly one file.
+
 ## Evaluating agent judgment and personality
 
 These are product scenarios. First use fixed materials and a controlled idle signal to check action boundaries. Then run conversations between real users and a model to see whether its advice helps, its character is consistent, and it can change its mind after a correction. The sample host supplies job listings and supplier quotes.

@@ -12,7 +12,10 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True, help="PostgreSQL directory containing initdb and pg_ctl")
-    parser.add_argument("--python-sdk", action="store_true", help="also exercise the wheel installed in this Python environment")
+    runs = parser.add_mutually_exclusive_group()
+    runs.add_argument("--python-sdk", action="store_true", help="also exercise the wheel installed in this Python environment")
+    runs.add_argument("--measure-runtime", nargs=argparse.REMAINDER, metavar="ARG",
+                      help="run only the mixed workload in the isolated cluster, passing the remaining arguments to measure-runtime.py")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     binaries = args.bin.resolve(strict=True)
@@ -35,6 +38,10 @@ def main():
         pg("pg_ctl", "-D", data, "-l", base / "postgres.log", "-o", f"-h 127.0.0.1 -p {port}", "-w", "start")
         try:
             env = {**os.environ, "LUNIMA_TEST_DATABASE_URL": f"postgres://lunima_test:{password}@127.0.0.1:{port}/postgres?sslmode=disable"}
+            if args.measure_runtime is not None:
+                subprocess.run([sys.executable, "-I", "scripts/measure-runtime.py", *args.measure_runtime, "--backend", "postgres"],
+                               check=True, env=env, cwd=root)
+                return
             subprocess.run(["cargo", "test", "--locked", "-p", "lunima-core", "--no-default-features", "--features", "postgres-store",
                             "--test", "parallel", "--test", "follow_ups", "--test", "agents", "--test", "agent_runtime",
                             "--", "--ignored"], check=True, env=env, cwd=root)

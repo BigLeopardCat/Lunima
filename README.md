@@ -42,6 +42,8 @@ The default crate exposes the common types and model and tool interfaces. With s
 
 Existing Rust projects that import `lunima` may keep that dependency name and specify `package = "lunima-core"` and the appropriate storage feature. Local host types are available from `lunima_local::executor`, `lunima_local::protocol`, and `lunima_local::sample`.
 
+With the Python wheel installed, run `python -I scripts/measure-runtime.py --report target/runtime-stability.json` to exercise mixed task lengths, in-flight controls, and a host restart on SQLite. The same workload runs against PostgreSQL and writes a JSON report with queue and control latency distributions. [Workload and PostgreSQL command](docs/coordination.md#measuring-sustained-concurrency)
+
 The support example uses one worker for two tickets. The first asks for payment details. While it waits, the second finishes with `support`. After the host submits the reply with the authenticated context, task ID, goal version, and question ID, the first finishes with `billing`. Point `DATABASE_URL` at a dedicated example database and run the following command. [Rust example](crates/lunima-core/examples/embedded.rs) · [Execution and storage](docs/adr/0001-local-runtime.md)
 
 ```console

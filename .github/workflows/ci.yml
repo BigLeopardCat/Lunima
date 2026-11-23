@@ -68,6 +68,9 @@ jobs:
           python -m pip install --no-index --only-binary=:all: --find-links target/python-dist lunima
       - run: python -I -m unittest discover -s sdk/python/tests -v
       - run: python -I scripts/test-host-checkpoint.py -v
+      - name: Exercise a mixed workload and recover from host exit
+        if: matrix.python == '3.11'
+        run: python -I scripts/measure-runtime.py --workers 2 --windows 6 --tasks 16 --timeout 120
       - run: python -I sdk/python/evals/run.py --report target/agent-behavior.json
       - name: Install optional MCP support on top of the tested wheel
         run: python -m pip install --find-links target/python-dist "lunima[mcp]"
@@ -113,3 +116,4 @@ jobs:
           python -m pip install --find-links target/python-dist "lunima[mcp]"
           python -I -m unittest discover -s sdk/python/tests -v
           python -I scripts/test-host-checkpoint.py -v
+          python -I scripts/measure-runtime.py --backend postgres --workers 2 --windows 6 --tasks 16 --timeout 120
