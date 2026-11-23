@@ -34,12 +34,12 @@ Windows 在旧执行器运行时从独立安装的桌面 0.6.2 原位升级到 0
 
 ## 已验收的发行物
 
-运行时源码固定为 `2423a8e`。桌面升级使用下表中的安装包和可执行程序。Windows wheel 和源码包均通过严格的包元数据检查。在独立环境中从源码包重新构建 wheel，三项提供方契约用例和宿主检查点重启用例全部通过。[运行时源码](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8)
+SDK 运行时源码固定为 `2423a8e`。桌面另含 `857eb16`，处理窗口和执行器同时首次写入诊断库时的竞争。连续 20 次冷启动均保留两个进程的全部 40 条日志，以及写入恢复后的第 41 条记录。桌面升级使用下表中的安装包和可执行程序。Windows wheel 和源码包均通过严格的包元数据检查。在独立环境中从源码包重新构建 wheel，三项提供方契约用例和宿主检查点重启用例全部通过。[运行时源码](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8) · [桌面日志并发测试](../crates/lunima-local/src/diagnostics/tests.rs)
 
 | 发行物 | 本次构建的 SHA-256 |
 | --- | --- |
-| `Lunima_0.6.3_x64-setup.exe` | `26b9979bea1e1c2d50a6b0e048e3ab8e44134ab0ede4189be0149cae97516a3e` |
-| 安装后的 Windows 可执行程序 | `8543aa401e59e2519de641110d2993a58c37f2b6df3c9de9d6615beca42d1ae7` |
+| `Lunima_0.6.3_x64-setup.exe` | `7ca8e6d607cf393fde66d8f504d8939089f1ea056d140d2edc411d783064e198` |
+| 安装后的 Windows 可执行程序 | `fce474f944e0a3aabe886cc5f8ba3016a0b74e38ad877ea9b62d5fff1c573344` |
 | `lunima-0.3.0-py3-none-win_amd64.whl` | `910d945d172dedc3e3f7927fba034f7d819918a8ff68b3495088c5bdda6d718e` |
 | 博客端 `lunima-0.3.0-py3-none-manylinux_2_39_x86_64.whl` | `a531f210a561a4f39e7c9c7f7ac26cbcb3833f2a1d9ac7c9c0c7bb53cd742fa2` |
 | `lunima-0.3.0.tar.gz` | `0fc7870b95bd52a5a6da337fa0c092236dc61caab5b67e13c4faa7d022cbd381` |

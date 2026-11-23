@@ -34,12 +34,12 @@ For repeatable deployments create each virtual environment in its final release 
 
 ## Verified artifacts
 
-The runtime source is pinned at `2423a8e`. The Windows desktop upgrade used the installer and executable below. The wheel and source archive passed strict package metadata checks. A wheel rebuilt from the source archive in a separate environment passed the three provider conformance tests and the host checkpoint restart test. [Runtime source](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8)
+The SDK runtime source is pinned at `2423a8e`. Desktop also includes `857eb16`, which serializes the first writes to the diagnostics database when the window and executor start together. Twenty cold-start repetitions preserved all 40 records from the two writers and the subsequent recovery entry. The Windows upgrade used the installer and executable below. The wheel and source archive passed strict package metadata checks. A wheel rebuilt from the source archive in a separate environment passed the three provider conformance tests and the host checkpoint restart test. [Runtime source](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8) · [Desktop contention test](../crates/lunima-local/src/diagnostics/tests.rs)
 
 | Artifact | SHA-256 from this run |
 | --- | --- |
-| `Lunima_0.6.3_x64-setup.exe` | `26b9979bea1e1c2d50a6b0e048e3ab8e44134ab0ede4189be0149cae97516a3e` |
-| Installed Windows executable | `8543aa401e59e2519de641110d2993a58c37f2b6df3c9de9d6615beca42d1ae7` |
+| `Lunima_0.6.3_x64-setup.exe` | `7ca8e6d607cf393fde66d8f504d8939089f1ea056d140d2edc411d783064e198` |
+| Installed Windows executable | `fce474f944e0a3aabe886cc5f8ba3016a0b74e38ad877ea9b62d5fff1c573344` |
 | `lunima-0.3.0-py3-none-win_amd64.whl` | `910d945d172dedc3e3f7927fba034f7d819918a8ff68b3495088c5bdda6d718e` |
 | Blog host `lunima-0.3.0-py3-none-manylinux_2_39_x86_64.whl` | `a531f210a561a4f39e7c9c7f7ac26cbcb3833f2a1d9ac7c9c0c7bb53cd742fa2` |
 | `lunima-0.3.0.tar.gz` | `0fc7870b95bd52a5a6da337fa0c092236dc61caab5b67e13c4faa7d022cbd381` |
