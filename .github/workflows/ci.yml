@@ -12,10 +12,12 @@ jobs:
   check:
     name: Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 15 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows-') && 30 || 15 }}
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # WebView2's automation port can fail to open on the Server 2025 image.
+        # https://github.com/actions/runner-images/issues/14738
+        os: [windows-2022, ubuntu-latest]
     env:
       RUSTUP_TOOLCHAIN: '1.92.0'
     defaults:
