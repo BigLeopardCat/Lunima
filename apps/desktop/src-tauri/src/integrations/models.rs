@@ -3,11 +3,18 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use lunima_local::{
     Result,
     chat::{Attachment, ChatProvider, Message, MessageAttachments, Rejected, Selection},
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
 };
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::HashSet, io::Read, path::PathBuf, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    io::Read,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -288,7 +295,16 @@ impl ChatProvider for Provider {
         selection: &Selection,
         messages: &[Message],
     ) -> Result<String> {
-        self.reply(conversation, selection, messages, &[], None)
+        self.reply(conversation, selection, messages, &[], None, false)
+    }
+
+    fn complete_plan(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+    ) -> Result<String> {
+        self.reply(conversation, selection, messages, &[], None, true)
     }
 
     fn complete_with_progress(
@@ -298,7 +314,14 @@ impl ChatProvider for Provider {
         messages: &[Message],
         progress: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<String> {
-        self.reply(conversation, selection, messages, &[], Some(progress))
+        self.reply(
+            conversation,
+            selection,
+            messages,
+            &[],
+            Some(progress),
+            false,
+        )
     }
 
     fn complete_with_attachments(
@@ -315,6 +338,7 @@ impl ChatProvider for Provider {
             messages,
             attachments,
             Some(progress),
+            false,
         )
     }
 }
@@ -411,6 +435,29 @@ struct Completion<'a> {
     model: &'a str,
     messages: Vec<WireMessage<'a>>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<[Value; 1]>,
+}
+
+const DECISION_TOOL: &str = "lunima_decide";
+const INVALID_DECISION: &str = r#"{"action":null}"#;
+const MAX_REPLY_BYTES: usize = 64_000;
+
+fn decision_tool() -> Value {
+    json!({"type":"function","function":{
+        "name":DECISION_TOOL,
+        "description":"Submit exactly one Lunima planning decision in the documented format. Only include fields for the selected action. Put a user-facing answer or JSON example in the text of the answer action. The local executor validates authorization and executes the decision.",
+        "parameters":{
+            "type":"object", "required":["action"], "additionalProperties":false,
+            "properties":{
+                "action":{"type":"string","enum":["describe_plugin","use_plugin","answer","ask","delegate","wait","follow_up","update_plan"]},
+                "plugin":{"type":"string"}, "operation":{"type":"string"}, "arguments":{"type":"object"},
+                "text":{"type":"string"}, "reason":{"type":"string"}, "minutes":{"type":"integer"},
+                "questions":{"type":"array","items":{"type":"object"}},
+                "steps":{"type":"array","items":{"type":"object"}}
+            }
+        }
+    }})
 }
 
 type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
@@ -421,7 +468,8 @@ impl Provider {
         selection: &Selection,
         messages: &[Message],
         attachments: &[MessageAttachments],
-        progress: Option<Progress<'_>>,
+        mut progress: Option<Progress<'_>>,
+        planner: bool,
     ) -> Result<String> {
         let vault = Vault::open(&self.root)?;
         let profile = selected_profile(&vault, selection)?;
@@ -442,6 +490,7 @@ impl Provider {
                 })
                 .collect(),
             stream: progress.is_some(),
+            tools: planner.then(|| [decision_tool()]),
         };
         if attached.next().is_some() {
             return Err(Rejected("附件与当前模型消息不匹配。".into()).into());
@@ -465,58 +514,87 @@ impl Provider {
                 );
             }
         }
-        let response = profile
-            .request(
-                &self.http,
-                reqwest::Method::POST,
-                "chat/completions",
-                Some(conversation),
-            )?
-            .json(&payload)
-            .send()
-            .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
-                if e.is_connect() {
-                    Rejected("无法连接模型 API，请检查地址及服务状态。".into()).into()
-                } else {
-                    e.without_url().into()
-                }
-            })?;
-        let status = response.status();
-        if !status.is_success() {
+        let action = if planner { "model.plan" } else { "model.reply" };
+        let transport = |level, status| {
+            Record::new(Domain::Model, level, Event::ModelTransport)
+                .status(status)
+                .action(action)
+        };
+        let response = loop {
+            let started = Instant::now();
+            let response = profile
+                .request(
+                    &self.http,
+                    reqwest::Method::POST,
+                    "chat/completions",
+                    Some(conversation),
+                )?
+                .json(&payload)
+                .send()
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+                    let status = if e.is_timeout() {
+                        Status::Timeout
+                    } else {
+                        Status::TransportError
+                    };
+                    diag::record(
+                        &self.root,
+                        transport(Level::Warn, status).elapsed(started.elapsed()),
+                    );
+                    if e.is_connect() {
+                        Rejected("无法连接模型 API，请检查地址及服务状态。".into()).into()
+                    } else if e.is_timeout() {
+                        "模型服务请求超时，未取得完整回复。".into()
+                    } else {
+                        "模型服务连接中断，未取得完整回复。".into()
+                    }
+                })?;
+            let status = response.status();
+            let level = if status.is_success() {
+                Level::Debug
+            } else {
+                Level::Warn
+            };
+            diag::record(
+                &self.root,
+                transport(level, diag::http_status(status.as_u16()))
+                    .http(status.as_u16())
+                    .elapsed(started.elapsed()),
+            );
+            if status.is_success() {
+                break response;
+            }
             let mut reason = format!("模型服务返回 HTTP {}", status.as_u16());
-            if let Ok(body) = json_body(response)
-                && let Some(message) = body["error"]["message"]
+            if let Ok(body) = json_body(response) {
+                if payload.tools.is_some()
+                    && matches!(status.as_u16(), 400 | 422)
+                    && tool_options_rejected(&body)
+                {
+                    payload.tools = None;
+                    continue;
+                }
+                if let Some(message) = body["error"]["message"]
                     .as_str()
                     .or(body["message"].as_str())
                     .or(body["error"].as_str())
-            {
-                let mut detail = message.to_owned();
-                let lower = detail.to_ascii_lowercase();
-                if progress.is_some()
-                    && matches!(status.as_u16(), 400 | 422)
-                    && lower.contains("stream")
-                    && [
-                        "unsupported",
-                        "not supported",
-                        "does not support",
-                        "must be false",
-                    ]
-                    .iter()
-                    .any(|s| lower.contains(s))
                 {
-                    return self.reply(conversation, selection, messages, attachments, None);
-                }
-                if !profile.key.is_empty() {
-                    detail = detail.replace(&profile.key, "[已隐藏]");
-                }
-                let detail: String = detail
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(320)
-                    .collect();
-                if attachments.is_empty() && !detail.trim().is_empty() {
-                    reason.push_str(" · ");
-                    reason.push_str(detail.trim());
+                    let lower = message.to_ascii_lowercase();
+                    if progress.is_some()
+                        && matches!(status.as_u16(), 400 | 422)
+                        && lower.contains("stream")
+                        && [
+                            "unsupported",
+                            "not supported",
+                            "does not support",
+                            "must be false",
+                        ]
+                        .iter()
+                        .any(|s| lower.contains(s))
+                    {
+                        progress = None;
+                        payload.stream = false;
+                        continue;
+                    }
                 }
             }
             if !attachments.is_empty() && status.is_client_error() {
@@ -527,7 +605,7 @@ impl Provider {
             } else {
                 Err(reason.into())
             };
-        }
+        };
         if response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -538,27 +616,169 @@ impl Provider {
                     .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
             })
         {
-            return stream_reply(response, progress);
+            return stream_reply(response, progress, planner).map_err(|_| {
+                diag::record(&self.root, transport(Level::Warn, Status::Partial));
+                "模型流式回复不完整，请在模型服务端核实此次请求。".into()
+            });
         }
-        let json = json_body(response)?;
-        let content = json["choices"][0]["message"]["content"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("模型服务未返回文本回复。")?;
-        if content.len() > 64_000 {
-            return Err("模型回复超过此版本的 64,000 字节上限。".into());
-        }
-        Ok(content.into())
+        let json = json_body(response).map_err(|_| {
+            diag::record(&self.root, transport(Level::Warn, Status::ParseError));
+            "模型服务返回了无法解析的响应。"
+        })?;
+        completion_output(&json["choices"][0]["message"], planner)
     }
 }
 
-fn stream_reply(input: impl Read, mut progress: Option<Progress<'_>>) -> Result<String> {
+fn tool_options_rejected(body: &Value) -> bool {
+    let parameter = body["error"]["param"].as_str().unwrap_or_default();
+    if matches!(
+        parameter.split(['[', '.']).next(),
+        Some("tools" | "tool_choice")
+    ) {
+        return true;
+    }
+    let text = body["error"]["message"]
+        .as_str()
+        .or(body["message"].as_str())
+        .or(body["error"].as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ["tool", "function call"]
+        .iter()
+        .any(|value| text.contains(value))
+        && [
+            "unsupported",
+            "not supported",
+            "does not support",
+            "unknown field",
+            "unexpected",
+            "not allowed",
+        ]
+        .iter()
+        .any(|value| text.contains(value))
+}
+
+fn completion_output(message: &Value, planner: bool) -> Result<String> {
+    if let Some(calls) = offered_calls(message) {
+        if !planner {
+            return Err(Rejected("当前回复不接受结构化工具指令。".into()).into());
+        }
+        let Some([call]) = calls.as_array().map(Vec::as_slice) else {
+            return Ok(INVALID_DECISION.into());
+        };
+        let function = &call["function"];
+        if call["type"] != "function" || function["name"] != DECISION_TOOL {
+            return Ok(INVALID_DECISION.into());
+        }
+        return Ok(native_decision(
+            function["arguments"].as_str().unwrap_or_default(),
+        ));
+    }
+    let Some(content) = message["content"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return if planner {
+            Ok(INVALID_DECISION.into())
+        } else {
+            Err("模型服务未返回文本回复。".into())
+        };
+    };
+    if content.len() > MAX_REPLY_BYTES {
+        return Err("模型回复超过此版本的 64,000 字节上限。".into());
+    }
+    Ok(content.into())
+}
+
+fn offered_calls(message: &Value) -> Option<&Value> {
+    message
+        .get("tool_calls")
+        .filter(|calls| !calls.is_null() && calls.as_array().is_none_or(|calls| !calls.is_empty()))
+}
+
+fn native_decision(arguments: &str) -> String {
+    if arguments.len() <= MAX_REPLY_BYTES
+        && serde_json::from_str::<serde_json::Map<String, Value>>(arguments)
+            .is_ok_and(|fields| fields.contains_key("action"))
+    {
+        arguments.into()
+    } else {
+        INVALID_DECISION.into()
+    }
+}
+
+#[derive(Default)]
+struct StreamDecision {
+    invalid: bool,
+    id: Option<String>,
+    name: String,
+    arguments: String,
+}
+
+impl StreamDecision {
+    fn append(&mut self, calls: &Value) {
+        let Some([call]) = calls.as_array().map(Vec::as_slice) else {
+            self.invalid = true;
+            return;
+        };
+        if call["index"].as_u64() != Some(0)
+            || (!call["type"].is_null() && call["type"] != "function")
+        {
+            self.invalid = true;
+            return;
+        }
+        if let Some(id) = call["id"].as_str() {
+            if id.is_empty()
+                || id.len() > 256
+                || self.id.as_deref().is_some_and(|previous| previous != id)
+            {
+                self.invalid = true;
+                return;
+            }
+            self.id.get_or_insert_with(|| id.into());
+        }
+        let function = &call["function"];
+        if (!function.is_null() && !function.is_object())
+            || ["name", "arguments"]
+                .iter()
+                .any(|name| !function[*name].is_null() && !function[*name].is_string())
+        {
+            self.invalid = true;
+            return;
+        }
+        let name = function["name"].as_str().unwrap_or_default();
+        let arguments = function["arguments"].as_str().unwrap_or_default();
+        if self.name.len() + name.len() > DECISION_TOOL.len()
+            || self.arguments.len() + arguments.len() > MAX_REPLY_BYTES
+        {
+            self.invalid = true;
+            return;
+        }
+        self.name.push_str(name);
+        self.arguments.push_str(arguments);
+    }
+
+    fn finish(self) -> String {
+        if !self.invalid && self.name == DECISION_TOOL {
+            native_decision(&self.arguments)
+        } else {
+            INVALID_DECISION.into()
+        }
+    }
+}
+
+fn stream_reply(
+    input: impl Read,
+    mut progress: Option<Progress<'_>>,
+    planner: bool,
+) -> Result<String> {
     use std::io::{BufRead, BufReader};
     let mut reader = BufReader::new(input.take(4 * 1024 * 1024));
     let mut text = String::new();
     let mut event = String::new();
     let mut line = String::new();
     let mut finished = false;
+    let mut decision: Option<StreamDecision> = None;
     loop {
         line.clear();
         let count = reader.read_line(&mut line)?;
@@ -573,11 +793,19 @@ fn stream_reply(input: impl Read, mut progress: Option<Progress<'_>>) -> Result<
                 return Err("模型在流式响应期间报告错误。".into());
             }
             if let Some(choice) = chunk["choices"].as_array().and_then(|v| v.first()) {
+                if let Some(calls) = offered_calls(&choice["delta"]) {
+                    if !planner {
+                        return Err(Rejected("当前回复不接受结构化工具指令。".into()).into());
+                    }
+                    decision
+                        .get_or_insert_with(StreamDecision::default)
+                        .append(calls);
+                }
                 if let Some(delta) = choice["delta"]["content"]
                     .as_str()
                     .filter(|d| !d.is_empty())
                 {
-                    if text.len() + delta.len() > 64_000 {
+                    if text.len() + delta.len() > MAX_REPLY_BYTES {
                         return Err("模型回复超过 64,000 字节。".into());
                     }
                     text.push_str(delta);
@@ -603,6 +831,12 @@ fn stream_reply(input: impl Read, mut progress: Option<Progress<'_>>) -> Result<
             break;
         }
     }
+    if finished && let Some(decision) = decision {
+        return Ok(decision.finish());
+    }
+    if finished && planner && text.trim().is_empty() {
+        return Ok(INVALID_DECISION.into());
+    }
     if !finished || text.trim().is_empty() {
         return Err("模型回复在结束标记前中断，未取得完整回执。".into());
     }
@@ -612,6 +846,95 @@ fn stream_reply(input: impl Read, mut progress: Option<Progress<'_>>) -> Result<
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planner_accepts_one_native_decision_and_assembles_streamed_arguments() -> Result<()> {
+        let action =
+            r#"{"action":"use_plugin","plugin":"qq","operation":"inbox.recent","arguments":{}}"#;
+        let call = json!({"id":"call-1","type":"function","function":{"name":DECISION_TOOL,"arguments":action}});
+        let message = json!({"content":"private model prose","tool_calls":[call]});
+        assert_eq!(completion_output(&message, true)?, action);
+        assert!(completion_output(&message, false).is_err());
+        assert_eq!(
+            completion_output(&json!({"tool_calls":[call,call]}), true)?,
+            INVALID_DECISION
+        );
+        assert_eq!(native_decision("{}"), INVALID_DECISION);
+        let (head, tail) = action.split_at(23);
+        let events = [
+            json!({"choices":[{"delta":{"tool_calls":[{"id":"call-1","index":0,"type":"function","function":{"name":DECISION_TOOL,"arguments":head}}]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":tail}}]},"finish_reason":"tool_calls"}]}),
+        ];
+        let frames = format!(
+            "data: {}\r\n\r\ndata: {}\r\n\r\ndata: [DONE]\r\n\r\n",
+            events[0], events[1]
+        );
+        assert_eq!(stream_reply(frames.as_bytes(), None, true)?, action);
+        assert!(stream_reply(frames.as_bytes(), None, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn planner_falls_back_after_explicit_tools_rejection_and_ordinary_reply_stays_plain()
+    -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path();
+        let vault = Vault::open(root)?;
+        let (origin, captured) = crate::integrations::tests::responses([
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"This model does not support tools"}}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"<{\"action\":\"use_plugin\",\"plugin\":\"qq\",\"operation\":\"inbox.recent\",\"arguments\":{}}>"}}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"{\"value\":7}"}}]}"#,
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"error":{"message":"private-failure-payload api-key-echo https://example.test/private?secret=unsafe"}}"#,
+            ),
+        ]);
+        save(
+            &vault,
+            None,
+            "Planner wire fixture",
+            &format!("{origin}/v1"),
+            None,
+            Some(vec!["fixture".into()]),
+        )?;
+        let selection = Selection {
+            profile: vault.model_ids()?.remove(0),
+            model: "fixture".into(),
+        };
+        let model = Provider::new(root.to_path_buf())?;
+        let messages = [Message {
+            role: "user",
+            content: "fixture input".into(),
+        }];
+        assert_eq!(
+            model.complete_plan("fixture conversation", &selection, &messages)?,
+            r#"<{"action":"use_plugin","plugin":"qq","operation":"inbox.recent","arguments":{}}>"#
+        );
+        assert_eq!(
+            model.complete_in_conversation("fixture conversation", &selection, &messages)?,
+            r#"{"value":7}"#
+        );
+        let rejected = model
+            .complete_in_conversation("fixture conversation", &selection, &messages)
+            .unwrap_err();
+        assert_eq!(rejected.to_string(), "模型服务返回 HTTP 401");
+        let [(_, _, offered), (_, _, text_fallback), (_, _, ordinary), _] =
+            captured.join().unwrap();
+        assert_eq!(offered["tools"][0]["function"]["name"], DECISION_TOOL);
+        assert_eq!(offered["stream"], false);
+        assert!(text_fallback.get("tools").is_none());
+        assert!(ordinary.get("tools").is_none());
+        Ok(())
+    }
     #[test]
     fn partial_stream_is_visible_but_never_delivered_without_a_finish() -> Result<()> {
         let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
@@ -622,11 +945,12 @@ mod tests {
                 observed = text.into();
                 Ok(())
             }),
+            false,
         );
         assert_eq!(observed, "partial");
         assert!(incomplete.is_err());
         assert_eq!(
-            stream_reply(format!("{chunk}data: [DONE]\n\n").as_bytes(), None)?,
+            stream_reply(format!("{chunk}data: [DONE]\n\n").as_bytes(), None, false)?,
             "partial"
         );
         Ok(())

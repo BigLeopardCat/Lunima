@@ -6,7 +6,9 @@ mod source_folders;
 
 use clap::Parser;
 use lunima_local::{
-    Result, chat, display_path, executor,
+    Result, chat,
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
+    display_path, executor,
     protocol::{self, ClientCommand},
 };
 use serde_json::{Value, json};
@@ -18,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::Manager;
+use uuid::Uuid;
 
 #[derive(Parser)]
 struct Options {
@@ -33,41 +36,50 @@ struct Desktop {
     activities: Arc<integrations::Activities>,
 }
 
-fn ensure_executor(root: &Path) -> Result<()> {
+fn ensure_executor(root: &Path, correlation: Uuid) -> Result<()> {
+    let event = |level, status| {
+        diag::record(
+            root,
+            Record::new(Domain::Executor, level, Event::ExecutorSpawn)
+                .correlation(correlation)
+                .status(status),
+        );
+    };
     if protocol::call(root, ClientCommand::Ping).is_ok() {
+        event(Level::Debug, Status::Reused);
         return Ok(());
     }
     fs::create_dir_all(root)?;
-    let log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("executor.log"))?;
+    event(Level::Info, Status::Started);
     let mut worker = Command::new(std::env::current_exe()?);
     worker
         .arg("--executor")
         .arg("--workspace")
         .arg(root)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         worker.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let mut child = worker.spawn()?;
+    let mut child = worker
+        .spawn()
+        .inspect_err(|_| event(Level::Error, Status::Failed))?;
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         if protocol::desktop_call(root, ClientCommand::Ping).is_ok() {
+            event(Level::Info, Status::Ready);
             return Ok(());
         }
         if Instant::now() >= deadline {
-            let status = child.try_wait()?;
-            return Err(format!(
-                "执行进程未就绪（{status:?}）。请查看 {}",
-                root.join("executor.log").display()
-            )
-            .into());
+            if child.try_wait()?.is_some() {
+                event(Level::Error, Status::Stopped);
+            } else {
+                event(Level::Warn, Status::Timeout);
+            }
+            return Err("执行进程未就绪，请查看工作区诊断日志。".into());
         }
         std::thread::sleep(Duration::from_millis(80));
     }
@@ -78,9 +90,16 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
     let root = desktop.root.clone();
     let startup = desktop.startup.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let correlation = Uuid::new_v4();
+        let started = Instant::now();
+        diag::record(&root, Record::new(Domain::Desktop, Level::Debug, Event::DesktopConnect)
+            .correlation(correlation).status(Status::Started));
         let _guard = startup.lock().map_err(|e| e.to_string())?;
-        ensure_executor(&root).map_err(|e| e.to_string())?;
-        let endpoint = protocol::endpoint(&root).map_err(|e| e.to_string())?;
+        let endpoint = ensure_executor(&root, correlation).and_then(|_| protocol::endpoint(&root));
+        let (level, status) = if endpoint.is_ok() { (Level::Info, Status::Connected) } else { (Level::Error, Status::Unavailable) };
+        diag::record(&root, Record::new(Domain::Desktop, level, Event::DesktopConnect)
+            .correlation(correlation).status(status).elapsed(started.elapsed()));
+        let endpoint = endpoint.map_err(|_| "无法连接本地执行器，请查看工作区诊断日志。".to_owned())?;
         Ok(json!({
             "workspace": display_path(&root),
             "executor_notice": (!endpoint.api_models_only).then_some(protocol::OLD_EXECUTOR),
@@ -93,6 +112,23 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn diagnostics(
+    desktop: tauri::State<'_, Desktop>,
+    query: Option<Value>,
+) -> std::result::Result<diag::Page, String> {
+    let root = desktop.root.clone();
+    let query = query
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| "诊断筛选条件无效。".to_owned())?
+        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || diag::read(&root, query))
+        .await
+        .map_err(|_| "无法读取本地诊断日志。".to_owned())?
+        .map_err(|_| "无法读取本地诊断日志，请检查筛选条件和工作区权限。".to_owned())
 }
 
 #[tauri::command]
@@ -130,7 +166,19 @@ async fn stage_chat_attachment(
         if !endpoint.supports_attachments {
             return Err("当前执行器未接入聊天附件，请更新并重新启动 Lunima。".into());
         }
-        chat::stage_attachment(&root, &conversation, &name, &data).map_err(|e| e.to_string())
+        let staged = chat::stage_attachment(&root, &conversation, &name, &data);
+        let (level, status) = if staged.is_ok() {
+            (Level::Info, Status::Succeeded)
+        } else {
+            (Level::Warn, Status::Rejected)
+        };
+        diag::record(
+            &root,
+            Record::new(Domain::Files, level, Event::FileAccess)
+                .action("attachment.stage")
+                .status(status),
+        );
+        staged.map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -144,11 +192,42 @@ async fn integration(
     let root = desktop.root.clone();
     let activities = desktop.activities.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        integrations::run(&root, &activities, command).map_err(|e| e.to_string())
+        let trace = command.diagnostic();
+        let correlation = Uuid::new_v4();
+        let started = Instant::now();
+        if let Some((Domain::Gmail, _, action)) = trace {
+            diag::record(
+                &root,
+                Record::new(Domain::Gmail, Level::Debug, Event::GmailRequest)
+                    .action(action)
+                    .correlation(correlation)
+                    .status(Status::Started),
+            );
+        }
+        let result = integrations::run(&root, &activities, command);
+        if let Some((domain, event, action)) = trace {
+            let (level, status) = if result.is_ok() {
+                (Level::Info, Status::Succeeded)
+            } else {
+                (Level::Warn, Status::Rejected)
+            };
+            diag::record(
+                &root,
+                Record::new(domain, level, event)
+                    .action(action)
+                    .correlation(correlation)
+                    .status(status)
+                    .elapsed(started.elapsed()),
+            );
+        }
+        result.map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[cfg(test)]
+mod tests;
 
 fn run() -> Result<()> {
     let options = Options::parse();
@@ -161,13 +240,22 @@ fn run() -> Result<()> {
                 root.to_path_buf(),
             )),
         ];
-        return executor::serve_desktop_with(
-            root,
-            2,
-            Arc::new(integrations::models::Provider::new(root.to_path_buf())?),
-            plugins,
-            |chats| integrations::qq::start(root, chats),
-        );
+        return (|| {
+            executor::serve_desktop_with(
+                root,
+                2,
+                Arc::new(integrations::models::Provider::new(root.to_path_buf())?),
+                plugins,
+                |chats| integrations::qq::start(root, chats),
+            )
+        })()
+        .inspect_err(|_| {
+            diag::record(
+                root,
+                Record::new(Domain::Executor, Level::Error, Event::ExecutorStopped)
+                    .status(Status::Failed),
+            );
+        });
     }
     tauri::Builder::default()
         .setup(move |app| {
@@ -176,6 +264,11 @@ fn run() -> Result<()> {
                 None => app.path().app_local_data_dir()?.join("workspace"),
             };
             let presence = notifications::WindowPresence::new(&root)?;
+            diag::record(
+                &root,
+                Record::new(Domain::Desktop, Level::Info, Event::DesktopStarted)
+                    .status(Status::Ready),
+            );
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(windows)]
                 {
@@ -211,6 +304,7 @@ fn run() -> Result<()> {
         })
         .invoke_handler(tauri::generate_handler![
             connect,
+            diagnostics,
             request,
             stage_chat_attachment,
             source_folders::open_source_folder,

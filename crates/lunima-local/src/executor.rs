@@ -2,6 +2,7 @@
 use crate::{
     chat::{self, Backend, ChatProvider, LocalTools, Selection},
     chat_attachments,
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
     plugins::{WorkspacePlugin, WorkspacePlugins},
     protocol::{Choice, ClientCommand, Endpoint, Request, Response},
     sample::{self, SampleFault, SampleHost},
@@ -19,7 +20,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod conversations;
@@ -86,6 +87,12 @@ fn serve(
     start: impl FnOnce(Database, Scheduler) -> Result<()>,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
+    diag::record(
+        root,
+        Record::new(Domain::Executor, Level::Info, Event::ExecutorStarted)
+            .status(Status::Started)
+            .count(workers),
+    );
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -133,6 +140,12 @@ fn serve(
     let pending_endpoint = root.join("endpoint.json.tmp");
     fs::write(&pending_endpoint, serde_json::to_vec(&endpoint)?)?;
     fs::rename(pending_endpoint, root.join("endpoint.json"))?;
+    diag::record(
+        root,
+        Record::new(Domain::Executor, Level::Info, Event::ExecutorReady)
+            .status(Status::Ready)
+            .count(workers),
+    );
     println!(
         "Lunima ready: {}",
         sample::display_path(&root.canonicalize()?)
@@ -176,7 +189,7 @@ fn serve(
                     result => respond(
                         &mut stream,
                         result.and_then(|cmd| {
-                            handle(cmd, &mut kernel, &host, &scheduler, &mut conversations)
+                            traced_command(cmd, &mut kernel, &host, &scheduler, &mut conversations)
                         }),
                     ),
                 }
@@ -254,11 +267,98 @@ fn read_command(stream: &mut TcpStream, token: &str) -> Result<ClientCommand> {
     BufReader::new(stream)
         .take(1_048_576)
         .read_line(&mut line)?;
-    let request: Request = serde_json::from_str(&line)?;
+    let request: Request =
+        serde_json::from_str(&line).map_err(|_| "invalid local executor command")?;
     if request.token != token {
         return Err("invalid local session token".into());
     }
     Ok(request.command)
+}
+
+fn traced_command(
+    command: ClientCommand,
+    kernel: &mut Kernel,
+    host: &LocalTools,
+    scheduler: &Scheduler,
+    conversations: &mut Conversations,
+) -> Result<serde_json::Value> {
+    let trace = match &command {
+        ClientCommand::Chat { .. } => Some(("chat.submit", None, Status::Succeeded)),
+        ClientCommand::Submit { .. } => Some(("task.submit", None, Status::Succeeded)),
+        ClientCommand::Steer { target, .. } => {
+            Some(("task.steer", Some(&target.task), Status::Succeeded))
+        }
+        ClientCommand::ChangePlan { target, .. } => {
+            Some(("task.change_plan", Some(&target.task), Status::Succeeded))
+        }
+        ClientCommand::Prioritize { target, .. } => {
+            Some(("task.prioritize", Some(&target.task), Status::Succeeded))
+        }
+        ClientCommand::Reply { target, .. } => {
+            Some(("task.reply", Some(&target.task), Status::Succeeded))
+        }
+        ClientCommand::Cancel(target) => {
+            Some(("task.cancel", Some(&target.task), Status::Cancelled))
+        }
+        ClientCommand::ReviewAction { target, choice, .. } => Some((
+            "plugin.review",
+            Some(&target.task),
+            if matches!(choice, Choice::Approve) {
+                Status::Approved
+            } else {
+                Status::Rejected
+            },
+        )),
+        ClientCommand::ManageConversation { task, .. } => {
+            Some(("conversation.manage", Some(task), Status::Succeeded))
+        }
+        ClientCommand::Recheck { task, .. } => {
+            Some(("task.recheck", Some(task), Status::Succeeded))
+        }
+        ClientCommand::ScheduleFollowUp { .. } => {
+            Some(("followup.schedule", None, Status::Succeeded))
+        }
+        ClientCommand::CancelFollowUp { .. } => Some(("followup.cancel", None, Status::Cancelled)),
+        ClientCommand::Remember { target, .. } => {
+            Some(("memory.remember", Some(&target.task), Status::Succeeded))
+        }
+        ClientCommand::Forget { target } => {
+            Some(("memory.forget", Some(&target.task), Status::Succeeded))
+        }
+        _ => None,
+    };
+    let trace = trace.map(|(action, target, status)| (action, target.cloned(), status));
+    let started = Instant::now();
+    let result = handle(command, kernel, host, scheduler, conversations);
+    if let Some((action, target, success)) = trace {
+        let (level, status) = match &result {
+            Ok(_) => (Level::Info, success),
+            Err(error) => (
+                Level::Warn,
+                match error.downcast_ref::<lunima_core::CommandError>() {
+                    Some(lunima_core::CommandError::NotFound) => Status::NotFound,
+                    Some(lunima_core::CommandError::Conflict(_)) => Status::Conflict,
+                    None => Status::Rejected,
+                },
+            ),
+        };
+        let event = if target.is_some() {
+            Event::TaskControl
+        } else {
+            Event::TaskCommand
+        };
+        let mut entry = Record::new(Domain::Task, level, event)
+            .action(action)
+            .status(status)
+            .elapsed(started.elapsed());
+        if let Ok(data) = &result
+            && let Some(task) = target.as_deref().or_else(|| data.get("task")?.as_str())
+        {
+            entry = entry.task(task);
+        }
+        diag::record(&host.root, entry);
+    }
+    result
 }
 
 fn handle(
@@ -514,6 +614,13 @@ fn handle(
                 &text
             };
             let task = kernel.submit_in_context(&ctx, &command_id, goal, &grants)?;
+            diag::record(
+                &host.root,
+                Record::new(Domain::Task, Level::Info, Event::TaskSubmitted)
+                    .task(&task)
+                    .action("chat.submit")
+                    .status(Status::Queued),
+            );
             scheduler.wake();
             return Ok(serde_json::json!({"task":task}));
         }
@@ -583,8 +690,7 @@ fn handle(
                 && let Some(ctx) = task.context.as_ref().filter(|c| chat::is_chat(c))
             {
                 let mut bytes = 0;
-                for turn in kernel
-                    .history_in_context(ctx, &task.id, 32)?
+                for turn in crate::chat_history::turns(kernel, ctx, &task.id, 32)?
                     .into_iter()
                     .rev()
                 {

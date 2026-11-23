@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Provider = 'qq' | 'gmail'
-export type SettingsTab = Provider | 'models' | 'collaboration' | 'agent'
+export type SettingsTab = Provider | 'models' | 'collaboration' | 'agent' | 'diagnostics'
 export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }
@@ -42,6 +42,22 @@ export interface Connections {
 export type MailRow = { id: string; from: string; subject: string; unread: boolean }
 export type MailDraft = { to: string; subject: string; body: string }
 export type MailPreview = MailDraft & { id: string; from: string }
+
+export type DiagnosticDomain = 'desktop' | 'executor' | 'task' | 'model' | 'qq' | 'plugin' | 'gmail' | 'files' | 'notifications'
+export type DiagnosticLevel = 'debug' | 'info' | 'warn' | 'error'
+export interface DiagnosticEntry {
+  id: number; timestamp_ms: number; level: DiagnosticLevel; domain: DiagnosticDomain; event: string; process_id: number
+  task_id: string | null; operation_id: string | null; correlation_id: string | null; action: string | null
+  status: string | null; http_status: number | null; elapsed_ms: number | null; count: number | null
+}
+export interface DiagnosticPage {
+  entries: DiagnosticEntry[]; next_before: number | null; file_path: string; max_entries: number; retention_days: number
+}
+type DiagnosticQuery = {
+  domain: DiagnosticDomain | null; level: DiagnosticLevel | null; status: string | null
+  identifier: string | null; before: number | null; limit: number
+}
+export const readDiagnostics = (query: DiagnosticQuery) => invoke<DiagnosticPage>('diagnostics', { query })
 
 type Command = QqCommand
   | { action: 'save_instructions'; text: string; previous: string | null }

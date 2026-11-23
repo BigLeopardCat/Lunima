@@ -49,6 +49,14 @@ cargo test --locked -p lunima-desktop integrations::qq
 npm --prefix apps/desktop run test:desktop
 ```
 
+下面的 WebView2 回归把合成私聊交给 QQ 事件处理器，再通过本机 HTTP 模型发送两轮普通聊天，分别核对插件执行回执。第二轮会重现模型返回错误调用格式的情况。聊天截图写入 `target/qq-inbox-qa`。
+
+```powershell
+$fixture = cargo test --locked -p lunima-desktop --bin lunima-desktop --no-run --message-format=json |
+    ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable } | Select-Object -Last 1 -ExpandProperty executable
+node apps/desktop/tests/qq-inbox-chat.mjs target/debug/lunima-desktop.exe $fixture target/qq-inbox-qa
+```
+
 协议测试覆盖实际 HTTP 格式、TLS 上传、验签、WebSocket 续连和写入回执丢失。桌面桥接测试运行真实执行器及模型适配器，用本地模拟的 QQ 和模型端点验证首条私聊、同一联系人的后续消息和另一位联系人的回复。测试核对最终收件人、原消息 ID、分段序号和重放次数。收件箱测试验证尚未配置 QQ 回复模型时也能从普通桌面对话读取已接收消息。WebView2 验收使用隔离工作区。真机验收需要有对应平台权限的腾讯应用，并由 QQ 测试成员发出一条消息。
 
 Windows 安装器回归测试在关闭旧窗口后保留执行器运行，再进行原地升级。测试确认升级后的应用启动新的执行器，并恢复现有 QQ 配置及工作区数据。[安装器升级测试](../../CONTRIBUTING.zh-CN.md)

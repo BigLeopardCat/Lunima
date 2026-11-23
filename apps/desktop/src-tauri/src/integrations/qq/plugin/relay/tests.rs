@@ -589,5 +589,54 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
         )?,
         1
     );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let log = loop {
+        let page = serde_json::to_value(diag::read(root, diag::Query::default())?)?;
+        let entries = page["entries"].as_array().unwrap();
+        if entries
+            .iter()
+            .filter(|entry| entry["event"] == "qq_delivery" && entry["status"] == "succeeded")
+            .count()
+            == 3
+        {
+            let first = entries
+                .iter()
+                .find(|entry| entry["event"] == "qq_inbound" && entry["action"] == "chat.submit")
+                .unwrap();
+            let task = &first["task_id"];
+            let request = entries
+                .iter()
+                .find(|entry| entry["event"] == "model_request" && entry["task_id"] == *task)
+                .unwrap();
+            assert!(request["operation_id"].as_str().is_some());
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry["event"] == "model_transport"
+                        && entry["http_status"] == 200
+                        && entry["operation_id"] == request["operation_id"])
+            );
+            assert!(entries.iter().any(|entry| entry["event"] == "model_result"
+                && entry["status"] == "succeeded"
+                && entry["operation_id"] == request["operation_id"]));
+            assert!(entries.iter().any(|entry| entry["event"] == "qq_delivery"
+                && entry["correlation_id"] == first["correlation_id"]));
+            break page.to_string();
+        }
+        if Instant::now() >= deadline {
+            return Err("QQ diagnostic events did not persist".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    for secret in [
+        "fixture-only",
+        "qq-fixture-token",
+        "shared_id",
+        "用当前人设回答这条测试消息",
+        "离线验证回复",
+        "QQ 回放使用的人设",
+    ] {
+        assert!(!log.contains(secret));
+    }
     Ok(())
 }

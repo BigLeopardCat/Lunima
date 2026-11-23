@@ -3,11 +3,14 @@ use crate::integrations::{
     Vault, now,
     vault::{protect_bytes, read_protected_bytes},
 };
-use lunima_local::Result;
+use lunima_local::{
+    Result,
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
+};
 use rusqlite::{Connection, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 const DAYS: u64 = 7;
 const RETENTION: u64 = DAYS * 24 * 60 * 60;
@@ -204,6 +207,35 @@ pub(crate) fn execute(
     name: &str,
     arguments: &Value,
 ) -> Result<String> {
+    let action = if name == "inbox.recent" {
+        "inbox.recent"
+    } else {
+        "inbox.status"
+    };
+    let started = Instant::now();
+    let result = query(root, expected, name, arguments);
+    let (level, status) = if result.is_ok() {
+        (Level::Info, Status::Succeeded)
+    } else {
+        (Level::Warn, Status::Rejected)
+    };
+    let mut entry = Record::new(Domain::Qq, level, Event::QqInboxQuery)
+        .action(action)
+        .status(status)
+        .elapsed(started.elapsed());
+    if let Some(count) = result
+        .as_ref()
+        .ok()
+        .and_then(|data| data["messages"].as_array())
+        .map(Vec::len)
+    {
+        entry = entry.count(count);
+    }
+    diag::record(root, entry);
+    result.map(|data| data.to_string())
+}
+
+fn query(root: &Path, expected: &str, name: &str, arguments: &Value) -> Result<Value> {
     let _permission = permission_lock(root, false)?;
     let (_, config) = Vault::open(root)?.get::<Config>(CONFIG)?;
     if !config.enabled || config.verified_at.is_none() || config.epoch.to_string() != expected {
@@ -225,7 +257,7 @@ pub(crate) fn execute(
         info["allowed_source_count"] = json!(config.scopes.len());
         info
     };
-    Ok(result.to_string())
+    Ok(result)
 }
 
 fn status(store: &Store, config: &Config, received: u64) -> Result<Value> {

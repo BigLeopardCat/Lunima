@@ -1,4 +1,7 @@
-use lunima_local::chat::MAX_ATTACHMENT_BYTES;
+use lunima_local::{
+    chat::MAX_ATTACHMENT_BYTES,
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
+};
 use serde::Serialize;
 use std::{
     fs::{self, File, Metadata},
@@ -265,9 +268,11 @@ fn opened_path(_: &File, path: &Path) -> io::Result<PathBuf> {
 pub async fn open_source_folder<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     folders: tauri::State<'_, SourceFolders>,
+    desktop: tauri::State<'_, super::Desktop>,
 ) -> Result<Option<SourceFolder>> {
+    let root = desktop.root.clone();
     #[cfg(windows)]
-    {
+    let result = {
         let owner = window.hwnd().map_err(folder_error)?.0 as isize;
         let folders = folders.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -277,45 +282,95 @@ pub async fn open_source_folder<R: tauri::Runtime>(
         })
         .await
         .map_err(folder_error)?
-    }
+    };
     #[cfg(not(windows))]
-    {
+    let result = {
         let _ = (window, folders);
         Err("当前系统没有可用的文件夹选择器。".into())
-    }
+    };
+    file_trace(
+        &root,
+        "source_folder.open",
+        match &result {
+            Ok(Some(_)) => Status::Succeeded,
+            Ok(None) => Status::Cancelled,
+            Err(_) => Status::Rejected,
+        },
+    );
+    result
 }
 
 #[tauri::command]
 pub fn close_source_folder(
     folders: tauri::State<'_, SourceFolders>,
+    desktop: tauri::State<'_, super::Desktop>,
     folder_id: Uuid,
 ) -> Result<()> {
-    folders.close(folder_id)
+    let result = folders.close(folder_id);
+    file_trace(
+        &desktop.root,
+        "source_folder.close",
+        if result.is_ok() {
+            Status::Succeeded
+        } else {
+            Status::Rejected
+        },
+    );
+    result
 }
 
 #[tauri::command]
 pub async fn list_source_folder(
     folders: tauri::State<'_, SourceFolders>,
+    desktop: tauri::State<'_, super::Desktop>,
     folder_id: Uuid,
     path: String,
 ) -> Result<Vec<SourceEntry>> {
     let folders = folders.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || folders.list(folder_id, &path))
+    let result = tauri::async_runtime::spawn_blocking(move || folders.list(folder_id, &path))
         .await
-        .map_err(folder_error)?
+        .map_err(folder_error)?;
+    if result.is_err() {
+        file_trace(&desktop.root, "source_folder.list", Status::Rejected);
+    }
+    result
 }
 
 #[tauri::command]
 pub async fn read_source_file(
     folders: tauri::State<'_, SourceFolders>,
+    desktop: tauri::State<'_, super::Desktop>,
     folder_id: Uuid,
     path: String,
 ) -> Result<tauri::ipc::Response> {
     let folders = folders.inner().clone();
-    let bytes = tauri::async_runtime::spawn_blocking(move || folders.read(folder_id, &path))
+    let result = tauri::async_runtime::spawn_blocking(move || folders.read(folder_id, &path))
         .await
-        .map_err(folder_error)??;
-    Ok(tauri::ipc::Response::new(bytes))
+        .map_err(folder_error)?;
+    file_trace(
+        &desktop.root,
+        "source_file.read",
+        if result.is_ok() {
+            Status::Succeeded
+        } else {
+            Status::Rejected
+        },
+    );
+    result.map(tauri::ipc::Response::new)
+}
+
+fn file_trace(root: &Path, action: &'static str, status: Status) {
+    let level = if matches!(status, Status::Rejected) {
+        Level::Warn
+    } else {
+        Level::Debug
+    };
+    diag::record(
+        root,
+        Record::new(Domain::Files, level, Event::FileAccess)
+            .action(action)
+            .status(status),
+    );
 }
 
 #[cfg(windows)]

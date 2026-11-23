@@ -127,7 +127,8 @@ try {
     mode, draft,
     selected: await page.evaluate(key => localStorage.getItem(key), 'selected:' + workspaceKey),
     theme: await page.locator('html').getAttribute('data-theme'),
-    connections: { models, qq: qq && { app_id: qq.app_id, verified_at: qq.verified_at }, gmail },
+    connections: { models, qq: qq && { app_id: qq.app_id, verified_at: qq.verified_at,
+      private_replies: qq.private_replies ?? 'selected' }, gmail },
     instructions: mode === 'api' ? { text: instructions.text, revision: instructions.revision } : null,
   }
   assert.ok(snapshot.selected)
@@ -161,7 +162,7 @@ try {
     assert.equal(qq.enabled, false)
     assert.equal(qq.state, 'disabled')
     assert.equal(qq.reply_state, 'disabled')
-    assert.equal(qq.private_replies, 'selected')
+    assert.equal(qq.private_replies, before.connections.qq.private_replies)
     assert.deepEqual(qq.subscriptions, ['c2c'])
     assert.deepEqual(qq.scopes, [])
     assert.equal(qq.allow_images, false)
@@ -187,7 +188,7 @@ try {
     assert.equal(await textBox('AppID').inputValue(), '100000041')
     assert.equal(await page.getByLabel('AppSecret', { exact: true }).inputValue(), '')
     assert.ok(await button('启用并连接').isDisabled())
-    assert.equal(await page.getByLabel('私聊回复范围', { exact: true }).inputValue(), 'selected')
+    assert.equal(await page.getByLabel('私聊回复范围', { exact: true }).inputValue(), before.connections.qq.private_replies)
     await button('Gmail').click()
     assert.ok(await button('使用 Google 账号登录').isEnabled())
     await button('智能体').click()

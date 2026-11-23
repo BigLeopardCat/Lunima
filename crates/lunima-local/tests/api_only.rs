@@ -43,6 +43,9 @@ impl WorkspacePlugin for FixturePlugin {
         }
     }
     fn operations(&self) -> Vec<&'static str> {
+        if self.id == "qq" {
+            return vec!["inbox.recent"];
+        }
         vec!["read", "send"]
     }
     fn describe(&self, operation: &str) -> Result<Value> {
@@ -50,6 +53,7 @@ impl WorkspacePlugin for FixturePlugin {
     }
     fn is_write(&self, operation: &str, _arguments: &Value) -> Result<bool> {
         match operation {
+            "inbox.recent" if self.id == "qq" => Ok(false),
             "read" => Ok(false),
             "send" => Ok(true),
             _ => Err("unregistered fixture action".into()),
@@ -63,6 +67,14 @@ impl WorkspacePlugin for FixturePlugin {
         args: Value,
     ) -> Result<String> {
         use std::io::Write;
+        if operation == "inbox.recent" {
+            let mut calls = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(self.root.join("mailbox-calls"))?;
+            writeln!(calls, "{operation_id}")?;
+            return Ok(fs::read_to_string(self.root.join("mailbox-fixture.json"))?);
+        }
         if operation == "send" {
             let content = args["body"]["content"]
                 .as_str()
@@ -122,6 +134,23 @@ impl ChatProvider for EchoApi {
         }
         if let Ok(state) = serde_json::from_str::<Value>(&messages.last().unwrap().content) {
             let goal = state["goal"].as_str().unwrap_or_default();
+            match goal {
+                "check mailbox" | "check empty mailbox" => return mailbox_plan(goal, &state),
+                "repeat a malformed operation" => return Ok(BAD_NESTED_DESCRIBE.into()),
+                "attempt ungranted plugin" => {
+                    let plan = if state.get("decision_feedback").is_some() {
+                        json!({"action":"answer","text":"No permission for that plugin."})
+                    } else {
+                        json!({"action":"use_plugin","plugin":"independent","operation":"send","arguments":{}})
+                    };
+                    return Ok(plan.to_string());
+                }
+                "return an ordinary JSON value" => return Ok(r#"{"value":7}"#.into()),
+                "quote the plugin operation example" => {
+                    return Ok(json!({"action":"answer","text":ANGLE_PLUGIN_CALL}).to_string());
+                }
+                _ => {}
+            }
             if matches!(goal, "use both plugins" | "use independent plugin alone") {
                 assert_eq!(state["plugins"]["independent"], json!(["read", "send"]));
                 assert_eq!(
@@ -170,6 +199,33 @@ impl ChatProvider for EchoApi {
     }
 }
 
+const ANGLE_PLUGIN_CALL: &str =
+    r#"<{"action":"use_plugin","plugin":"qq","operation":"inbox.recent","arguments":{}}>"#;
+const BAD_NESTED_DESCRIBE: &str = r#"<{"action":"use_plugin","plugin":"qq","operation":{"action":"describe_plugin","plugin":"qq","operation":"inbox.recent"},"arguments":{}}>"#;
+
+fn mailbox_plan(goal: &str, state: &Value) -> Result<String> {
+    let repaired = state["decision_feedback"]["attempt"].as_u64();
+    let Some(receipt) = state["plugin_results"].get(0) else {
+        return Ok(if goal == "check mailbox" && repaired.is_none() {
+            BAD_NESTED_DESCRIBE.into()
+        } else {
+            ANGLE_PLUGIN_CALL.into()
+        });
+    };
+    if goal == "check mailbox" && repaired.is_none() {
+        return Ok(ANGLE_PLUGIN_CALL.into()); // A repeated identical read must reuse its receipt.
+    }
+    let value: Value = serde_json::from_str(
+        receipt["result"]
+            .as_str()
+            .ok_or("missing mailbox receipt")?,
+    )?;
+    let text = value["messages"][0]["text"]
+        .as_str()
+        .unwrap_or("The local mailbox is empty.");
+    Ok(json!({"action":"answer","text":text}).to_string())
+}
+
 // Reconstruct an old successful model-free reminder through the normal Core interfaces.
 struct OldReminder;
 impl Model for OldReminder {
@@ -194,7 +250,7 @@ impl Host for OldReminder {
 #[ignore = "spawned as an independent API worker by the transport test"]
 fn api_worker() -> Result<()> {
     let root = PathBuf::from(std::env::var_os("LUNIMA_API_TEST_ROOT").unwrap());
-    let plugins: Vec<Arc<dyn WorkspacePlugin>> = ["fixture", "independent"]
+    let plugins: Vec<Arc<dyn WorkspacePlugin>> = ["fixture", "independent", "qq"]
         .into_iter()
         .filter(|id| !root.join(format!("omit.{id}")).exists())
         .map(|id| {
@@ -270,6 +326,146 @@ fn wait(kernel: &mut Kernel, task: &str, state: &str) -> Result<lunima_core::Sna
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn angle_and_invalid_plugin_decisions_repair_in_existing_desktop_chats() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let _worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let conversation = Uuid::new_v4().to_string();
+    let profile = Uuid::new_v4().to_string();
+    let submit = |text, anchor: Option<&str>, coordinated| -> Result<String> {
+        let response = call(
+            root,
+            json!({"Chat":{
+                "command_id":Uuid::new_v4().to_string(),"conversation":conversation,"profile":profile,
+                "model":"api-fixture","anchor":anchor,"coordinated":coordinated,"text":text
+            }}),
+        )?;
+        Ok(response["task"]
+            .as_str()
+            .ok_or("missing fixture task")?
+            .into())
+    };
+    let first = submit("first ordinary reply", None, false)?;
+    assert_eq!(
+        wait(&mut kernel, &first, "completed")?.artifact.as_deref(),
+        Some("provider returned first ordinary reply")
+    );
+    fs::write(root.join("plugin.qq"), "mailbox-authorized")?;
+    fs::write(
+        root.join("mailbox-fixture.json"),
+        r#"{"messages":[{"text":"a verified mailbox entry"}]}"#,
+    )?;
+    let task = submit("check mailbox", Some(&first), false)?;
+    let read = wait(&mut kernel, &task, "completed")?;
+    assert_eq!(read.artifact.as_deref(), Some("a verified mailbox entry"));
+    assert_eq!(
+        read.observations
+            .iter()
+            .filter(|o| o.action.tool == "plugin.read")
+            .count(),
+        1
+    );
+    assert_eq!(
+        read.observations
+            .iter()
+            .filter(|o| o.action.tool == team::PLAN
+                && serde_json::from_str::<Value>(&o.action.input)
+                    .is_ok_and(|input| input.get("decision_feedback").is_some()))
+            .count(),
+        2
+    );
+
+    let denied = submit("attempt ungranted plugin", Some(&task), false)?;
+    assert_eq!(
+        wait(&mut kernel, &denied, "completed")?.artifact.as_deref(),
+        Some("No permission for that plugin.")
+    );
+    assert!(!root.join("sent").exists());
+    let ordinary = submit("return an ordinary JSON value", Some(&task), false)?;
+    assert_eq!(
+        wait(&mut kernel, &ordinary, "completed")?
+            .artifact
+            .as_deref(),
+        Some(r#"{"value":7}"#)
+    );
+    let example = submit("quote the plugin operation example", Some(&task), false)?;
+    assert_eq!(
+        wait(&mut kernel, &example, "completed")?
+            .artifact
+            .as_deref(),
+        Some(ANGLE_PLUGIN_CALL)
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("mailbox-calls"))?
+            .lines()
+            .count(),
+        1
+    );
+
+    fs::write(root.join("mailbox-fixture.json"), r#"{"messages":[]}"#)?;
+    let empty = submit("check empty mailbox", Some(&task), true)?;
+    assert_eq!(
+        wait(&mut kernel, &empty, "completed")?.artifact.as_deref(),
+        Some("The local mailbox is empty.")
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("mailbox-calls"))?
+            .lines()
+            .count(),
+        2
+    );
+    let invalid = submit("repeat a malformed operation", Some(&task), false)?;
+    let rejected = wait(&mut kernel, &invalid, "failed")?;
+    assert_eq!(rejected.observations.len(), 3);
+    assert!(rejected.artifact.is_none());
+    assert!(
+        rejected
+            .observations
+            .iter()
+            .all(|o| o.action.tool == team::PLAN)
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let query = serde_json::from_value(json!({"domain":"plugin","identifier":task}))?;
+        let page = serde_json::to_value(lunima_local::diagnostics::read(root, query)?)?;
+        let entries = page["entries"].as_array().unwrap();
+        let present = |name, state| {
+            entries
+                .iter()
+                .any(|entry| entry["event"] == name && entry["status"] == state)
+        };
+        if present("plugin_plan", "parse_error")
+            && present("planner_repair", "started")
+            && present("plugin_dispatch", "started")
+            && present("plugin_receipt", "succeeded")
+            && present("plugin_plan", "succeeded")
+            && entries.iter().any(|entry| {
+                entry["event"] == "plugin_plan"
+                    && entry["status"] == "ready"
+                    && entry["action"] == "inbox.recent"
+            })
+        {
+            assert!(!page.to_string().contains("a verified mailbox entry"));
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry["event"] == "plugin_dispatch"
+                        && entry["operation_id"].is_string())
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing planner or plugin trace: {page}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
 }
 
 #[test]

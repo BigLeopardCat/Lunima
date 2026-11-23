@@ -1,5 +1,6 @@
 use crate::{
     chat_attachments,
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
     sample::{FixedModel, SampleHost},
     team,
 };
@@ -9,7 +10,7 @@ use lunima_core::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 pub const TOOL: &str = "model.reply";
 pub(crate) const LEGACY_TASK: &str =
@@ -74,6 +75,16 @@ impl std::fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 pub trait ChatProvider: Send + Sync {
+    /// Request a planning decision separately from the streamed user-facing reply.
+    fn complete_plan(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+    ) -> Result<String> {
+        self.complete_in_conversation(conversation, selection, messages)
+    }
+
     /// Validate a selection without making a model request (for a new scheduled turn).
     fn validate_selection(&self, selection: &Selection) -> Result<()> {
         selection.grant().map(|_| ())
@@ -154,7 +165,7 @@ impl Model for LocalTools {
             return Err(LEGACY_TASK.into());
         }
         if task.grants.iter().any(|g| g.tool == team::PUBLISH) {
-            return team::next(task, &self.plugins);
+            return team::next(task, &self.plugins, &self.root);
         }
         if let Some(answer) = task.observations.last() {
             return Ok(Decision::Complete(answer.output.clone()));
@@ -429,22 +440,60 @@ impl Host for LocalTools {
         }
         if action.tool == team::PUBLISH {
             self.check_planner(call)?;
+            diag::record(
+                &self.root,
+                Record::new(Domain::Plugin, Level::Info, Event::PluginReceipt)
+                    .task(call.task)
+                    .operation(call.operation)
+                    .action(team::PUBLISH)
+                    .status(Status::Succeeded),
+            );
             return Ok(action.input.clone());
         }
         if matches!(
             action.tool.as_str(),
             crate::plugins::READ | crate::plugins::WRITE
         ) {
-            self.check_planner(call)?;
+            let name = crate::plugins::diagnostic_action(&self.plugins, action);
+            let entry = |level, event, status| {
+                Record::new(Domain::Plugin, level, event)
+                    .task(call.task)
+                    .operation(call.operation)
+                    .action(name)
+                    .status(status)
+            };
+            self.check_planner(call).inspect_err(|_| {
+                diag::record(
+                    &self.root,
+                    entry(Level::Warn, Event::PluginDispatch, Status::NotAuthorized),
+                );
+            })?;
             if let Some((ok, text)) = self.receipt(call.operation)? {
+                diag::record(
+                    &self.root,
+                    entry(Level::Info, Event::PluginReceipt, Status::Reused),
+                );
                 return if ok {
                     Ok(text)
                 } else {
                     Err(Rejected(text).into())
                 };
             }
-            let result = crate::plugins::execute(&self.plugins, call.operation, action);
-            return self.record_response(call.operation, result);
+            diag::record(
+                &self.root,
+                entry(Level::Info, Event::PluginDispatch, Status::Started),
+            );
+            let started = Instant::now();
+            let result = diag::with_context(call.task, Some(call.operation), || {
+                crate::plugins::execute(&self.plugins, call.operation, action)
+            });
+            let saved = self.record_response(call.operation, result);
+            let (level, status) = diagnostic_result(&saved);
+            diag::record(
+                &self.root,
+                entry(level, Event::PluginReceipt, status).elapsed(started.elapsed()),
+            );
+            return saved;
         }
         if action.tool != TOOL && action.tool != team::PLAN {
             return Err(LEGACY_TASK.into());
@@ -454,6 +503,18 @@ impl Host for LocalTools {
             .filter(|c| is_model_chat(c))
             .ok_or("缺少模型对话上下文。")?;
         if let Some((ok, text)) = self.receipt(call.operation)? {
+            diag::record(
+                &self.root,
+                Record::new(Domain::Model, Level::Info, Event::ModelResult)
+                    .task(call.task)
+                    .operation(call.operation)
+                    .action(if action.tool == team::PLAN {
+                        team::PLAN
+                    } else {
+                        TOOL
+                    })
+                    .status(Status::Reused),
+            );
             return if ok {
                 Ok(text)
             } else {
@@ -462,7 +523,7 @@ impl Host for LocalTools {
         }
         let selection: Selection = serde_json::from_str(&action.resource)?;
         let mut kernel = Kernel::session(&self.database)?;
-        let turns = kernel.history_in_context(ctx, call.task, 33)?;
+        let turns = crate::chat_history::turns(&mut kernel, ctx, call.task, 33)?;
         let memories = if turns
             .last()
             .is_some_and(|t| t.grants.iter().any(|g| g.tool == "memory.recall"))
@@ -471,13 +532,31 @@ impl Host for LocalTools {
         } else {
             Vec::new()
         };
-        let response =
+        let action_name = if action.tool == team::PLAN {
+            team::PLAN
+        } else {
+            TOOL
+        };
+        let started = Instant::now();
+        diag::record(
+            &self.root,
+            Record::new(Domain::Model, Level::Info, Event::ModelRequest)
+                .task(call.task)
+                .operation(call.operation)
+                .action(action_name)
+                .status(Status::Started),
+        );
+        let response = diag::with_context(call.task, Some(call.operation), || {
             self.messages(ctx, action, turns, &memories)
                 .and_then(|(messages, attachments)| match self.provider() {
                     Some(provider) if action.tool == TOOL => {
                         let mut last = None;
                         let mut superseded = false;
                         let mut progress = |text: &str| {
+                            if text.trim_start().starts_with(['{', '<']) {
+                                // Hold structured prefixes until the complete reply is available.
+                                return Ok(());
+                            }
                             if superseded {
                                 return Ok(());
                             }
@@ -526,11 +605,47 @@ impl Host for LocalTools {
                         }
                     }
                     Some(provider) => {
-                        provider.complete_in_conversation(&ctx.conversation, &selection, &messages)
+                        use crate::diagnostics::{self, Domain, Event, Level, Record, Status};
+                        let reply =
+                            provider.complete_plan(&ctx.conversation, &selection, &messages);
+                        diagnostics::record(
+                            &self.root,
+                            Record::new(Domain::Plugin, Level::Info, Event::PluginPlan)
+                                .task(call.task)
+                                .operation(call.operation)
+                                .action(team::PLAN)
+                                .status(if reply.is_ok() {
+                                    Status::Ready
+                                } else {
+                                    Status::Failed
+                                }),
+                        );
+                        reply
                     }
                     None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
-                });
-        self.record_response(call.operation, response)
+                })
+        });
+        let saved = self.record_response(
+            call.operation,
+            response.map(|text| {
+                if action.tool == TOOL && team::is_plugin_decision(&text) {
+                    "本轮没有可调用的插件授权。".into()
+                } else {
+                    text
+                }
+            }),
+        );
+        let (level, status) = diagnostic_result(&saved);
+        diag::record(
+            &self.root,
+            Record::new(Domain::Model, level, Event::ModelResult)
+                .task(call.task)
+                .operation(call.operation)
+                .action(action_name)
+                .status(status)
+                .elapsed(started.elapsed()),
+        );
+        saved
     }
     fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
         if matches!(self.backend, Backend::Api(_))
@@ -539,7 +654,29 @@ impl Host for LocalTools {
         {
             return Ok(Reconciliation::Unknown(LEGACY_TASK.into()));
         }
-        self.reconcile(call.operation, action)
+        let result = diag::with_context(call.task, Some(call.operation), || {
+            self.reconcile(call.operation, action)
+        });
+        if matches!(
+            action.tool.as_str(),
+            crate::plugins::READ | crate::plugins::WRITE
+        ) {
+            let (level, status) = match &result {
+                Ok(Reconciliation::Applied(_)) => (Level::Info, Status::Succeeded),
+                Ok(Reconciliation::SafeToRetry) => (Level::Info, Status::Ready),
+                Ok(Reconciliation::Unknown(_)) => (Level::Warn, Status::UnknownOutcome),
+                Err(_) => (Level::Warn, Status::Failed),
+            };
+            diag::record(
+                &self.root,
+                Record::new(Domain::Plugin, level, Event::PluginReconcile)
+                    .task(call.task)
+                    .operation(call.operation)
+                    .action(crate::plugins::diagnostic_action(&self.plugins, action))
+                    .status(status),
+            );
+        }
+        result
     }
     fn reconcile(&self, operation: &str, action: &Action) -> Result<Reconciliation> {
         if let Backend::Demo(sample) = &self.backend {
@@ -587,5 +724,13 @@ impl Host for LocalTools {
                 Reconciliation::Unknown("尚未取得模型响应回执，请核对服务商的调用记录。".into())
             }
         })
+    }
+}
+
+fn diagnostic_result(result: &Result<String>) -> (Level, Status) {
+    match result {
+        Ok(_) => (Level::Info, Status::Succeeded),
+        Err(error) if error.is::<Rejected>() => (Level::Warn, Status::Rejected),
+        Err(_) => (Level::Warn, Status::UnknownOutcome),
     }
 }

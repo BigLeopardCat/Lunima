@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { callTestExecutor } from './webview.mjs'
+import { waitForIpc, callTestExecutor } from './webview.mjs'
 
 export async function testParallel(page, workspace, closeWindow, launch, shot) {
   const button = name => page.getByRole('button', {name, exact:true})
@@ -76,7 +76,7 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     await button(second).click()
     await page.getByText(done, {exact:true}).waitFor()
     calls.get(first).release()
-    await page.waitForFunction(async task => {
+    await waitForIpc(page, async task => {
       const events = await window.__TAURI_INTERNALS__.invoke('request', {command:{Events:{task,after:0}}})
       return events.some(e => e.kind === 'observed')
     }, cancelled)
@@ -94,7 +94,7 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     await background.check()
     await page.waitForFunction(() => window.__TAURI_INTERNALS__.invoke('notification_settings'))
     await background.uncheck()
-    await page.waitForFunction(async () => !await window.__TAURI_INTERNALS__.invoke('notification_settings'))
+    await waitForIpc(page, async () => !await window.__TAURI_INTERNALS__.invoke('notification_settings'))
     await button('关闭通知').click()
     await callTestExecutor(workspace, {ScheduleFollowUp:{id:crypto.randomUUID(), due_at_ms:Date.now()+1500, profile, model:'parallel-api', text:followUp}})
     await closeWindow()

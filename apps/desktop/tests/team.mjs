@@ -1,3 +1,4 @@
+import { waitForIpc } from './webview.mjs'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -97,7 +98,7 @@ export async function testTeam(page, shot) {
     const root=await selected()
     await shot(page,'parallel-agents')
     controls.get('独立核对事项 1')()
-    await page.waitForFunction(async id=>{const t=await window.__TAURI_INTERNALS__.invoke('request',{command:{Show:{task:id}}});return t.delegates?.some(d=>d.state==='completed')},root)
+    await waitForIpc(page, async id=>{const t=await window.__TAURI_INTERNALS__.invoke('request',{command:{Show:{task:id}}});return t.delegates?.some(d=>d.state==='completed')},root)
     assert.equal((await ipc({Show:{task:root}})).state,'waiting')
     controls.get('独立核对事项 0')()
     await page.getByText('已合并两份证据：已核实 0，已核实 1',{exact:true}).waitFor()
@@ -117,7 +118,7 @@ export async function testTeam(page, shot) {
     })
     const command={ScheduleFollowUp:{id,due_at_ms:Date.now()+800,text,profile:followProfile,model:'team-fixture'}}
     await ipc(command);await ipc(command)
-    await page.waitForFunction(async text=>(await window.__TAURI_INTERNALS__.invoke('request',{command:{Inbox:{before:null}}})).some(n=>n.subject===text),text)
+    await waitForIpc(page, async text=>(await window.__TAURI_INTERNALS__.invoke('request',{command:{Inbox:{before:null}}})).some(n=>n.subject===text),text)
     await button('通知与跟进').click()
     await page.getByRole('button',{name:new RegExp('Lunima 主动跟进.*'+text)}).click()
     await page.getByText(text,{exact:true}).last().waitFor()
@@ -188,7 +189,7 @@ export async function testTeam(page, shot) {
     async function memoryTurn(text, topics = []) {
       const {task} = await ipc({Chat:{command_id:crypto.randomUUID(),conversation:crypto.randomUUID(),
         profile,model:'team-fixture',text,memory_topic:topics}})
-      await page.waitForFunction(async id => (await window.__TAURI_INTERNALS__.invoke('request',
+      await waitForIpc(page, async id => (await window.__TAURI_INTERNALS__.invoke('request',
         {command:{Show:{task:id}}})).state === 'completed',task)
       return {task, messages:calls.findLast(c => c.messages.some(message => message.content === text)).messages}
     }

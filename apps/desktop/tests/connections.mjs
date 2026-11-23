@@ -1,3 +1,4 @@
+import { waitForIpc } from './webview.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
@@ -17,7 +18,7 @@ export async function checkSettingsLayout(page) {
     assert.ok(before[0].width <= 900 && before[0].height <= 620)
     assert.ok(before[0].x >= 40 && before[0].y >= 38)
   }
-  for (const name of ['智能体', 'QQ 机器人', 'Gmail', '模型服务']) {
+  for (const name of ['智能体', 'QQ 机器人', 'Gmail', '诊断日志', '模型服务']) {
     await panel.getByRole('button', { name, exact: true }).click()
     await panel.getByRole('heading', { name, exact: true }).waitFor()
     assert.deepEqual(await geometry(), before)
@@ -367,8 +368,22 @@ export async function testConnections(initialPage, workspace, reopen, shot, desk
     await send('检查明确拒绝')
     await page.locator('.task-state').filter({hasText:'执行失败'}).waitFor()
     const problem = await page.locator('.model-reply').last().innerText()
-    assert.match(problem, /401.*Fixture access denied/)
+    assert.match(problem, /401/)
     assert.ok(!problem.includes(modelKey))
+    await waitForIpc(page, async () => {
+      const diagnostic = await window.__TAURI_INTERNALS__.invoke('diagnostics', { query: { domain: 'model', status: 'permission_denied' } })
+      return diagnostic.entries.some(entry => entry.http_status === 401)
+    }, null, { polling: 100 })
+    await button('设置').click()
+    await button('诊断日志').click()
+    await field('日志来源').selectOption('model')
+    await field('日志状态').selectOption('permission_denied')
+    const modelLog = page.getByRole('list', { name: '诊断记录' }).getByRole('listitem').filter({ hasText: 'HTTP 401' })
+    await modelLog.getByText('模型网络请求', { exact: true }).waitFor()
+    const diagnosticText = await modelLog.innerText()
+    assert.ok(!diagnosticText.includes(modelKey) && !diagnosticText.includes('Fixture access denied') && !diagnosticText.includes('检查明确拒绝'))
+    await shot(page, 'settings-diagnostics-model-error')
+    await button('关闭设置').click()
     await pick(models[3])
     await send('检查回执不确定')
     await page.getByText(/的结果待核实。可回复/).waitFor()

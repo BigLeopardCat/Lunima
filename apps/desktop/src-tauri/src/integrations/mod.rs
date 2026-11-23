@@ -7,7 +7,10 @@ mod tests;
 mod vault;
 
 use gmail::MailAccess;
-use lunima_local::Result;
+use lunima_local::{
+    Result,
+    diagnostics::{Domain, Event},
+};
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -113,6 +116,56 @@ pub enum Action {
     Disconnect {
         provider: Provider,
     },
+}
+
+impl Action {
+    pub(crate) fn diagnostic(&self) -> Option<(Domain, Event, &'static str)> {
+        let result = match self {
+            Self::Status => return None,
+            Self::SaveInstructions { .. } => {
+                (Domain::Desktop, Event::SettingsChanged, "instructions.save")
+            }
+            Self::SaveModel { .. } => (Domain::Model, Event::SettingsChanged, "model.save"),
+            Self::RemoveModel { .. } => (Domain::Model, Event::SettingsChanged, "model.remove"),
+            Self::DiscoverModels { .. } => {
+                (Domain::Model, Event::SettingsChanged, "model.discover")
+            }
+            Self::SaveQq { .. } => (Domain::Qq, Event::QqConfiguration, "qq.save"),
+            Self::InstallQq => (Domain::Qq, Event::QqConfiguration, "qq.install"),
+            Self::RemoveQq => (Domain::Qq, Event::QqConfiguration, "qq.remove"),
+            Self::VerifyQq => (Domain::Qq, Event::QqConfiguration, "qq.verify"),
+            Self::SetQqEnabled { enabled: true } => {
+                (Domain::Qq, Event::QqConfiguration, "qq.enable")
+            }
+            Self::SetQqEnabled { enabled: false } => {
+                (Domain::Qq, Event::QqConfiguration, "qq.disable")
+            }
+            Self::StageQqMedia { .. } => (Domain::Qq, Event::QqConfiguration, "media.stage"),
+            Self::RemoveQqMedia { .. } => (Domain::Qq, Event::QqConfiguration, "media.remove"),
+            Self::Cancel {
+                provider: Provider::Qq,
+            } => (Domain::Qq, Event::QqConfiguration, "qq.disable"),
+            Self::Disconnect {
+                provider: Provider::Qq,
+            } => (Domain::Qq, Event::QqConfiguration, "qq.disconnect"),
+            mail => (
+                Domain::Gmail,
+                Event::GmailResult,
+                match mail {
+                    Self::SaveGmail { .. } => "gmail.save",
+                    Self::AuthorizeGmail { .. } => "gmail.authorize",
+                    Self::Inbox => "gmail.inbox",
+                    Self::ModifyMessage { .. } => "gmail.modify",
+                    Self::PreviewMail { .. } => "gmail.preview",
+                    Self::SendMail { .. } => "gmail.send",
+                    Self::Cancel { .. } => "gmail.cancel",
+                    Self::Disconnect { .. } => "gmail.disconnect",
+                    _ => unreachable!("all other integrations were classified"),
+                },
+            ),
+        };
+        Some(result)
+    }
 }
 
 fn http() -> Result<Client> {

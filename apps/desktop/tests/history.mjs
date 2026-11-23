@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { callTestExecutor } from './webview.mjs'
+import { waitForIpc, callTestExecutor } from './webview.mjs'
 
 // Exercise whole-room actions against durable executor data through the packaged sidebar.
 export async function testHistory(page, workspace, reopen, shot) {
@@ -40,7 +40,7 @@ export async function testHistory(page, workspace, reopen, shot) {
       const result = await callTestExecutor(workspace, { Chat: {
         command_id: randomUUID(), conversation, text, profile, model: 'history-api', anchor,
       } })
-      await page.waitForFunction(async id => {
+      await waitForIpc(page, async id => {
         const task = await window.__TAURI_INTERNALS__.invoke('request', { command: { Show: { task: id } } })
         return task.state === 'completed'
       }, result.task)

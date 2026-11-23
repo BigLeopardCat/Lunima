@@ -1,6 +1,7 @@
 use fs2::FileExt;
 use lunima_local::{
     InboxEvent, Result,
+    diagnostics::{self as diag, Domain, Event, Level, Record, Status},
     protocol::{self, ClientCommand},
 };
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -127,6 +128,16 @@ pub async fn notification_settings(
                 )?;
             }
             tx.commit()?;
+            diag::record(
+                &root,
+                Record::new(Domain::Notifications, Level::Info, Event::SettingsChanged)
+                    .action("notifications.preference")
+                    .status(if enabled {
+                        Status::Ready
+                    } else {
+                        Status::Stopped
+                    }),
+            );
         }
         Ok(preference(&db)?.0)
     })
@@ -195,9 +206,25 @@ pub fn start_worker(root: PathBuf) {
                             };
                             let open = target.clone();
                             let workspace = root.clone();
-                            show(&target, &event.kind, false, move || {
+                            let result = show(&target, &event.kind, false, move || {
                                 let _ = activate(&workspace, open.clone());
-                            })
+                            });
+                            let (level, status) = if result.is_ok() {
+                                (Level::Info, Status::Succeeded)
+                            } else {
+                                (Level::Warn, Status::Failed)
+                            };
+                            diag::record(
+                                &root,
+                                Record::new(
+                                    Domain::Notifications,
+                                    level,
+                                    Event::NotificationDelivery,
+                                )
+                                .task(&event.task)
+                                .status(status),
+                            );
+                            result
                         })?;
                     }
                 }

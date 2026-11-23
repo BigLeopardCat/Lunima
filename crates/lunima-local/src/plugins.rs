@@ -69,11 +69,33 @@ struct Binding {
     revision: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 struct Invocation {
     operation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     arguments: Option<Value>,
+}
+
+pub(crate) fn diagnostic_action(plugins: &WorkspacePlugins, action: &Action) -> &'static str {
+    let fallback = if action.tool == WRITE { WRITE } else { READ };
+    let Ok(binding) = serde_json::from_str::<Binding>(&action.resource) else {
+        return fallback;
+    };
+    let Ok(invocation) = serde_json::from_str::<Invocation>(&action.input) else {
+        return fallback;
+    };
+    if invocation.arguments.is_none() {
+        return "plugin.describe";
+    }
+    plugins
+        .installed(&binding.plugin)
+        .and_then(|plugin| {
+            plugin
+                .operations()
+                .into_iter()
+                .find(|registered| *registered == invocation.operation)
+        })
+        .unwrap_or(fallback)
 }
 
 pub(crate) fn grant_enabled(
@@ -130,9 +152,19 @@ pub(crate) fn propose(
     operation: String,
     arguments: Option<Value>,
 ) -> Result<Decision> {
+    if !task.grants.iter().any(|grant| {
+        grant.tool == READ
+            && serde_json::from_str::<Binding>(&grant.resource)
+                .is_ok_and(|binding| binding.plugin == id)
+    }) {
+        return Err("本轮未授权使用该插件。".into());
+    }
     let plugin = plugins
         .installed(id)
         .ok_or_else(|| Rejected("工作区未安装此插件。".into()))?;
+    if !plugin.operations().contains(&operation.as_str()) {
+        return Err("插件未注册此操作。".into());
+    }
     let tool = match &arguments {
         Some(value) if plugin.is_write(&operation, value)? => WRITE,
         Some(_) => READ,
@@ -149,18 +181,23 @@ pub(crate) fn propose(
                 && serde_json::from_str::<Binding>(&g.resource).is_ok_and(|b| b.plugin == id)
         })
         .ok_or("本轮未授权使用该插件。")?;
-    let action = Action {
-        tool: tool.into(),
-        resource: grant.resource.clone(),
-        input: serde_json::to_string(&Invocation {
-            operation,
-            arguments,
-        })?,
+    let invocation = Invocation {
+        operation,
+        arguments,
     };
-    if tool == WRITE && task.observations.iter().any(|obs| obs.action == action) {
+    if task.observations.iter().any(|obs| {
+        obs.action.tool == tool
+            && obs.action.resource == grant.resource
+            && serde_json::from_str::<Invocation>(&obs.action.input)
+                .is_ok_and(|previous| previous == invocation)
+    }) {
         return Err("此操作已有成功回执，请勿重复执行。".into());
     }
-    Ok(Decision::Act(action))
+    Ok(Decision::Act(Action {
+        tool: tool.into(),
+        resource: grant.resource.clone(),
+        input: serde_json::to_string(&invocation)?,
+    }))
 }
 
 pub(crate) fn execute(

@@ -9,6 +9,7 @@ use crate::integrations::{
 };
 use lunima_local::{
     Result,
+    diagnostics::{self as diag, Domain, Event as DiagnosticEvent, Level, Record, Status},
     executor::{ExternalChats, ExternalConversation},
 };
 use lunima_qq_plugin::{
@@ -46,12 +47,21 @@ fn current(vault: &Vault) -> Result<Option<Config>> {
 }
 
 pub(super) fn run(root: &Path, chats: ExternalChats) {
+    let mut recorded_failure = false;
     loop {
         if let Ok((store, vault)) =
             Store::open(root).and_then(|store| Ok((store, Vault::open(root)?)))
             && store.recover_dispatches().is_ok()
         {
             relay(root, &store, &vault, &chats);
+        }
+        if !recorded_failure {
+            diag::record(
+                root,
+                Record::new(Domain::Qq, Level::Warn, DiagnosticEvent::QqGateway)
+                    .status(Status::Unavailable),
+            );
+            recorded_failure = true;
         }
         thread::sleep(Duration::from_secs(2));
     }
@@ -62,6 +72,7 @@ fn relay(root: &Path, store: &Store, vault: &Vault, chats: &ExternalChats) {
     let mut workers = Workers::default();
     let mut cleaned_epoch = None;
     let mut last_upload_cleanup = None;
+    let mut last_failed_epoch = None;
     loop {
         let desired = match current(vault) {
             Ok(config) => config,
@@ -91,6 +102,14 @@ fn relay(root: &Path, store: &Store, vault: &Vault, chats: &ExternalChats) {
             match spawn_gateway(root, store, config) {
                 Ok(started) => gateway = Some(started),
                 Err(_) => {
+                    if last_failed_epoch != Some(epoch) {
+                        diag::record(
+                            root,
+                            Record::new(Domain::Qq, Level::Warn, DiagnosticEvent::QqGateway)
+                                .status(Status::Failed),
+                        );
+                        last_failed_epoch = Some(epoch);
+                    }
                     let _ = store.set_status(epoch, "error", Some("无法启动 QQ 连接。"));
                     thread::sleep(Duration::from_secs(2));
                 }
@@ -158,6 +177,7 @@ fn spawn_gateway(root: &Path, store: &Store, config: &Config) -> Result<Gateway>
     let root = root.to_path_buf();
     let task_client = client.clone();
     let task_active = active.clone();
+    let correlation = Uuid::new_v4();
     let thread = thread::Builder::new()
         .name("lunima-qq-gateway".into())
         .spawn(move || {
@@ -176,20 +196,35 @@ fn spawn_gateway(root: &Path, store: &Store, config: &Config) -> Result<Gateway>
                     },
                     |status| {
                         if task_active.load(Ordering::Relaxed) {
-                            let (state, detail) = match status {
-                                GatewayStatus::Connecting => ("connecting", None),
-                                GatewayStatus::Ready | GatewayStatus::Resumed => {
-                                    ("connected", None)
+                            let (state, detail, outcome) = match status {
+                                GatewayStatus::Connecting => {
+                                    ("connecting", None, Status::Connecting)
                                 }
-                                GatewayStatus::Reconnecting { .. } => {
-                                    ("reconnecting", Some("正在重新连接 QQ 网关。"))
-                                }
+                                GatewayStatus::Ready => ("connected", None, Status::Connected),
+                                GatewayStatus::Resumed => ("connected", None, Status::Resumed),
+                                GatewayStatus::Reconnecting { .. } => (
+                                    "reconnecting",
+                                    Some("正在重新连接 QQ 网关。"),
+                                    Status::Reconnecting,
+                                ),
                             };
+                            diag::record(
+                                &root,
+                                Record::new(Domain::Qq, Level::Info, DiagnosticEvent::QqGateway)
+                                    .correlation(correlation)
+                                    .status(outcome),
+                            );
                             let _ = store.set_status(epoch, state, detail);
                         }
                     },
                     |event| {
                         accept(&root, &vault, &store, epoch, &event).map_err(|_| {
+                            diag::record(
+                                &root,
+                                Record::new(Domain::Qq, Level::Warn, DiagnosticEvent::QqInbound)
+                                    .correlation(correlation)
+                                    .status(Status::Failed),
+                            );
                             QqError::Host("Unable to record the QQ event locally".into())
                         })
                     },
@@ -201,9 +236,18 @@ fn spawn_gateway(root: &Path, store: &Store, config: &Config) -> Result<Gateway>
                 )?;
                 Ok(())
             };
-            if let Err(error) = run()
+            let result = run();
+            if let Err(error) = &result
                 && task_active.load(Ordering::Relaxed)
             {
+                let mut entry = Record::new(Domain::Qq, Level::Warn, DiagnosticEvent::QqGateway)
+                    .correlation(correlation);
+                if let Some(error) = error.downcast_ref::<QqError>() {
+                    entry = qq_failure(entry, error);
+                } else {
+                    entry = entry.status(Status::Failed);
+                }
+                diag::record(&root, entry);
                 let detail = match error.downcast_ref::<QqError>() {
                     Some(QqError::Rejected { .. } | QqError::GatewayClosed(_)) => {
                         "QQ 未接受此次连接，请检查机器人的事件订阅和权限。"
@@ -213,6 +257,13 @@ fn spawn_gateway(root: &Path, store: &Store, config: &Config) -> Result<Gateway>
                 if let Ok(store) = Store::open(&root) {
                     let _ = store.set_status(epoch, "error", Some(detail));
                 }
+            } else {
+                diag::record(
+                    &root,
+                    Record::new(Domain::Qq, Level::Info, DiagnosticEvent::QqGateway)
+                        .correlation(correlation)
+                        .status(Status::Stopped),
+                );
             }
         })?;
     Ok(Gateway {
@@ -263,6 +314,12 @@ pub(super) fn accept(
         )
     {
         if private {
+            diag::record(
+                root,
+                Record::new(Domain::Qq, Level::Warn, DiagnosticEvent::QqInbound)
+                    .action("qq.private_message")
+                    .status(Status::Malformed),
+            );
             return store.private_event(epoch, "malformed");
         }
         return record_event(store, &config, event);
@@ -309,7 +366,7 @@ pub(super) fn accept(
     } else {
         REPLY_WINDOW
     };
-    store.observe(Incoming {
+    let (job, state) = store.observe(Incoming {
         app: &config.app_id,
         scope: &scope,
         message: &message.message_id,
@@ -319,7 +376,40 @@ pub(super) fn accept(
         media: media.as_deref(),
         expires_at: now() + window,
         ignored_reason: ignored_reason.unwrap_or("unsupported_message"),
-    })
+    })?;
+    let status = match state {
+        "queued" => Status::Queued,
+        "duplicate" => Status::Duplicate,
+        "queue_full" => Status::QueueFull,
+        "scope_denied" => Status::NotAuthorized,
+        "model_required" => Status::ModelRequired,
+        "model_unavailable" => Status::ModelUnavailable,
+        _ => Status::Ignored,
+    };
+    let level = match status {
+        Status::Queued => Level::Info,
+        Status::QueueFull | Status::ModelUnavailable => Level::Warn,
+        _ => Level::Debug,
+    };
+    let mut entry = Record::new(Domain::Qq, level, DiagnosticEvent::QqInbound)
+        .action(scope.kind.key())
+        .status(status);
+    if let Some(job) = job {
+        entry = entry.qq_job(job);
+    }
+    diag::record(root, entry);
+    Ok(())
+}
+
+fn qq_failure(entry: Record, error: &QqError) -> Record {
+    match error {
+        QqError::Rejected { status, .. } => entry.status(diag::http_status(*status)).http(*status),
+        QqError::InvalidInput(_) => entry.status(Status::InvalidInput),
+        QqError::UnknownOutcome { .. } => entry.status(Status::UnknownOutcome),
+        QqError::GatewayClosed(4004 | 4013 | 4014) => entry.status(Status::NotAuthorized),
+        QqError::GatewayClosed(_) | QqError::Unavailable(_) => entry.status(Status::Unavailable),
+        QqError::Host(_) => entry.status(Status::Failed),
+    }
 }
 
 fn record_event(store: &Store, config: &Config, event: &Event) -> Result<()> {
@@ -426,7 +516,7 @@ fn advance(
         if job.media.is_some() {
             return spawn_media(root, chats, gateway.epoch, job, workers);
         }
-        return submit(store, &config, &chat, &job, &[]);
+        return submit(root, store, &config, &chat, &job, &[]);
     };
     let snapshot = chat.snapshot(task)?;
     match snapshot.state.as_str() {
@@ -518,10 +608,11 @@ fn fetch_and_submit(root: &Path, chats: &ExternalChats, epoch: Uuid, job: &Job) 
             attachments.push(reference.id);
         }
     }
-    submit(&Store::open(root)?, &config, &chat, job, &attachments)
+    submit(root, &Store::open(root)?, &config, &chat, job, &attachments)
 }
 
 fn submit(
+    root: &Path,
     store: &Store,
     config: &Config,
     chat: &ExternalConversation,
@@ -536,7 +627,16 @@ fn submit(
     } else {
         chat.submit_with_attachments(&command, text, &selection, ids)?
     };
-    store.submitted(job.number, &task)
+    store.submitted(job.number, &task)?;
+    diag::record(
+        root,
+        Record::new(Domain::Qq, Level::Info, DiagnosticEvent::QqInbound)
+            .action("chat.submit")
+            .qq_job(job.number)
+            .task(&task)
+            .status(Status::Queued),
+    );
+    Ok(())
 }
 
 fn command_id(job: &Job) -> String {
@@ -600,17 +700,32 @@ fn dispatch(
 ) -> Result<()> {
     let store = Store::open(root)?;
     let vault = Vault::open(root)?;
+    let entry = |level, status| {
+        let row = Record::new(Domain::Qq, level, DiagnosticEvent::QqDelivery)
+            .action("qq.passive_reply")
+            .qq_job(job.number)
+            .status(status);
+        if let Some(task) = &job.task {
+            row.task(task)
+        } else {
+            row
+        }
+    };
     loop {
         let _permission = permission_lock(root, false)?;
         if now() >= job.expires_at {
+            diag::record(root, entry(Level::Warn, Status::Expired));
             return store.finish(job.number, "expired");
         }
         if permitted(&vault, epoch, job)?.is_none() {
+            diag::record(root, entry(Level::Info, Status::NotAuthorized));
             return store.finish(job.number, "revoked");
         }
         let Some(part) = store.claim_part(job.number)? else {
             return store.finish(job.number, "sent");
         };
+        diag::record(root, entry(Level::Debug, Status::Started));
+        let started = Instant::now();
         let reply = QqReply::Message {
             id: job.message.clone(),
             sequence: part.sequence,
@@ -618,6 +733,12 @@ fn dispatch(
         let result = send(&job.scope.target(), &part.content, reply);
         let (state, receipt) = delivery_status(&result);
         store.finish_part(job.number, part.sequence, state, receipt)?;
+        let audit = match &result {
+            Ok(_) if receipt.is_some() => entry(Level::Info, Status::Succeeded),
+            Ok(_) => entry(Level::Warn, Status::UnknownOutcome),
+            Err(error) => qq_failure(entry(Level::Warn, Status::Failed), error),
+        };
+        diag::record(root, audit.elapsed(started.elapsed()));
         if state == "sent" {
             // Retention of a reply excerpt must not change the provider's durable receipt.
             let _ = super::mailbox::record_sent_part(

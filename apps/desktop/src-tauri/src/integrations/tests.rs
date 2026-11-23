@@ -13,7 +13,7 @@ pub(super) fn service(answer: &str) -> (String, thread::JoinHandle<Captured>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let answer = answer.to_owned();
-    let received = thread::spawn(move || exchange(&listener, &answer));
+    let received = thread::spawn(move || exchange(&listener, "200 OK", &answer));
     (url, received)
 }
 
@@ -23,11 +23,22 @@ pub(super) fn services<const N: usize>(
 ) -> (String, thread::JoinHandle<[Captured; N]>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let worker = thread::spawn(move || answers.map(|answer| exchange(&listener, answer)));
+    let worker = thread::spawn(move || answers.map(|answer| exchange(&listener, "200 OK", answer)));
     (url, worker)
 }
 
-fn exchange(listener: &TcpListener, answer: &str) -> Captured {
+#[cfg(windows)]
+pub(super) fn responses<const N: usize>(
+    replies: [(&'static str, &'static str); N],
+) -> (String, thread::JoinHandle<[Captured; N]>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let worker =
+        thread::spawn(move || replies.map(|(status, answer)| exchange(&listener, status, answer)));
+    (url, worker)
+}
+
+fn exchange(listener: &TcpListener, status: &str, answer: &str) -> Captured {
     let mut stream = accept(listener);
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -53,7 +64,7 @@ fn exchange(listener: &TcpListener, answer: &str) -> Captured {
     }
     let mut body = vec![0; len];
     reader.read_exact(&mut body).unwrap();
-    write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",answer.len()).unwrap();
+    write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",answer.len()).unwrap();
     (
         route.trim().into(),
         auth,

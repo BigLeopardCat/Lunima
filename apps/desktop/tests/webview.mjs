@@ -6,6 +6,15 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 
+// Await the result of each IPC round trip before polling its value again.
+export async function waitForIpc(page, check, argument) {
+  const deadline = Date.now() + 15000
+  while (!await page.evaluate(check, argument)) {
+    if (Date.now() >= deadline) throw Error('Timed out waiting for the desktop IPC condition')
+    await sleep(40)
+  }
+}
+
 export function testWindow(binary, directory, workspace, onError = () => {}) {
   let app, browser
   async function launch() {

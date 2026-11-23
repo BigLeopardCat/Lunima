@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Cpu, Mail, MessagesSquare, Search, SlidersHorizontal, Users, X } from 'lucide-react'
+import { Activity, Cpu, Mail, MessagesSquare, Search, SlidersHorizontal, Users, X } from 'lucide-react'
 import AgentSettings from './AgentSettings'
+import DiagnosticSettings from './DiagnosticSettings'
 import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type SettingsTab } from './integrationClient'
 import ModelSettings from './ModelSettings'
 import Modal from './Modal'
@@ -17,6 +18,7 @@ const categories = [
   { id: 'collaboration', name: '本轮协作', short: '协作', group: '对话', keywords: '权限 委派 对话 授权 后续 跟进', icon: Users },
   { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret 插件 事件 订阅 权限', icon: MessagesSquare },
   { id: 'gmail', name: 'Gmail', short: 'Gmail', group: '集成', keywords: 'Google 邮箱 邮件 OAuth', icon: Mail },
+  { id: 'diagnostics', name: '诊断日志', short: '日志', group: '应用', keywords: '问题排查 工具 关联编号 回执 级别 diagnostic log', icon: Activity },
 ] as const
 
 export default function ConnectionSettings({ close, initialTab, changed, collaboration, setCollaboration, canCollaborate, conversationName, peerRooms }: {
@@ -91,7 +93,7 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
         value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => {
           if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy && matches[0]) select(matches[0].id)
         }}/></label>
-      <nav className="settings-nav" aria-label="设置分类">{(['对话', '集成'] as const).map(group => {
+      <nav className="settings-nav" aria-label="设置分类">{(['对话', '集成', '应用'] as const).map(group => {
         const items = matches.filter(item => item.group === group)
         return items.length > 0 && <div key={group}><h3>{group}</h3>{items.map(item =>
           <button key={item.id} type="button" disabled={busy} aria-label={item.name} title={item.name} aria-current={tab === item.id ? 'page' : undefined}
@@ -170,6 +172,9 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
                   setDraft(emptyMail); setNotice('Gmail 已确认发送，邮件编号 ' + receipt.id)
                 })}>确认发送</button><button disabled={busy} onClick={() => setPreview(null)}>返回编辑</button></div></section>}
           </div>}
+        </section>
+        <section hidden={tab !== 'diagnostics'} aria-label="诊断日志设置">
+          <DiagnosticSettings active={tab === 'diagnostics'}/>
         </section>
         {busy && pending.current && <button className="stop-connection" onClick={stop}>停止等待</button>}
         {(error || notice) && <p className={'connection-feedback' + (tab === 'qq' ? ' qq-feedback' : '')} role={error ? 'alert' : 'status'}>{error || notice}</p>}

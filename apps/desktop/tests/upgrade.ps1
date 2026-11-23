@@ -173,8 +173,12 @@ try {
     $first = Start-Process -WindowStyle Hidden -FilePath $old -ArgumentList "/S /NS /D=$destination" -PassThru -Wait
     if ($first.ExitCode -ne 0 -or !(Test-Path -LiteralPath $binary)) { throw 'The old version did not install.' }
     $previousVersion = (Get-ItemProperty -LiteralPath $registration).DisplayVersion
-    & node $probe seed $binary $directory
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create old-version data.' }
+    # The old executor intentionally outlives the seed process. Wait for node by
+    # PID so redirected PowerShell output cannot keep the upgrade waiting for it.
+    $seedProcess = Start-Process -WindowStyle Hidden -FilePath (Get-Command node).Source -ArgumentList @(
+        ('"' + $probe + '"'), 'seed', ('"' + $binary + '"'), ('"' + $directory + '"')
+    ) -PassThru
+    if (!$seedProcess.WaitForExit(90000) -or $seedProcess.ExitCode -ne 0) { throw 'Could not create old-version data.' }
     $endpointFile = Join-Path $directory 'workspace/endpoint.json'
     $previousPid = (Get-Content -LiteralPath $endpointFile -Raw | ConvertFrom-Json).pid
     $candidate = Get-Process -Id $previousPid

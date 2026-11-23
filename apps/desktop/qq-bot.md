@@ -49,6 +49,14 @@ cargo test --locked -p lunima-desktop integrations::qq
 npm --prefix apps/desktop run test:desktop
 ```
 
+To reproduce the QQ inbox query in WebView2, build the test worker and point the following script at the desktop executable. It delivers a synthetic private message through the QQ event handler, sends two ordinary chat turns through a loopback HTTP model, and checks the plugin receipt for each turn. The second response exercises a malformed model decision. The script writes the chat screenshot to `target/qq-inbox-qa`.
+
+```powershell
+$fixture = cargo test --locked -p lunima-desktop --bin lunima-desktop --no-run --message-format=json |
+    ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable } | Select-Object -Last 1 -ExpandProperty executable
+node apps/desktop/tests/qq-inbox-chat.mjs target/debug/lunima-desktop.exe $fixture target/qq-inbox-qa
+```
+
 The protocol tests exercise the HTTP wire format, TLS uploads, signature verification, WebSocket resumption, and unknown write outcomes. The desktop bridge test runs a real executor and model adapter against local model and QQ endpoints and checks replies to the first private message, a follow-up, and a different contact. It checks the outgoing recipient, original message ID, sequence, and duplicate delivery. The local inbox test queries a received message through a regular desktop conversation while the QQ reply model is unconfigured. The WebView2 tests use disposable workspaces. Live platform acceptance requires an enabled Tencent application, its grants, and a message from a QQ test account.
 
 The Windows installer regression closes the old window while leaving its executor running, then performs an in-place upgrade. It checks that the upgraded app opens a fresh executor and restores the existing QQ settings and workspace data. [Installer upgrade test](../../CONTRIBUTING.md#windows-desktop-and-installer)

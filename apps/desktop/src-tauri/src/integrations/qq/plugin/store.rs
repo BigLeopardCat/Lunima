@@ -288,7 +288,7 @@ impl Store {
 
     /// Durable acceptance precedes the gateway's resume cursor. Unapproved events
     /// retain only the address for local discovery. Approval never replays them.
-    pub fn observe(&self, incoming: Incoming<'_>) -> Result<()> {
+    pub fn observe(&self, incoming: Incoming<'_>) -> Result<(Option<i64>, &'static str)> {
         let Incoming {
             app,
             scope,
@@ -338,25 +338,26 @@ impl Store {
             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(app,kind,target,event_key) DO NOTHING",
             params![app,scope.kind.key(),scope.id,event_key.as_slice(),queued.then_some(message),epoch,
                 text.filter(|_|queued),media.filter(|_|queued),expires_at,state])?;
+        let job = (recorded != 0).then(|| tx.last_insert_rowid());
         if recorded != 0
             && let Some(archive_text) = archive_text
         {
             super::mailbox::record(&tx, app, scope, event_key.as_slice(), archive_text, now())?;
         }
+        let diagnostic = if recorded == 0 {
+            "duplicate"
+        } else if queued {
+            "queued"
+        } else if state == "overflow" {
+            "queue_full"
+        } else {
+            ignored_reason
+        };
         if scope.kind == Kind::C2c {
-            let diagnostic = if recorded == 0 {
-                "duplicate"
-            } else if queued {
-                "queued"
-            } else if state == "overflow" {
-                "queue_full"
-            } else {
-                ignored_reason
-            };
             write_private_event(&tx, &epoch, diagnostic)?;
         }
         tx.commit()?;
-        Ok(())
+        Ok((job, diagnostic))
     }
 
     fn jobs(&self, query: &str, epoch: Uuid) -> Result<Vec<Job>> {

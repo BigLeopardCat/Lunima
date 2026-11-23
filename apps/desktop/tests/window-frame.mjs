@@ -31,6 +31,7 @@ async function exercise(binary, label) {
     const before = await viewport()
     const chrome = await page.locator('.window-bar').evaluate(el => ({ titleHeight: el.getBoundingClientRect().height,
       railWidth: document.querySelector('.activity-bar').getBoundingClientRect().width,
+      listWidth: document.querySelector('#conversation-list').getBoundingClientRect().width,
       firstButton: el.querySelector('button')?.getAttribute('aria-label') }))
     const screenshot = path.resolve(reportDir, label + '.png')
     const native = JSON.parse(powershell(frameProbe, desktop.process.pid, '-Screenshot', screenshot, '-Resize'))
@@ -60,7 +61,7 @@ const report = { baseline, candidate }
 await writeFile(path.join(reportDir, 'comparison.json'), JSON.stringify(report, null, 2))
 assert.equal(candidate.windows, baseline.windows)
 assert.equal(candidate.frame.dpi, baseline.frame.dpi)
-assert.deepEqual(candidate.chrome, { titleHeight: 32, railWidth: 42, firstButton: '会话列表' })
+assert.deepEqual(candidate.chrome, { titleHeight: 32, railWidth: 42, listWidth: 218, firstButton: '会话列表' })
 if (!candidate.frame.borderAttribute.startsWith('unavailable')) assert.equal(candidate.frame.borderAttribute, '0xFFFFFFFE')
 const edgeColors = {}
 for (const side of ['left', 'right', 'bottom']) {

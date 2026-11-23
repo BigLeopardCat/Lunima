@@ -12,7 +12,7 @@
 .settings-search { display: flex; align-items: center; gap: 8px; padding: 6px 11px; margin: 12px 0 16px; border: 1px solid color-mix(in srgb, var(--muted) 24%, transparent); border-radius: 20px; color: var(--muted); }
 .settings-search:focus-within { border-color: var(--muted); }
 .settings-search input { min-width: 0; width: 100%; border: 0; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: 13px; }
-.settings-nav { display: flex; flex-direction: column; gap: 16px; }
+.settings-nav { min-height: 0; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; scrollbar-width: thin; }
 .settings-nav h3 { margin: 5px 9px; color: var(--muted); font-size: 12px; font-weight: 550; }
 .settings-nav button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; text-align: left; }
 .settings-nav button[aria-current=page] { color: var(--ink); background: var(--selected); }
@@ -100,6 +100,24 @@
 .inbox-list li { display: grid; gap: 3px; border-bottom: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; }
 .connection-tools form, .mail-preview { margin-top: 15px; }
 .mail-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.diagnostic-help { margin: 5px 0 12px; color: var(--muted); font-size: 13px; }
+.diagnostic-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.settings-content .diagnostic-search { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; gap: 7px; margin: 8px 0 12px; }
+.diagnostic-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.diagnostic-toolbar p, .diagnostic-empty { color: var(--muted); font-size: 13px; }
+.diagnostic-empty { border-top: 1px solid var(--line); padding-top: 12px; }
+.diagnostic-list { list-style: none; margin: 0; padding: 0; }
+.diagnostic-row { display: grid; gap: 4px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.diagnostic-row-title, .diagnostic-row-meta, .diagnostic-ids { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; }
+.diagnostic-row-title time { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.diagnostic-origin { color: var(--accent); font-size: 12px; }
+.diagnostic-row-meta, .diagnostic-ids button { color: var(--muted); font-size: 12px; }
+.diagnostic-level.warn { color: var(--warning); }
+.diagnostic-level.error { color: var(--destructive); }
+.diagnostic-ids button { max-width: 100%; padding: 0; border: 0; background: transparent; text-align: left; }
+.diagnostic-ids button:hover:enabled { background: transparent; }
+.diagnostic-ids button code { font-size: 11px; }
+.diagnostic-more { margin-top: 10px; }
 @media (max-width: 640px) {
   .connections { width: calc(100vw - 16px); height: calc(100dvh - 24px); border-radius: 13px; }
   .connections[open] { grid-template-columns: 83px minmax(0, 1fr); }
@@ -117,4 +135,6 @@
   .settings-content .field-help { margin-bottom: 18px; }
   .qq-fields { grid-template-columns: minmax(0, 1fr); }
   .qq-source-entry button { justify-self: start; }
+  .settings-content .diagnostic-search { grid-template-columns: minmax(0, 1fr) auto; }
+  .settings-content .diagnostic-search button:last-child:nth-child(3) { grid-column: 2; }
 }

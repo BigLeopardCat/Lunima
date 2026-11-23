@@ -22,6 +22,33 @@ use uuid::Uuid;
 const TEXT: &str = "这个工作区实际收到的 QQ 文本，编号 F3B6。";
 const DENIED: &str = "这条来源未授权的历史消息不可读取。";
 
+#[test]
+#[ignore = "loopback Chat Completions and WebView2 fixture"]
+fn mailbox_http_fixture() -> Result<()> {
+    let root = PathBuf::from(
+        std::env::var_os("LUNIMA_TEST_QQ_MAILBOX_WORKSPACE")
+            .ok_or("missing mailbox fixture path")?,
+    );
+    let vault = Vault::open(&root)?;
+    let config = config();
+    vault.save(CONFIG, &config)?;
+    let store = Store::open(&root)?;
+    relay::accept(
+        &root,
+        &vault,
+        &store,
+        config.epoch,
+        &direct("http-fixture", "authorized-sender", TEXT),
+    )?;
+    serve_desktop_with(
+        &root,
+        2,
+        Arc::new(crate::integrations::models::Provider::new(root.clone())?),
+        vec![Arc::new(QqOperations::new(root.clone()))],
+        |_| Ok(()),
+    )
+}
+
 fn config() -> Config {
     Config {
         app_id: "123".into(),
@@ -206,12 +233,61 @@ fn qq_ingress_can_be_read_by_the_desktop_owner_without_a_qq_reply_model() -> Res
                     .iter()
                     .any(|o| o["action"]["tool"] == "plugin.read")
             );
+            assert_mailbox_diagnostics(root, task)?;
             return Ok(());
         }
         if snapshot["state"] == "failed" || Instant::now() >= deadline {
             return Err(format!("QQ mailbox desktop turn did not complete: {snapshot}").into());
         }
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn assert_mailbox_diagnostics(root: &Path, task: &str) -> Result<()> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let query = serde_json::from_value(json!({"identifier":task}))?;
+        if let Ok(page) = diag::read(root, query) {
+            let page = serde_json::to_value(page)?;
+            let entries = page["entries"].as_array().unwrap();
+            if let Some(receipt) = entries.iter().find(|entry| {
+                entry["event"] == "plugin_receipt"
+                    && entry["action"] == "inbox.recent"
+                    && entry["status"] == "succeeded"
+            }) {
+                let operation = &receipt["operation_id"];
+                assert!(operation.as_str().is_some());
+                assert!(
+                    entries
+                        .iter()
+                        .any(|entry| entry["event"] == "plugin_dispatch"
+                            && entry["action"] == "inbox.recent"
+                            && entry["operation_id"] == *operation)
+                );
+                assert!(
+                    entries
+                        .iter()
+                        .any(|entry| entry["event"] == "qq_inbox_query"
+                            && entry["operation_id"] == *operation
+                            && entry["count"] == 1)
+                );
+                let encoded = page.to_string();
+                for private in [
+                    TEXT,
+                    DENIED,
+                    "QQ 最近收到什么消息？",
+                    "authorized-sender",
+                    "qq-mailbox-fixture-secret",
+                ] {
+                    assert!(!encoded.contains(private));
+                }
+                return Ok(());
+            }
+        }
+        if Instant::now() >= until {
+            return Err("QQ inbox operation diagnostics did not persist".into());
+        }
+        thread::sleep(Duration::from_millis(25));
     }
 }
 

@@ -2,6 +2,8 @@
 mod attachment_reader;
 pub mod chat;
 mod chat_attachments;
+mod chat_history;
+pub mod diagnostics;
 pub mod executor;
 mod legacy;
 pub mod plugins;
