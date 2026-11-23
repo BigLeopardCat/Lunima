@@ -2,7 +2,8 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Bell, ChevronRight, MessageSquare, MessagesSquare, Settings, SquarePen } from 'lucide-react'
 import WindowBar from './WindowBar'
 import ConversationSearch from './ConversationSearch'
-import { chatRoom, labels, modelForTurn, question, request, source, title, type Command, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary } from './client'
+import { chatRoom, labels, modelForTurn, request, source, title, type Command, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary } from './client'
+import { inputAddress, routeMessage } from './conversationInput'
 import Composer from './Composer'
 import { Conversation, type Actions } from './Conversation'
 import type { DocumentData } from './DocumentView'
@@ -15,12 +16,13 @@ import { emptyDraft, stageChatAttachment, withAttachments, type Draft } from './
 const DocumentView = lazy(() => import('./DocumentView'))
 const ConnectionSettings = lazy(() => import('./ConnectionSettings'))
 const ActivityCenter = lazy(() => import('./ActivityCenter'))
-const normalize = (value: string) => value.trim().replace(/[，。！？、？\s,.!?]/gu, '')
 
 export default function App() {
   const work = useWorkspace()
   const task = work.selected
-  const openInput = task?.state === 'waiting' ? task.input_requests?.find(r => r.state === 'pending') : undefined
+  const originalModel = modelForTurn(task)
+  const archived = Boolean(task && (work.info?.supports_chat === false || !chatRoom(task) || !originalModel))
+  const openInput = !archived && task?.state === 'waiting' ? task.input_requests?.find(r => r.state === 'pending') : undefined
   const [rail, setRail] = useState(() => window.innerWidth >= 720)
   const [searching, setSearching] = useState(false)
   const [settings, setSettings] = useState<SettingsTab | null>(null)
@@ -28,6 +30,7 @@ export default function App() {
   const [profiles, setProfiles] = useState<ModelProfile[]>([])
   const [preferences, setPreferences] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState('')
+  const [feedback, setFeedback] = useState('')
   const [busy, setBusy] = useState(false)
   const [doc, setDoc] = useState<DocumentData | null>(null)
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>())
@@ -41,21 +44,24 @@ export default function App() {
   activeId.current = work.id
   const room = chatRoom(task)
   const waitingForPeers = task?.state === 'waiting' && task.delegates?.some(d => ['accepted', 'running', 'waiting'].includes(d.state))
-  const generating = Boolean(room && (task?.state === 'accepted' || task?.state === 'running' || waitingForPeers))
-  const supportsSteering = Boolean(work.info?.supports_steering)
-  const appending = supportsSteering && generating && !openInput
+  const generating = task?.state === 'accepted' || task?.state === 'running' || Boolean(waitingForPeers)
   const store = work.info ? 'models:' + work.info.workspace : null
   const scope = room ?? chatRoom(work.tasks.find(row => row.id === work.id)) ?? work.id ?? 'new'
   const draft = drafts.get(scope) ?? emptyDraft
-  const expiredInstruction = Boolean(draft.steeringTask && (!appending || draft.steeringTask !== task?.id))
   const taskVersion = task ? Math.max(task.version, acknowledged[task.id]?.at(-1)?.version ?? 0) : 0
+  const address = inputAddress(task, taskVersion)
+  const expired = draft.address !== undefined && draft.address !== address
   const loading = Boolean(work.id && !task)
-  const previousModel = modelForTurn(work.turns.at(-1))
-  const preference = preferences[scope] ?? (previousModel && JSON.stringify([previousModel.profile, previousModel.model])) ?? 'fixed'
-  const activeProfile = work.info?.supports_chat
-    ? profiles.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
-  const selectedModel = activeProfile ? preference : 'fixed'
+  const available = work.info?.supports_chat ? profiles.filter(p => p.models.length > 0) : []
+  const originalChoice = originalModel && JSON.stringify([originalModel.profile, originalModel.model])
+  const pinned = preferences[scope]
+  const defaultChoice = available[0] && JSON.stringify([available[0].id, available[0].models[0]])
+  // A new draft can adopt a configured default. Existing conversations keep their known provider.
+  const preference = generating && originalChoice ? originalChoice : pinned && pinned !== 'fixed' ? pinned :
+    originalChoice ?? (!task ? defaultChoice : undefined)
+  const activeProfile = !archived ? available.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
   const modelId = activeProfile?.models.find(m => JSON.stringify([activeProfile.id, m]) === preference)
+  const selectedModel = activeProfile && modelId ? JSON.stringify([activeProfile.id, modelId]) : ''
   const rooms = useMemo(() => {
     const entries = new Map<string, Summary>()
     for (const row of work.tasks) {
@@ -114,20 +120,16 @@ export default function App() {
   useEffect(() => {
     if (follow.current && thread.current) thread.current.scrollTop = thread.current.scrollHeight
   }, [task?.id, task?.cursor, acknowledged])
-  useEffect(() => {
-    if (doc?.approval && task && (task.version !== doc.approval.version ||
-      task.delivery?.id !== doc.approval.id || task.delivery.state !== 'pending')) setDoc(null)
-  }, [task, doc])
   function choose(id: string | null) {
-    setDoc(null); setNotice(''); follow.current = true
+    setDoc(null); setNotice(''); setFeedback(''); follow.current = true
     work.select(id)
     if (window.innerWidth < 720) setRail(false)
   }
-  async function mutate<Result extends { task: string }>(key: string, make: (id: string) => Command | Promise<Command>,
+  async function mutate<Result extends { task: string } | Snapshot>(key: string, make: (id: string) => Command | Promise<Command>,
     submitted = false, received?: (result: Result) => void) {
     if (mutating.current) return false
     mutating.current = true
-    setBusy(true); setNotice('')
+    setBusy(true); setNotice(''); setFeedback('')
     const selectedAtStart = work.id
     const failed = retries.current.get(scope)
     const retry = failed?.key === key ? failed : { key, id: crypto.randomUUID(), command: undefined }
@@ -138,7 +140,7 @@ export default function App() {
       retries.current.delete(scope)
       if (activeId.current === selectedAtStart) {
         setDoc(null); follow.current = true
-        if (submitted) choose(result.task)
+        if (submitted && 'task' in result) choose(result.task)
       }
       received?.(result)
       work.reload()
@@ -155,12 +157,12 @@ export default function App() {
     setDrafts(current => new Map(current).set(scope, change(current.get(scope) ?? emptyDraft)))
   }
   function writeDraft(text: string) {
-    updateDraft(current => ({ ...current, text,
-      steeringTask: text.trim() ? current.steeringTask ?? (appending ? task?.id : undefined) : undefined }))
+    setNotice(''); setFeedback('')
+    updateDraft(current => ({ ...current, text, address: text.trim() ? current.address ?? address : undefined }))
   }
   function steer(mode: SteeringMode, text: string) {
     const turn = task!
-    return mutate<{ task: string; steering: SteeringReceipt }>(JSON.stringify(['steer', turn.id, mode, text]),
+    return mutate<{ task: string; steering: SteeringReceipt }>(JSON.stringify(['steer', turn.id, taskVersion, mode, text]),
       id => ({ Steer: { target: target(id), mode, text } }), false,
       result => setAcknowledged(current => ({ ...current,
         [result.task]: [...(current[result.task] ?? []).filter(receipt => receipt.version !== result.steering.version), result.steering] })))
@@ -182,19 +184,37 @@ export default function App() {
       updateDraft(current => ({ ...current, pendingFiles: current.pendingFiles - 1 }))
     }
   }
-  async function submitDraft(text: string, coordinated:boolean, peer:string[], allowFollowUp:boolean) {
-    if (!work.info || busy || loading || expiredInstruction) return false
-    if (appending) return text.trim() ? steer('append', text) : false
-    if ((generating && !openInput) || (!text.trim() && !draft.attachments.length) || draft.pendingFiles) return false
-    if (draft.attachments.length && (!work.info.supports_attachments || openInput || !activeProfile || !modelId || coordinated || peer.length || allowFollowUp)) return false
-    if (openInput) {
-      return mutate(key('reply/' + openInput.id + '/' + text),
-        id => ({ Reply: { target: target(id), request: openInput.id, text } }))
+  async function send() {
+    if (!work.info || busy || loading || archived) return
+    const { text, collaboration } = draft
+    if (!text.trim() && !draft.attachments.length) return
+    if (expired) {
+      // Re-addressing is a local acknowledgement. No request leaves the composer on this send.
+      updateDraft(current => ({ ...current, address }))
+      const destination = openInput ? '回复当前问题' : task?.delivery?.state === 'pending' ? '处理当前的共享请求' :
+        task && ['accepted', 'running', 'waiting'].includes(task.state) ? '发送给目前的任务' : '作为新的对话消息'
+      setNotice(`已保留草稿。再次发送将${destination}。`)
+      return
     }
-    if (activeProfile && modelId) {
-      const key = JSON.stringify(['chat', room, task?.id, activeProfile.id, modelId, text, coordinated, peer, allowFollowUp,
+    const intent = routeMessage(task, taskVersion, work.info, Boolean(activeProfile), text)
+    let accepted: boolean
+    if (intent.kind === 'notice') { setNotice(intent.text); return }
+    if (intent.kind === 'control') {
+      const command = intent.command('')
+      accepted = await mutate(JSON.stringify(command), intent.command)
+      if (accepted && task?.id === activeId.current) {
+        if ('Prioritize' in command) setFeedback(command.Prioritize.urgent ? '本轮将优先处理。' : '本轮已恢复普通优先级。')
+        if ('Recheck' in command) setFeedback('已按原操作编号核对回执。')
+      }
+    } else if (intent.kind === 'steer') {
+      if (!text.trim()) return
+      accepted = await steer(intent.mode, text)
+    } else {
+      if (!activeProfile || !modelId || draft.pendingFiles ||
+        (draft.attachments.length && (!work.info.supports_attachments || collaboration))) return
+      const key = JSON.stringify(['chat', room, task?.id, activeProfile.id, modelId, text, collaboration,
         draft.attachments.map(a => a.id)])
-      return mutate(key, async id => {
+      accepted = await mutate(key, async id => {
         const conversation = room ?? id
         const attachmentIds = []
         for (const { file } of draft.attachments) {
@@ -207,26 +227,17 @@ export default function App() {
           }
         }
         return { Chat: { command_id: id, conversation, profile: activeProfile.id, model: modelId, text,
-          anchor: room ? task?.id : undefined, coordinated, peer, allow_follow_up: allowFollowUp,
+          anchor: room ? task?.id : undefined, coordinated: Boolean(collaboration), peer: collaboration?.peers ?? [], allow_follow_up: collaboration?.followUp ?? false,
           attachment_ids: attachmentIds.length ? attachmentIds : undefined } }
       }, true)
     }
-    if (task && !room && normalize(text) === normalize(question)) return mutate(key('explain'), id => ({ Explain: target(id) }))
-    const template = work.info.templates.find(t => [t.prompt, t.title].some(s => normalize(s) === normalize(text)))
-    if (!template) {
-      setNotice(profiles.some(p => p.models.length) ? '当前使用本地示例模型。自由对话请从发送按钮旁选择模型。' : '可从「示例任务」选择本地委托。自由对话请先在侧栏的「设置」中添加模型服务。')
-      return false
-    }
-    return mutate('submit:' + template.goal, id => ({ Submit: { command_id: id, goal: template.goal } }), true)
-  }
-  async function send(text: string, coordinated: boolean, peer: string[], allowFollowUp: boolean) {
-    if (!await submitDraft(text, coordinated, peer, allowFollowUp)) return false
-    const sent = new Set(appending ? [] : draft.attachments.map(a => a.id))
+    if (!accepted) return
+    const sent = new Set(intent.kind === 'chat' ? draft.attachments.map(a => a.id) : [])
     updateDraft(current => ({ ...current, text: current.text === text ? '' : current.text,
-      steeringTask: current.text === text ? undefined : current.steeringTask,
+      address: current.text === text ? undefined : current.address,
+      collaboration: intent.kind === 'chat' ? undefined : current.collaboration,
       attachments: current.attachments.filter(a => !sent.has(a.id)),
-      attachmentProblem: !appending && current.attachmentProblem === draft.attachmentProblem ? '' : current.attachmentProblem }))
-    return true
+      attachmentProblem: intent.kind === 'chat' && current.attachmentProblem === draft.attachmentProblem ? '' : current.attachmentProblem }))
   }
   const target = (id: string) => ({ task: task!.id, version: taskVersion, command_id: id })
   const key = (action: string) => [task?.id, taskVersion, action].join('/')
@@ -241,6 +252,11 @@ export default function App() {
       setDoc({ title: name === 'A' ? '甲方案 · 来源材料' : '乙方案 · 来源材料', path: document.path, body: document.content })
     } catch (e) { setDoc(null); setNotice(String(e)) }
   }
+  function previewDelivery() {
+    const d = task?.delivery
+    if (!task || !d || d.state !== 'pending' || !work.info) return
+    setDoc({ title: '历史分享请求', path: work.info.workspace + '/shared/' + d.id + '.md', body: d.action.input })
+  }
   const actions: Actions = {
     async read(shared) {
       if (!task) return
@@ -251,24 +267,7 @@ export default function App() {
           path: (shared ? task.delivery?.result : task.observations.find(o => o.action.tool === 'draft.save')?.output) ?? '' })
       } catch (e) { setNotice(String(e)) }
     },
-    evidence: showSource, select: choose,
-    preview() {
-      const d = task?.delivery
-      if (task && d) setDoc({ title: '核对共享副本', path: work.info!.workspace + '/shared/' + d.id + '.md',
-        body: d.action.input, approval: { task: task.id, version: task.version, id: d.id } })
-    },
-    decline: () => void mutate(key('decline'), id => ({ Decide: { target: target(id), request: task!.delivery!.id, choice: 'Decline' } })),
-    revise: () => void mutate(key('private'), id => ({ Revise: { target: target(id), goal: 'Full' } })),
-    cancel: () => void mutate(key('cancel'), id => ({ Cancel: target(id) })),
-    release: () => void mutate(key('release'), id => ({ Release: target(id) })),
-    explain: () => void mutate(key('explain'), id => ({ Explain: target(id) })),
-    recheck: operation => void mutate(key(operation), () => ({ Recheck: { task: task!.id, operation } })),
-  }
-  function approve() {
-    const p = doc?.approval
-    if (p) void mutate([p.task, p.version, p.id].join('/'), id => ({ Decide: {
-      target: { task: p.task, version: p.version, command_id: id }, request: p.id, choice: 'Approve',
-    } }))
+    evidence: showSource, select: choose, preview: previewDelivery,
   }
   return <div className="workbench">
     <WindowBar search={() => { if (!busy) setSearching(true) }} error={setNotice}/>
@@ -284,7 +283,7 @@ export default function App() {
     {rail && <button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>}
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
-        <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading}/>
+        <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || archived}/>
         <h2 className="rail-label">最近对话</h2>
         <nav aria-label="最近对话">{rooms.length === 0 ? <small className="no-history">还没有对话</small> : rooms.map(t =>
           <button key={t.id} className={'history' + (work.id === t.id || (room && chatRoom(t) === room) ? ' selected' : '')} aria-current={work.id === t.id || (room && chatRoom(t) === room) ? 'page' : undefined}
@@ -297,34 +296,37 @@ export default function App() {
       <h1>{roomTitle ?? (task ? title(task.goal) : work.id ? '读取委托中' : '新对话')}</h1>
       {task && <span className={'task-state state-' + task.state}>{openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
-        {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} busy={busy}
-          rooms={rooms}
-          cooperative={Boolean(work.info?.supports_collaboration)}
-          steeringEnabled={supportsSteering}
-          prioritize={urgent => mutate(key('priority/' + urgent), id => ({ Prioritize: { target: target(id), urgent } }))}
-          revise={text => supportsSteering ? steer('replace', text) : mutate(key('plan/' + text), id => ({ ChangePlan: { target: target(id), text } }))}/> : task ? <Conversation task={task} actions={actions} busy={busy}/> :
+        {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms}/> :
+          task ? <Conversation task={task} actions={actions}/> :
           !work.id && <section className="welcome"><i className="moon welcome-moon" aria-hidden="true"/><h2>今天想做什么？</h2></section>}</div>
-      <Composer key={scope} templates={work.info?.templates ?? []} loading={loading} busy={busy}
-        collaboration={Boolean(work.info?.supports_collaboration)} rooms={rooms.filter(r=>chatRoom(r) && chatRoom(r)!==room)}
-        localTeam={()=>void mutate('local-team',id=>({Collaborate:{command_id:id}}),true)}
-        stop={generating ? actions.cancel : undefined}
-        profiles={profiles} selectedModel={selectedModel} chooseModel={chooseModel} supportsChat={Boolean(work.info?.supports_chat)}
+      {loading ? <div className="bottom" role="status" aria-label="正在读取对话"/> :
+      archived && task ? <div className="bottom archive-footer"><p>{notice || work.problem || work.info?.executor_notice || '这条历史记录仅供查看。'}</p>
+        {['accepted', 'running', 'waiting'].includes(task.state) && <button type="button" disabled={busy}
+          onClick={() => void mutate(key('cancel'), id => ({ Cancel: target(id) }))}>停止任务</button>}
+        <button type="button" onClick={() => choose(null)}>开始新对话</button></div> :
+      <Composer key={scope} loading={loading || !work.info} busy={busy}
+        stop={generating ? () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) : undefined}
+        profiles={available} selectedModel={selectedModel} chooseModel={chooseModel} configureModel={() => setSettings('models')}
         supportsAttachments={Boolean(work.info?.supports_attachments)} draft={draft} onText={writeDraft}
-        appending={appending} expiredInstruction={expiredInstruction}
-        redirectDraft={() => updateDraft(current => ({ ...current, steeringTask: appending ? task?.id : undefined }))}
+        controlsTask={Boolean(generating || task?.state === 'waiting')}
+        expired={expired}
         onAttach={attachFiles} onRemove={id => {
           setNotice('')
           updateDraft(current => ({ ...current, attachments: current.attachments.filter(a => a.id !== id), attachmentProblem: '' }))
         }}
-        notice={notice} problem={work.problem || (work.info && !work.info.supports_chat && profiles.some(p => p.models.length) ?
-          '当前工作区的后台执行器只支持固定模型。可在新工作区试用，或等现有委托完成后重启 Windows，再打开 Lunima。' : '')}
-        awaitingReply={Boolean(openInput)} onSend={send} clearNotice={() => setNotice('')}/>
+        notice={notice || work.problem || work.info?.executor_notice || (work.info && !work.info.supports_chat ? '当前执行器尚未接入模型 API。请在任务结束后重启 Lunima 的后台执行器。' :
+          !selectedModel && available.length ? '此前选择的模型已不可用。请为下一条消息重新选择模型。' : '')}
+        feedback={feedback} awaitingReply={Boolean(openInput)} onSend={send}/>}
     </main></div>
     {searching && <ConversationSearch tasks={rooms} choose={choose} close={() => setSearching(false)}/>}
-    {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings} changed={next => setProfiles(next.models)} close={() => setSettings(null)}/></Suspense>}
+    {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings} changed={next => setProfiles(next.models)} close={() => setSettings(null)}
+      collaboration={draft.collaboration} setCollaboration={value => updateDraft(current => ({ ...current, collaboration: value }))}
+      canCollaborate={Boolean(work.info?.supports_collaboration && activeProfile)}
+      conversationName={roomTitle ?? (task ? title(task.goal) : '新对话')}
+      peerRooms={rooms.filter(r => chatRoom(r) && chatRoom(r) !== room)}/></Suspense>}
     {activity && <Suspense fallback={null}><ActivityCenter inbox={work.inbox} selection={activeProfile && modelId ? {profile:activeProfile.id,model:modelId} : undefined}
       close={()=>setActivity(false)} open={id=>{setActivity(false);choose(id)}} reload={work.reload}/></Suspense>}
     {doc && <Suspense fallback={<div className="loading" role="status">正在打开文档…</div>}>
-      <DocumentView doc={doc} close={() => setDoc(null)} openSource={showSource} confirm={approve} busy={busy}/></Suspense>}
+      <DocumentView doc={doc} close={() => setDoc(null)} openSource={showSource}/></Suspense>}
   </div>
 }

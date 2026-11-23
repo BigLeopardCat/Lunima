@@ -20,7 +20,7 @@ impl Server {
             Command::new(env!("CARGO_BIN_EXE_lunima"))
                 .arg("--workspace")
                 .arg(root)
-                .arg("serve")
+                .arg("demo-serve")
                 .args(arguments)
                 .stdout(Stdio::null())
                 .stderr(Stdio::inherit())

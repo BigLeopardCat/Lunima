@@ -23,7 +23,7 @@ try {
     }
     $runRoot = Join-Path ([IO.Path]::GetTempPath()) ('lunima-demo-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Path $runRoot | Out-Null
-    $executor = Start-Process -FilePath $ExecutablePath -ArgumentList @('--workspace', ('"' + $runRoot + '"'), 'serve') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runRoot 'executor.log') -RedirectStandardError (Join-Path $runRoot 'executor-error.log')
+    $executor = Start-Process -FilePath $ExecutablePath -ArgumentList @('--workspace', ('"' + $runRoot + '"'), 'demo-serve') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $runRoot 'executor.log') -RedirectStandardError (Join-Path $runRoot 'executor-error.log')
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
         while (-not (Test-Path -LiteralPath (Join-Path $runRoot 'endpoint.json'))) {

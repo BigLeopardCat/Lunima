@@ -6,9 +6,8 @@ mod source_folders;
 
 use clap::Parser;
 use lunima_local::{
-    Result, chat, executor,
+    Result, chat, display_path, executor,
     protocol::{self, ClientCommand},
-    sample,
 };
 use serde_json::{Value, json};
 use std::{
@@ -59,7 +58,7 @@ fn ensure_executor(root: &Path) -> Result<()> {
     let mut child = worker.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
-        if protocol::call(root, ClientCommand::Ping).is_ok() {
+        if protocol::desktop_call(root, ClientCommand::Ping).is_ok() {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -82,25 +81,13 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
         let _guard = startup.lock().map_err(|e| e.to_string())?;
         ensure_executor(&root).map_err(|e| e.to_string())?;
         let endpoint = protocol::endpoint(&root).map_err(|e| e.to_string())?;
-        let mut templates=vec![
-            json!({"goal":"Private","title":"比较两份方案","prompt":sample::PRIVATE_GOAL}),
-            json!({"goal":"OfflinePrivate","title":"只看离线能力","prompt":sample::OFFLINE_PRIVATE_GOAL}),
-            json!({"goal":"Share","title":"生成并分享","prompt":sample::SHARE_GOAL}),
-        ];
-        if endpoint.supports_input {
-            templates.push(json!({"goal":"VerifyOffline","title":"核实乙的离线能力","prompt":sample::VERIFY_OFFLINE_GOAL}));
-        }
-        if endpoint.workers>0 {
-            templates.push(json!({"goal":"SlowComparison","title":"慢速复核两份方案","prompt":sample::SLOW_GOAL}));
-            templates.push(json!({"goal":"SlowOffline","title":"慢速复核离线能力","prompt":sample::SLOW_OFFLINE_GOAL}));
-        }
         Ok(json!({
-            "workspace": sample::display_path(&root),
-            "templates": templates,
-            "supports_chat": endpoint.supports_chat,
-            "supports_collaboration": endpoint.supports_collaboration,
-            "supports_attachments": endpoint.supports_attachments,
-            "supports_steering": endpoint.supports_steering,
+            "workspace": display_path(&root),
+            "executor_notice": (!endpoint.api_models_only).then_some(protocol::OLD_EXECUTOR),
+            "supports_chat": endpoint.api_models_only && endpoint.supports_chat,
+            "supports_collaboration": endpoint.api_models_only && endpoint.supports_collaboration,
+            "supports_attachments": endpoint.api_models_only && endpoint.supports_attachments,
+            "supports_steering": endpoint.api_models_only && endpoint.supports_steering,
         }))
     })
     .await
@@ -116,7 +103,7 @@ async fn request(
     let root = desktop.root.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let watching = matches!(command, ClientCommand::Watch { .. });
-        let result = protocol::call(&root, command).map_err(|e| e.to_string());
+        let result = protocol::desktop_call(&root, command).map_err(|e| e.to_string());
         if watching {
             notifications::show_pending(&app, &root);
         }
@@ -135,10 +122,11 @@ async fn stage_chat_attachment(
 ) -> std::result::Result<chat::AttachmentRef, String> {
     let root = desktop.root.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if !protocol::endpoint(&root)
-            .map_err(|e| e.to_string())?
-            .supports_attachments
-        {
+        let endpoint = protocol::endpoint(&root).map_err(|e| e.to_string())?;
+        if !endpoint.api_models_only {
+            return Err(protocol::OLD_EXECUTOR.into());
+        }
+        if !endpoint.supports_attachments {
             return Err("当前执行器未接入聊天附件，请更新并重新启动 Lunima。".into());
         }
         chat::stage_attachment(&root, &conversation, &name, &data).map_err(|e| e.to_string())
@@ -166,14 +154,10 @@ fn run() -> Result<()> {
     if options.executor {
         let root = options.workspace.as_deref().unwrap();
         notifications::start_worker(root.to_path_buf());
-        return executor::serve_with_chat(
+        return executor::serve_desktop(
             root,
-            false,
-            None,
             2,
-            Some(Arc::new(integrations::models::Provider::new(
-                root.to_path_buf(),
-            )?)),
+            Arc::new(integrations::models::Provider::new(root.to_path_buf())?),
         );
     }
     tauri::Builder::default()

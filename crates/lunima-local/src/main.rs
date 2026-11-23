@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use lunima_local::{
     Result,
-    executor::serve_with_workers,
+    executor::serve_demo,
     protocol::{self, ClientCommand},
     sample::SampleFault,
 };
@@ -19,7 +19,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Keep this process running; clients may disconnect freely.
-    Serve {
+    DemoServe {
         #[arg(long, default_value_t = 2)]
         workers: usize,
         /// Use a non-idempotent sample draft service in a fresh workspace.
@@ -43,11 +43,11 @@ fn main() {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let command = match cli.command {
-        Command::Serve {
+        Command::DemoServe {
             workers,
             sample_append_only,
             sample_fault,
-        } => return serve_with_workers(&cli.workspace, sample_append_only, sample_fault, workers),
+        } => return serve_demo(&cli.workspace, sample_append_only, sample_fault, workers),
         Command::Client(command) => *command,
     };
     let result = protocol::call(&cli.workspace, command)?;

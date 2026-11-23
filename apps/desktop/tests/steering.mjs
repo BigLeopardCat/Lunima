@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 
 export async function testSteering(page, shot) {
   const original = '请整理本轮范围。'
-  const append = '补充：把截止日放在首行。'
+  const append = '再补充一点，把截止日放在首行，并解释「取消当前任务」这个词。'
   const appendedAnswer = '已按原范围整理，并把截止日放在首行。'
   const toReplace = '请产出待替换的结果。'
   const replacement = '改为只给我待办列表。'
@@ -30,7 +30,12 @@ export async function testSteering(page, shot) {
       await held
       answer = '旧版答复不应交付。'
     } else if (text.includes(append)) answer = appendedAnswer
-    else if (text === replacement) answer = replacedAnswer
+    else if (text === replacement) {
+      const held = new Promise(resolve => { gates.set(replacement, resolve) })
+      arrivals.emit(replacement)
+      await held
+      answer = replacedAnswer
+    }
     else answer = '意外的模型请求。'
     res.setHeader('content-type', 'application/json')
     res.end(JSON.stringify({ choices: [{ message: { content: answer } }] }))
@@ -64,10 +69,18 @@ export async function testSteering(page, shot) {
     await button('发送消息').click()
     await firstCall
     const task = await selected()
-    await button('追加指令').waitFor()
+    await button('停止回复').waitFor()
+    assert.equal(await button('追加指令').count(), 0)
+    assert.equal(await button('调整目标').count(), 0)
     assert.ok(await button('停止回复').isEnabled())
+    await input.fill('请优先处理这项任务。'); await input.press('Enter')
+    await page.getByRole('status').filter({hasText:'本轮将优先处理'}).waitFor()
+    assert.equal((await ipc({Show:{task}})).urgent, true)
+    await input.fill('恢复普通优先级'); await input.press('Enter')
+    await page.getByRole('status').filter({hasText:'本轮已恢复普通优先级'}).waitFor()
+    assert.equal((await ipc({Show:{task}})).urgent, false)
     await page.locator('.composer input[type=file]').setInputFiles({ name: '稍后发送.txt', mimeType: 'text/plain', buffer: Buffer.from('保留在草稿中') })
-    await page.getByText('追加指令只发送文字，附件会保留在草稿中。', { exact: true }).waitFor()
+    await page.getByText('本轮变更只发送文字，附件留在草稿中。', { exact: true }).waitFor()
     await input.fill(append)
     await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
     assert.equal((await ipc({ Show: { task } })).version, 1)
@@ -91,24 +104,27 @@ export async function testSteering(page, shot) {
     await button('发送消息').click()
     await replaceCall
     const replacementTask = await selected()
-    await button('追加指令').waitFor()
-    await input.fill(abandonedDraft)
-    await button('调整目标').click()
-    await page.getByRole('textbox', { name: '新目标' }).fill(replacement)
-    await button('采用新目标').click()
+    await button('停止回复').waitFor()
+    const newGoalReachedModel = arrived(replacement)
+    await input.fill(replacement)
+    await input.press('Enter')
+    await newGoalReachedModel
     await page.getByRole('status').filter({ hasText: '已采用新目标 · 第 2 版 · 接收时有 1 项在途动作待回执' }).waitFor()
+    await input.fill(abandonedDraft)
+    gates.get(replacement)()
     await page.getByText(replacedAnswer, { exact: true }).waitFor()
     assert.equal(replaceReleased, false)
     assert.equal(await selected(), replacementTask)
     assert.equal(await exchange.count(), 2)
     assert.equal((await ipc({ Show: { task: replacementTask } })).version, 2)
     assert.deepEqual(calls.at(-1), replacement)
-    await button('改作新消息').waitFor()
-    assert.ok(await button('发送消息').isDisabled())
+    await page.getByRole('status').filter({hasText:'原任务状态已变化'}).waitFor()
+    assert.ok(await button('发送消息').isEnabled())
     await input.press('Enter')
+    await page.getByRole('alert').filter({hasText:'再次发送将作为新的对话消息'}).waitFor()
     assert.equal(calls.length, 4)
     assert.equal(await input.inputValue(), abandonedDraft)
-    await button('改作新消息').click()
+    await input.fill(abandonedDraft + '（给当前对话）')
     assert.ok(await button('发送消息').isEnabled())
     await input.fill('')
     replaceReleased = true

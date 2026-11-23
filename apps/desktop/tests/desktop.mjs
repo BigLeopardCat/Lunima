@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { once } from 'node:events'
-import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { setTimeout as sleep } from 'node:timers/promises'
-import { testWindow, stopTestExecutor, callTestExecutor } from './webview.mjs'
+import { testWindow, stopTestExecutor } from './webview.mjs'
 import { checkSettingsLayout, testConnections } from './connections.mjs'
 import { testTeam } from './team.mjs'
 import { testAttachments } from './attachments.mjs'
 import { testSteering } from './steering.mjs'
+import { testParallel } from './parallel.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -33,9 +32,8 @@ try {
   const launchMs = Math.round(performance.now() - start)
   const button = name => page.getByRole('button', { name, exact: true })
   const composer = () => page.getByRole('textbox', { name: '消息' })
-  async function sample(name) { await button('示例任务').click(); await button(name).click() }
   async function checkToolbar() {
-    const model = page.getByRole('button', { name: /^切换模型，当前为/ })
+    const model = page.getByRole('button', { name: /^(?:切换模型，当前为|配置模型服务)/ })
     const [a, b] = await Promise.all([model.boundingBox(), button('发送消息').boundingBox()])
     assert.ok(a && b && a.x + a.width <= b.x && b.x - a.x - a.width <= 12 && Math.abs(a.y - b.y) < 2)
     assert.equal(await model.locator('svg').count(), 0)
@@ -68,30 +66,35 @@ try {
   await composer().fill('第一行')
   await composer().press('Shift+Enter')
   assert.equal(await composer().inputValue(), '第一行\n')
-  await sample('比较两份方案')
+  const unsent = '这条草稿等配好 API 再发送'
+  await composer().fill(unsent)
   await composer().dispatchEvent('keydown', { key: 'Enter', isComposing: true })
-  assert.equal(await page.locator('nav .history').count(), 0)
   await composer().press('Enter')
-  await button('打开草稿').click()
-  assert.match(await page.getByRole('dialog').innerText(), /每席每月 30 元/)
-  await button('B#login · 乙方案 › 登录').click()
-  assert.match(await page.getByRole('dialog').innerText(), /首次登录需要联网/)
-  await button('关闭文档').click()
-  await button('为什么乙的日常离线能力待确认？ ↗').click()
-  await page.getByText(/它没有说明登录成功后断网/).waitFor()
-  await button('拒绝分享').click()
-  await page.getByText('私稿仍可打开，这项委托已完成。').waitFor()
-  await assert.rejects(access(path.join(workspace, 'shared')), { code: 'ENOENT' })
+  assert.ok(await button('发送消息').isDisabled())
+  assert.equal(await page.locator('nav .history').count(), 0)
+  assert.equal(await composer().inputValue(), unsent)
+  await button('配置模型服务').click()
+  await page.getByRole('heading', { name: '模型服务', exact: true }).waitFor()
+  await button('关闭设置').click()
+  assert.equal(await composer().inputValue(), unsent)
+  assert.equal(await page.getByText('本地示例模型', {exact:true}).count(), 0)
+  await page.evaluate(async () => {
+    const {workspace} = await window.__TAURI_INTERNALS__.invoke('connect')
+    localStorage.setItem('models:' + workspace, JSON.stringify({new:'fixed'}))
+  })
+  await closeWindow()
+  page = await launch()
+  await button('配置模型服务').waitFor()
+  page = await testConnections(page, workspace, async () => { await closeWindow(); return launch() }, shot, desktop.process.pid)
   await page.keyboard.press('Control+k')
-  await page.getByRole('dialog').getByRole('combobox').fill('比较')
-  await page.getByRole('option', { name: /甲乙方案比较/ }).waitFor()
+  const palette = page.getByRole('dialog', { name: '搜索对话' })
+  await palette.getByRole('combobox').fill('远程面试')
+  await page.getByRole('option', {name:/远程面试/}).waitFor()
   await shot(page, 'search')
   await page.keyboard.press('Escape')
-  const palette = page.getByRole('dialog', { name: '搜索对话' })
   await palette.waitFor({state:'hidden'})
   const search = button('搜索对话')
   await search.click()
-  await palette.waitFor()
   const bounds = await palette.boundingBox()
   await page.mouse.click(bounds.x - 6, bounds.y + 15)
   await palette.waitFor({state:'hidden'})
@@ -104,117 +107,6 @@ try {
   await page.keyboard.press('Escape')
   await palette.waitFor({state:'hidden'})
   assert.ok(await composer().evaluate(el => document.activeElement === el))
-  await button('新对话').click()
-  await sample('生成并分享')
-  await button('发送消息').click()
-  await page.getByRole('heading', { name: '确认共享交付' }).waitFor()
-  await shot(page, 'delivery')
-  const closed = once(desktop.process, 'exit')
-  await button('关闭窗口').click().catch(error => { if (!page.isClosed()) throw error })
-  await Promise.race([closed, sleep(8000, null, { ref: false }).then(() => { throw Error('Window did not close') })])
-  await closeWindow()
-  page = await launch()
-  await button('核对分享内容').click()
-  const dialog = page.getByRole('dialog')
-  const expected = await dialog.locator('pre').innerText()
-  const destination = await dialog.locator('header small').innerText()
-  assert.match(destination, /shared\/[\da-f-]+\.md$/)
-  await button('确认写入').click()
-  await button('打开共享副本').waitFor()
-  assert.equal(await readFile(destination, 'utf8'), expected)
-  assert.equal((await readdir(path.join(workspace, 'shared'))).length, 1)
-  await page.locator('.task-state').filter({ hasText: '已完成' }).waitFor()
-  await button('新对话').click()
-  await sample('生成并分享')
-  await button('发送消息').click()
-  await button('拒绝分享').click()
-  await button('改为只交私稿').click()
-  await page.locator('.task-state').filter({ hasText: '已完成' }).waitFor()
-  assert.equal(await button('核对分享内容').count(), 0)
-  assert.equal((await readdir(path.join(workspace, 'shared'))).length, 1)
-  const timingDir = path.join(workspace, 'tool-timings')
-  async function timings(predicate) {
-    const until = performance.now() + 15000
-    while (performance.now() < until) {
-      const files = await readdir(timingDir).catch(error => { if (error.code === 'ENOENT') return []; throw error })
-      const rows = await Promise.all(files.filter(f => f.endsWith('.json')).map(async f => JSON.parse(await readFile(path.join(timingDir, f), 'utf8'))))
-      if (predicate(rows)) return rows
-      await sleep(25)
-    }
-    throw Error('Timed out waiting for tool timing records in ' + timingDir)
-  }
-
-  const before = await readdir(path.join(workspace, 'drafts'))
-  await button('新对话').click()
-  await sample('慢速复核两份方案')
-  await button('发送消息').click()
-  const [first] = await timings(rows => rows.length === 1 && rows[0].end_us === null)
-  await button('新对话').click()
-  await sample('慢速复核离线能力')
-  await button('发送消息').click()
-  const active = await timings(rows => rows.length === 2 && rows.every(r => r.end_us === null))
-  assert.equal(active[0].run, active[1].run)
-  assert.notEqual(active[0].task, active[1].task)
-  await button('慢速复核 · 两份方案').click()
-  const cancelStart = performance.now()
-  await button('取消委托').click()
-  await page.locator('.task-state').filter({ hasText: '已取消' }).waitFor()
-  const cancelMs = Math.round(performance.now() - cancelStart)
-  await timings(rows => rows.length === 2 && rows.every(r => r.end_us === null))
-  await shot(page, 'cancelled-during-overlap')
-  await button('慢速复核 · 离线能力').click()
-  await button('打开草稿').click()
-  const delivered = await page.getByRole('dialog').innerText()
-  assert.match(delivered, /首次登录需要联网/)
-  assert.doesNotMatch(delivered, /每席每月/)
-  await button('关闭文档').click()
-  const traces = await timings(rows => rows.length === 2 && rows.every(r => r.end_us !== null))
-  const overlapMs = (Math.min(...traces.map(r => r.end_us)) - Math.max(...traces.map(r => r.start_us))) / 1000
-  assert.ok(overlapMs > 0)
-  const drafts = (await readdir(path.join(workspace, 'drafts'))).filter(f => !before.includes(f))
-  assert.equal(drafts.length, 1)
-  const events = await page.evaluate(task => window.__TAURI_INTERNALS__.invoke('request', { command: { Events: {task, after:0} } }), first.task)
-  assert.deepEqual(events.map(e => e.kind), ['accepted','dispatched','cancelled','observed'])
-  await button('慢速复核 · 两份方案').click()
-  await page.locator('.task-state').filter({ hasText: '已取消' }).waitFor()
-  assert.equal(await button('打开草稿').count(), 0)
-  const parallel = { workspace, traces, overlapMs, cancelMs, cancelledTask: first.task, cancelledEvents: events.map(e => e.kind), drafts }
-  if (process.env.LUNIMA_PARALLEL_REPORT) await writeFile(process.env.LUNIMA_PARALLEL_REPORT, JSON.stringify(parallel, null, 2))
-  console.log(JSON.stringify(parallel))
-
-  await button('新对话').click()
-  await sample('核实乙的离线能力')
-  await button('发送消息').click()
-  await page.locator('.task-state').filter({ hasText: '等你补充' }).waitFor()
-  const prompt = '乙的材料只写了首次登录需要联网。登录成功后断网，你实际试过哪些操作，结果怎样？'
-  await page.getByText(prompt, { exact: true }).waitFor()
-  const existingDrafts = await readdir(path.join(workspace, 'drafts'))
-  await button('新对话').click()
-  await sample('只看离线能力')
-  await button('发送消息').click()
-  await button('打开草稿').click()
-  assert.doesNotMatch(await page.getByRole('dialog').innerText(), /用户补充/)
-  await button('关闭文档').click()
-  assert.equal((await readdir(path.join(workspace, 'drafts'))).length, existingDrafts.length + 1)
-  await page.getByRole('navigation', { name: '最近对话' }).getByRole('button', { name: /^乙方案 · 离线核实/ }).click()
-  await page.getByText(prompt, { exact: true }).waitFor()
-  await closeWindow()
-  page = await launch()
-  await page.getByText(prompt, { exact: true }).waitFor()
-  assert.equal(await page.getByText(prompt, { exact: true }).count(), 1)
-  const reply = '我登录后断开网络，能打开昨天的文档，编辑时提示只读。'
-  await composer().fill(reply)
-  await button('发送消息').click()
-  await button('打开草稿').click()
-  const verifiedDraft = page.getByRole('dialog')
-  await verifiedDraft.getByRole('heading', { name: '用户补充' }).waitFor()
-  assert.equal((await verifiedDraft.locator('pre code').innerText()).trim(), reply)
-  await verifiedDraft.getByRole('button', { name: 'B#login · 乙方案 › 登录' }).click()
-  assert.doesNotMatch(await page.getByRole('dialog').innerText(), /昨天的文档/)
-  await button('关闭文档').click()
-  assert.equal((await readdir(path.join(workspace, 'drafts'))).length, existingDrafts.length + 2)
-  console.log(JSON.stringify({ inputRequest: 'restored', otherConversation: 'completed while waiting', reply: 'quoted in its own draft' }))
-  page = await testConnections(page, workspace, async () => { await closeWindow(); return launch() }, shot, desktop.process.pid)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 420, height: 620, deviceScaleFactor: 1, mobile: false })
   if (await button('收起侧栏').isVisible()) await button('收起侧栏').press('Enter')
@@ -245,30 +137,7 @@ try {
   await testTeam(page,shot)
   await testAttachments(page, shot, desktop.process.pid, directory)
   await testSteering(page, shot)
-  const offlineNote = '关闭窗口后到期的跟进'
-  await button('通知与跟进').click()
-  const background = page.getByLabel('后台显示 Windows 通知')
-  await background.check()
-  await page.waitForFunction(() => window.__TAURI_INTERNALS__.invoke('notification_settings'))
-  await background.uncheck()
-  await page.waitForFunction(async () => !await window.__TAURI_INTERNALS__.invoke('notification_settings'))
-  await button('关闭通知').click()
-  await callTestExecutor(workspace, {ScheduleFollowUp:{id:crypto.randomUUID(),due_at_ms:Date.now()+2000,text:offlineNote}})
-  await closeWindow()
-  const deadline = Date.now() + 15000
-  let notification
-  while (Date.now() < deadline) {
-    const inbox = await callTestExecutor(workspace, {Inbox:{before:null}})
-    notification = inbox.find(e => e.subject === offlineNote)
-    if (notification) break
-    await sleep(100)
-  }
-  assert.ok(notification && !notification.read, 'executor must deliver while the desktop is closed')
-  page = await launch()
-  await button('通知与跟进').click()
-  await page.getByRole('button', {name:new RegExp('Lunima 主动跟进.*' + offlineNote)}).click()
-  await page.getByText(offlineNote, {exact:true}).last().waitFor()
-  console.log(JSON.stringify({closedWindowFollowUp:'delivered before relaunch and opened from inbox'}))
+  await testParallel(page, workspace, closeWindow, launch, shot)
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ launchAndConnectMs: launchMs, workspace, result: 'passed' }))
 } finally {

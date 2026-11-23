@@ -1,16 +1,11 @@
 use super::{Vault, json_response, now};
-use lunima_local::{
-    Result,
-    protocol::{self, ClientCommand, Comparison},
-};
+use lunima_local::Result;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::ErrorKind,
     net::{TcpStream, ToSocketAddrs},
-    path::Path,
-    thread,
     time::{Duration, Instant},
 };
 use tungstenite::{Message, stream::MaybeTlsStream};
@@ -89,58 +84,28 @@ fn private_trigger<'a>(event: &'a Value, phrase: &str) -> Option<(&'a str, &'a s
     Some((user, id))
 }
 
-fn sample_draft(
-    root: &Path,
-    command_id: String,
-    active: &impl Fn() -> Result<()>,
-) -> Result<String> {
-    crate::ensure_executor(root)?;
-    let result = protocol::call(
-        root,
-        ClientCommand::Submit {
-            command_id,
-            pause_before_write: false,
-            goal: Comparison::OfflineOnly,
-        },
+fn reply_to_trial(
+    http: &Client,
+    api: &str,
+    authorization: &str,
+    user: &str,
+    message: &str,
+    phrase: &str,
+) -> Result<()> {
+    let body = format!("Lunima 已收到本次 QQ 连接测试口令：{phrase}");
+    let response = json_response(
+        http.post(format!("{api}/v2/users/{user}/messages"))
+            .header("Authorization", authorization)
+            .json(&json!({"msg_id":message,"msg_type":0,"msg_seq":1,"content":body})),
+        "QQ 私聊回复",
     )?;
-    let task = result["task"]
-        .as_str()
-        .ok_or("执行器未返回委托编号。")?
-        .to_owned();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        active()?;
-        let view = protocol::call(root, ClientCommand::Show { task: task.clone() })?;
-        match view["state"].as_str() {
-            Some("completed") => break,
-            Some("running" | "accepted") if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(80))
-            }
-            _ => return Err("这项比较委托未能完成，可回到桌面对话查看。".into()),
-        }
+    if response["id"].as_str().is_none() {
+        return Err("QQ 未返回回复回执，请在原私聊核对。".into());
     }
-    let draft = protocol::call(
-        root,
-        ClientCommand::ReadDraft {
-            task,
-            shared: false,
-        },
-    )?;
-    let body = draft.as_str().ok_or("未取得比较稿。")?;
-    // Mobile users can read the source labels, while the relative files live on the desktop.
-    Ok(body
-        .lines()
-        .map(|line| {
-            line.strip_prefix("- [")
-                .and_then(|s| s.split_once("](../materials/"))
-                .map_or(line, |(label, _)| label)
-        })
-        .collect::<Vec<_>>()
-        .join("\n"))
+    Ok(())
 }
 
 pub(super) fn trial(
-    root: &Path,
     vault: &Vault,
     http: &Client,
     phrase: &str,
@@ -228,21 +193,14 @@ pub(super) fn trial(
             }
             Some(0) => {
                 if let Some((user, msg)) = private_trigger(&event, phrase) {
-                    let body = sample_draft(root, format!("qq/{}/{msg}", config.app_id), &active)?;
                     active()?;
                     if vault.get::<Config>("qq")?.0 != revision {
                         return Err("QQ 配置已更改。".into());
                     }
-                    let response = json_response(
-                        http.post(format!("{API}/v2/users/{user}/messages"))
-                            .header("Authorization", &authorization)
-                            .json(&json!({"msg_id":msg,"msg_type":0,"msg_seq":1,"content":body})),
-                        "QQ 私聊回复",
-                    )?;
-                    if response["id"].as_str().is_none() {
-                        return Err("QQ 未返回回复回执，请在原私聊核对。".into());
-                    }
-                    return Ok(json!({"message":"QQ 已接收比较草稿，请在发出口令的私聊中查看。"}));
+                    reply_to_trial(http, API, &authorization, user, msg, phrase)?;
+                    return Ok(
+                        json!({"message":"QQ 已接收本次测试回复，请在发出口令的私聊中核对。"}),
+                    );
                 }
             }
             _ => {}
@@ -274,6 +232,15 @@ mod tests {
             Some(("user_a", "original"))
         );
         assert_eq!(private_trigger(&event, "Lunima abcdefgh"), None);
+        let (url, received) = super::super::tests::service(r#"{"id":"provider-receipt"}"#);
+        reply_to_trial(&http, &url, "QQBot fixture", "user_a", "original", phrase)?;
+        let (route, auth, body) = received.join().unwrap();
+        assert_eq!(route, "POST /v2/users/user_a/messages HTTP/1.1");
+        assert_eq!(auth, "QQBot fixture");
+        assert_eq!(
+            body,
+            json!({"msg_id":"original","msg_seq":1,"msg_type":0,"content":"Lunima 已收到本次 QQ 连接测试口令：Lunima 12345678"})
+        );
         event["t"] = "GROUP_AT_MESSAGE_CREATE".into();
         assert_eq!(private_trigger(&event, phrase), None);
         Ok(())

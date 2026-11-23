@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { ChatAttachment } from './chatAttachments'
 
-export type Goal = 'Private' | 'OfflinePrivate' | 'Share' | 'SlowComparison' | 'SlowOffline' | 'VerifyOffline'
 export type TaskState = 'accepted' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'failed'
 export interface Context { tenant: string; subject: string; conversation: string; agent: string }
 export interface Summary { id: string; goal: string; state: TaskState; version: number; context?: Context | null }
@@ -15,8 +14,8 @@ export function chatRoom(task?: Summary | null) {
   const c = task?.context
   if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner') return c.conversation
 }
-export function modelForTurn(turn?: Turn) {
-  const grant = turn?.grants.find(g => g.tool === 'model.reply' || g.tool === 'model.plan')
+export function modelForTurn(turn?: Pick<Turn, 'grants'> | null) {
+  const grant = turn?.grants?.find(g => g.tool === 'model.reply' || g.tool === 'model.plan')
   if (grant) {
     try { const s: unknown = JSON.parse(grant.resource)
       if (s && typeof s === 'object' && 'model' in s && typeof s.model === 'string' && 'profile' in s && typeof s.profile === 'string')
@@ -30,8 +29,11 @@ export interface Delivery {
   state: 'pending' | 'approved' | 'declined' | 'withdrawn'; executor: string | null; result: string | null
 }
 export interface Snapshot extends Summary {
+  grants: Turn['grants']
   artifact: string | null; problem: string | null; cursor: number; delivery?: Delivery
   observations: { action: Action; output: string }[]
+  waiting_on?: ({ kind: 'receipt_review' | 'prior_operation'; operation: string } |
+    { kind: 'before_dispatch' | 'delivery_approval' | 'delivery_declined' | 'user_input' | 'peer_replies' })[]
   pending_receipts?: { operation: string; action: Action; evidence?: string }[]
   answers?: { question: string; text: string; version: number }[]
   input_requests?: { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }[]
@@ -44,11 +46,11 @@ export interface InboxEvent { cursor:number; task:string; sequence:number; conve
 export interface ScheduledFollowUp { conversation:string; agent:string; source:string; event_id:string; due_at_ms:number; goal:string }
 export interface Workspace {
   workspace: string
+  executor_notice?: string | null
   supports_chat?: boolean
   supports_collaboration?: boolean
   supports_attachments?: boolean
   supports_steering?: boolean
-  templates: { goal: Goal; title: string; prompt: string }[]
 }
 export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[] }
 type Target = { task: string; version: number; command_id: string }
@@ -56,22 +58,19 @@ export type Command =
   | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[] } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Watch: {after: number | null} }
-  | { Collaborate: {command_id:string} } | { Inbox:{before:number|null} } | 'FollowUps'
-  | { ScheduleFollowUp:{id:string; due_at_ms:number; profile?:string; model?:string; text:string} }
+  | { Inbox:{before:number|null} } | 'FollowUps'
+  | { ScheduleFollowUp:{id:string; due_at_ms:number; profile:string; model:string; text:string} }
   | { CancelFollowUp:{conversation:string; source:string; event_id:string} } | { MarkRead:{task:string;sequence:number} }
   | { ChangePlan:{target:Target;text:string} } | { Prioritize:{target:Target;urgent:boolean} }
   | { Steer: { target: Target; mode: SteeringMode; text: string } }
   | { Show: { task: string } }
-  | { Submit: { command_id: string; goal: Goal } }
   | { ReadDraft: { task: string; shared: boolean } }
   | { Reply: { target: Target; request: string; text: string } }
-  | { Decide: { target: Target; request: string; choice: 'Approve' | 'Decline' } }
-  | { Revise: { target: Target; goal: Goal | 'Full' } } | { Cancel: Target } | { Release: Target }
-  | { Recheck: { task: string; operation: string } } | { Explain: Target }
+  | { Cancel: Target }
+  | { Recheck: { task: string; operation: string } }
 
 export const connect = () => invoke<Workspace>('connect')
 export const request = <T,>(command: Command) => invoke<T>('request', { command })
-export const question = '为什么乙的日常离线能力待确认？'
 export const labels: Record<TaskState, string> = {
   accepted: '已接收', running: '执行中', waiting: '等你决定', completed: '已完成', cancelled: '已取消', failed: '执行失败',
 }

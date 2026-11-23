@@ -3,8 +3,15 @@ mod attachment_reader;
 pub mod chat;
 mod chat_attachments;
 pub mod executor;
+mod legacy;
 pub mod protocol;
 pub mod sample;
 pub mod team;
 
 pub use lunima_core::{InboxEvent, Result};
+
+pub fn display_path(path: &std::path::Path) -> String {
+    path.to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/")
+}

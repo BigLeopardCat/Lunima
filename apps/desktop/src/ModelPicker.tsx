@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Check, Search } from 'lucide-react'
 import type { ModelProfile } from './integrationClient'
 
-export default function ModelPicker({ profiles, value, choose, disabled }: {
+export default function ModelPicker({ profiles, value, choose, configure, disabled }: {
   profiles: ModelProfile[]; value: string; choose: (value: string) => void; disabled: boolean
+  configure: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -13,12 +14,9 @@ export default function ModelPicker({ profiles, value, choose, disabled }: {
   const filter = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const listId = useId()
-  const groups = [
-    ...profiles.map(p => ({ name: p.name, id: p.id, options: p.models.map(name => ({ value: JSON.stringify([p.id, name]), name })) })),
-    { name: '此设备', id: 'local', options: [{ value: 'fixed', name: '本地示例模型' }] },
-  ]
+  const groups = profiles.map(p => ({ name: p.name, id: p.id, options: p.models.map(name => ({ value: JSON.stringify([p.id, name]), name })) }))
   const all = groups.flatMap(group => group.options)
-  const current = all.find(option => option.value === value)!
+  const current = all.find(option => option.value === value)
   const searchable = all.length > 8
   const term = query.trim().toLowerCase()
   const visibleGroups = groups.map(group => ({ ...group, options: group.options.filter(option =>
@@ -49,14 +47,15 @@ export default function ModelPicker({ profiles, value, choose, disabled }: {
     trigger.current?.focus({ preventScroll: true })
   }
 
+  if (!all.length) return <button type="button" className="model-trigger" aria-label="配置模型服务" disabled={disabled} onClick={configure}>配置模型</button>
   return <div className="model-picker" ref={root} onBlur={e => {
     if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false)
   }}>
-    <button ref={trigger} type="button" className="model-trigger" aria-label={'切换模型，当前为' + current.name}
-      title={current.name} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
+    <button ref={trigger} type="button" className="model-trigger" aria-label={current ? '切换模型，当前为' + current.name : '选择模型'}
+      title={current?.name ?? '选择模型'} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
       disabled={disabled} onClick={toggle} onKeyDown={e => {
         if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); toggle() }
-      }}><span>{current.name}</span></button>
+      }}><span>{current?.name ?? '选择模型'}</span></button>
     {open && <div className="model-menu" onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); return }

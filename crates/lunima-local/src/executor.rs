@@ -1,6 +1,6 @@
 //! Single-owner local executor used by the CLI and the independent desktop worker.
 use crate::{
-    chat::{self, ChatProvider, LocalModel, LocalTools, Selection},
+    chat::{self, Backend, ChatProvider, LocalTools, Selection},
     chat_attachments,
     protocol::{Choice, ClientCommand, Endpoint, Request, Response},
     sample::{self, SampleFault, SampleHost},
@@ -21,24 +21,29 @@ use std::{
     time::Duration,
 };
 
-pub fn serve(root: &Path, append_only: bool, fault: Option<SampleFault>) -> Result<()> {
-    serve_with_workers(root, append_only, fault, 2)
-}
-pub fn serve_with_workers(
+pub fn serve_demo(
     root: &Path,
     append_only: bool,
     fault: Option<SampleFault>,
     workers: usize,
 ) -> Result<()> {
-    serve_with_chat(root, append_only, fault, workers, None)
+    serve(root, workers, || {
+        Ok(Backend::Demo(SampleHost::with_options(
+            root,
+            append_only,
+            fault,
+        )?))
+    })
 }
 
-pub fn serve_with_chat(
+pub fn serve_desktop(root: &Path, workers: usize, provider: Arc<dyn ChatProvider>) -> Result<()> {
+    serve(root, workers, || Ok(Backend::Api(provider)))
+}
+
+fn serve(
     root: &Path,
-    append_only: bool,
-    fault: Option<SampleFault>,
     workers: usize,
-    provider: Option<Arc<dyn ChatProvider>>,
+    make_backend: impl FnOnce() -> Result<Backend>,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
@@ -50,14 +55,17 @@ pub fn serve_with_chat(
         .map_err(|_| "workspace already has an executor")?;
     let database = Database::sqlite(root.join("state.sqlite"));
     let host = Arc::new(LocalTools {
-        sample: SampleHost::with_options(root, append_only, fault)?,
+        backend: make_backend()?,
         database: database.clone(),
         root: root.to_path_buf(),
         receipts: root.join("model-receipts.sqlite"),
-        provider,
         scheduler: Default::default(),
     });
-    let runtime = Runtime::start(&database, Arc::new(LocalModel), host.clone(), workers)?;
+    let api_only = host.provider().is_some();
+    if api_only {
+        crate::legacy::retire_scheduled_samples(root, &database)?;
+    }
+    let runtime = Runtime::start(&database, host.clone(), host.clone(), workers)?;
     let scheduler = runtime.handle();
     host.scheduler
         .set(scheduler.clone())
@@ -65,13 +73,14 @@ pub fn serve_with_chat(
     let mut kernel = Kernel::session(&database)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = Endpoint {
+        api_models_only: api_only,
         supports_memory: true,
         supports_steering: true,
         pid: std::process::id(),
         workers,
         supports_input: true,
-        supports_chat: host.provider.is_some(),
-        supports_collaboration: true,
+        supports_chat: api_only,
+        supports_collaboration: api_only,
         supports_attachments: host.supports_attachments(),
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
@@ -217,6 +226,25 @@ fn handle(
     host: &LocalTools,
     scheduler: &Scheduler,
 ) -> Result<serde_json::Value> {
+    if host.provider().is_some() {
+        match &command {
+            ClientCommand::Submit { .. }
+            | ClientCommand::Collaborate { .. }
+            | ClientCommand::Explain(_)
+            | ClientCommand::Revise { .. }
+            | ClientCommand::Release(_)
+            | ClientCommand::Decide { .. } => return Err(chat::LEGACY_TASK.into()),
+            ClientCommand::Steer { target, .. }
+            | ClientCommand::ChangePlan { target, .. }
+            | ClientCommand::Prioritize { target, .. }
+            | ClientCommand::Reply { target, .. } => require_api_task(kernel, &target.task)?,
+            ClientCommand::Recheck { task, .. } => require_api_task(kernel, task)?,
+            ClientCommand::Remember { target, .. } | ClientCommand::Forget { target } => {
+                require_api_task(kernel, &target.task)?
+            }
+            _ => {}
+        }
+    }
     let (target, change) = match command {
         ClientCommand::Watch { .. } => unreachable!("handled by the event listeners"),
         ClientCommand::Inbox { before } => {
@@ -248,13 +276,27 @@ fn handle(
             if text.trim().is_empty() || text.len() > 16_000 {
                 return Err("跟进内容应在 1 到 16000 字节之间。".into());
             }
-            let grant = match (profile, model) {
-                (Some(profile), Some(model)) => Selection { profile, model }.grant()?,
-                (None, None) => team::publish_grant(),
-                _ => return Err("缺少跟进使用的模型。".into()),
+            let provider = host.provider().ok_or("请先在桌面设置中配置模型 API。")?;
+            let (Some(profile), Some(model)) = (profile, model) else {
+                return Err("请先在设置中配置模型 API，并为跟进选择模型。".into());
             };
+            let ctx = chat::context(&id)?;
+            let selection = Selection { profile, model };
+            let grant = selection.grant()?;
+            match kernel.follow_up_status(&ctx, "desktop", &id) {
+                Ok(_) => {} // Existing commands still replay after a profile edit.
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<lunima_core::CommandError>(),
+                        Some(lunima_core::CommandError::NotFound)
+                    ) =>
+                {
+                    provider.validate_selection(&selection)?;
+                }
+                Err(e) => return Err(e),
+            }
             let state = kernel.schedule_follow_up(
-                &chat::context(&id)?,
+                &ctx,
                 &FollowUp {
                     source: "desktop".into(),
                     event_id: id,
@@ -276,17 +318,7 @@ fn handle(
             scheduler.wake_follow_ups();
             return Ok(serde_json::to_value(state)?);
         }
-        ClientCommand::Collaborate { command_id } => {
-            let ctx = chat::context(&command_id)?;
-            let task = kernel.submit_in_context(
-                &ctx,
-                &command_id,
-                team::SAMPLE,
-                &team::grants(&ctx, None, Vec::new(), false)?,
-            )?;
-            scheduler.wake();
-            return Ok(serde_json::json!({"task":task}));
-        }
+        ClientCommand::Collaborate { .. } => return Err(chat::LEGACY_TASK.into()),
         ClientCommand::Prioritize { target, urgent } => (target, Control::SetPriority { urgent }),
         ClientCommand::Steer { target, mode, text } => {
             let ctx = owned_chat(kernel, &target.task)?;
@@ -320,7 +352,7 @@ fn handle(
             memory_topic,
             text,
         } => {
-            if host.provider.is_none() {
+            if host.provider().is_none() {
                 return Err("此执行器未接入桌面模型服务。".into());
             }
             let attached = !attachment_ids.is_empty();
@@ -335,6 +367,7 @@ fn handle(
             }
             scheduler.health()?;
             let ctx = if let Some(anchor) = anchor {
+                require_api_task(kernel, &anchor)?;
                 let ctx = owned_chat(kernel, &anchor)?;
                 if ctx.conversation != conversation {
                     return Err("目标会话已改变。".into());
@@ -386,7 +419,7 @@ fn handle(
                         }],
                     });
                 }
-                team::grants(&ctx, Some(&selection), peers, allow_follow_up)?
+                team::grants(&ctx, &selection, peers, allow_follow_up)?
             } else {
                 vec![selection.grant()?]
             };
@@ -495,10 +528,7 @@ fn handle(
         }
         ClientCommand::List => return Ok(serde_json::to_value(kernel.list()?)?),
         ClientCommand::ReadDraft { task, shared } => {
-            return Ok(host
-                .sample
-                .read_artifact(&kernel.snapshot(&task)?, shared)?
-                .into());
+            return Ok(sample::read_artifact(&host.root, &kernel.snapshot(&task)?, shared)?.into());
         }
         ClientCommand::Decide {
             target,
@@ -554,4 +584,11 @@ fn owned_chat(kernel: &mut Kernel, id: &str) -> Result<TaskContext> {
         .context
         .filter(chat::is_chat)
         .ok_or_else(|| "找不到当前工作区的对话。".into())
+}
+
+fn require_api_task(kernel: &mut Kernel, task: &str) -> Result<()> {
+    if !chat::has_api_model(&kernel.snapshot(task)?) {
+        return Err(chat::LEGACY_TASK.into());
+    }
+    Ok(())
 }

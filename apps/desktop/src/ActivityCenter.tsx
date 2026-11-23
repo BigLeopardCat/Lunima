@@ -58,6 +58,7 @@ export default function ActivityCenter({ inbox, selection, close, open, reload }
   }
 
   async function save() {
+    if (!selection) throw Error('请先在对话中选好跟进使用的模型。')
     const time = new Date(due).getTime()
     if (!Number.isFinite(time) || time <= Date.now()) throw Error('请选择未来的跟进时间。')
     const key = JSON.stringify([time, text, selection])
@@ -94,12 +95,12 @@ export default function ActivityCenter({ inbox, selection, close, open, reload }
             catch (error) { setDesktop(!enabled); throw error }
           })
         }}/>后台显示 Windows 通知</label>
-      <div className="activity-heading"><h3>待跟进</h3><button onClick={() => setForm(!form)}>{form ? '收起' : '安排跟进'}</button></div>
+      <div className="activity-heading"><h3>待跟进</h3><button disabled={!selection} title={!selection ? '请先在对话中选好跟进使用的模型。' : undefined} onClick={() => setForm(!form)}>{form ? '收起' : '安排跟进'}</button></div>
       {form && <form onSubmit={e => { e.preventDefault(); void run(save) }}>
         <label>跟进内容<textarea value={text} required maxLength={4000} onChange={e => setText(e.target.value)}/></label>
         <label>本地时间<input required type="datetime-local" value={due} onChange={e => setDue(e.target.value)}/></label>
-        <small>{selection ? '使用 ' + selection.model + ' 在新对话跟进。' : '到时由 Lunima 在新对话中提醒你。'}</small>
-        <button className="primary" disabled={busy || !text.trim()}>保存跟进</button>
+        <small>{selection && '使用 ' + selection.model + ' 在新对话跟进。'}</small>
+        <button className="primary" disabled={busy || !selection || !text.trim()}>保存跟进</button>
       </form>}
       {pending.map(item => <div key={item.source + '/' + item.event_id} className="follow-row">
         <div><strong>{item.goal}</strong><small>{new Date(item.due_at_ms).toLocaleString()}</small></div>

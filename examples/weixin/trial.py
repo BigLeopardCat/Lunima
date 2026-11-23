@@ -116,7 +116,7 @@ def make_reply(binary, workspace, message):
     def run(*args):
         return json.loads(subprocess.check_output(cli + list(args), timeout=12))
 
-    with subprocess.Popen(cli + ["serve"], stdout=subprocess.DEVNULL,
+    with subprocess.Popen(cli + ["demo-serve"], stdout=subprocess.DEVNULL,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as worker:
         try:
             deadline = time.monotonic() + 15

@@ -311,33 +311,8 @@ impl SampleHost {
         Ok(dir.join(format!("{id}.md")))
     }
 
-    /// Read only a known sample artifact observed on this particular commission.
     pub fn read_artifact(&self, task: &Snapshot, shared: bool) -> Result<String> {
-        let (folder, path) = if shared {
-            (
-                "shared",
-                task.delivery.as_ref().and_then(|d| d.result.as_deref()),
-            )
-        } else {
-            (
-                "drafts",
-                task.observations
-                    .iter()
-                    .find(|o| o.action.tool == "draft.save")
-                    .map(|o| o.output.as_str())
-                    .or_else(|| task.delivery.as_ref().map(|d| d.artifact.as_str())),
-            )
-        };
-        let path = Path::new(path.ok_or("no matching artifact receipt")?);
-        let file = path.canonicalize()?;
-        if file.parent() != Some(self.root.join(folder).as_path())
-            || file.extension().and_then(|s| s.to_str()) != Some("md")
-            || uuid::Uuid::parse_str(file.file_stem().and_then(|s| s.to_str()).unwrap_or(""))
-                .is_err()
-        {
-            return Err("artifact outside the host scope".into());
-        }
-        Ok(fs::read_to_string(file)?)
+        read_artifact(&self.root, task, shared)
     }
 
     fn save(&self, operation: uuid::Uuid, action: &Action) -> Result<String> {
@@ -495,8 +470,32 @@ impl Host for SampleHost {
     }
 }
 
-pub fn display_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .trim_start_matches(r"\\?\")
-        .replace('\\', "/")
+pub use crate::display_path;
+
+/// Read only a known sample artifact observed on this particular commission.
+pub fn read_artifact(root: &Path, task: &Snapshot, shared: bool) -> Result<String> {
+    let (folder, path) = if shared {
+        (
+            "shared",
+            task.delivery.as_ref().and_then(|d| d.result.as_deref()),
+        )
+    } else {
+        (
+            "drafts",
+            task.observations
+                .iter()
+                .find(|o| o.action.tool == "draft.save")
+                .map(|o| o.output.as_str())
+                .or_else(|| task.delivery.as_ref().map(|d| d.artifact.as_str())),
+        )
+    };
+    let path = Path::new(path.ok_or("no matching artifact receipt")?);
+    let file = path.canonicalize()?;
+    if file.parent() != Some(root.canonicalize()?.join(folder).as_path())
+        || file.extension().and_then(|s| s.to_str()) != Some("md")
+        || uuid::Uuid::parse_str(file.file_stem().and_then(|s| s.to_str()).unwrap_or("")).is_err()
+    {
+        return Err("artifact outside the host scope".into());
+    }
+    Ok(fs::read_to_string(file)?)
 }

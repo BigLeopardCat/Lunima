@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc};
 
 pub const TOOL: &str = "model.reply";
+pub(crate) const LEGACY_TASK: &str =
+    "此任务来自旧版演示，可查看记录或取消。请在设置中配置模型 API 后新建对话。";
 pub const TENANT: &str = "lunima-desktop";
 pub const SUBJECT: &str = "workspace-owner";
 pub const MAX_ATTACHMENT_BYTES: usize = crate::attachment_reader::MAX_ATTACHMENT_BYTES;
@@ -32,7 +34,7 @@ impl Selection {
             || self.model.len() > 256
             || self.model.chars().any(char::is_control)
         {
-            return Err("请选择模型。".into());
+            return Err("请先在设置中配置模型 API，再选择本轮模型。".into());
         }
         Ok(Grant {
             tool: TOOL.into(),
@@ -71,6 +73,11 @@ impl std::fmt::Display for Rejected {
 impl std::error::Error for Rejected {}
 
 pub trait ChatProvider: Send + Sync {
+    /// Validate a selection without making a model request (for a new scheduled turn).
+    fn validate_selection(&self, selection: &Selection) -> Result<()> {
+        selection.grant().map(|_| ())
+    }
+
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String>;
 
     fn supports_attachments(&self) -> bool {
@@ -121,11 +128,21 @@ pub fn is_chat(c: &TaskContext) -> bool {
     c.tenant == TENANT && c.subject == SUBJECT
 }
 
-pub(crate) struct LocalModel;
-impl Model for LocalModel {
+pub(crate) fn has_api_model(task: &Snapshot) -> bool {
+    task.context.as_ref().is_some_and(is_chat)
+        && task
+            .grants
+            .iter()
+            .any(|g| matches!(g.tool.as_str(), TOOL | team::PLAN))
+}
+
+impl Model for LocalTools {
     fn next(&self, task: &Snapshot) -> Result<Decision> {
-        if !task.context.as_ref().is_some_and(is_chat) {
+        if matches!(self.backend, Backend::Demo(_)) {
             return FixedModel.next(task);
+        }
+        if !has_api_model(task) {
+            return Err(LEGACY_TASK.into());
         }
         if task.grants.iter().any(|g| g.tool == team::PUBLISH) {
             return team::next(task);
@@ -146,9 +163,13 @@ impl Model for LocalModel {
     }
 }
 
+pub(crate) enum Backend {
+    Api(Arc<dyn ChatProvider>),
+    Demo(SampleHost),
+}
+
 pub(crate) struct LocalTools {
-    pub sample: SampleHost,
-    pub provider: Option<Arc<dyn ChatProvider>>,
+    pub backend: Backend,
     pub database: Database,
     pub root: PathBuf,
     pub receipts: PathBuf,
@@ -156,10 +177,15 @@ pub(crate) struct LocalTools {
 }
 
 impl LocalTools {
+    pub fn provider(&self) -> Option<&dyn ChatProvider> {
+        match &self.backend {
+            Backend::Api(provider) => Some(provider.as_ref()),
+            Backend::Demo(_) => None,
+        }
+    }
+
     pub fn supports_attachments(&self) -> bool {
-        self.provider
-            .as_ref()
-            .is_some_and(|p| p.supports_attachments())
+        self.provider().is_some_and(|p| p.supports_attachments())
     }
 
     fn messages(
@@ -184,6 +210,16 @@ impl LocalTools {
         let mut bytes = 0;
         let mut allow_history = ordinary;
         for turn in turns.into_iter().rev() {
+            // Historical sample conversations remain readable in the UI. They were never
+            // authorized as input to a configured provider.
+            if !turn
+                .grants
+                .iter()
+                .any(|grant| matches!(grant.tool.as_str(), TOOL | team::PLAN))
+            {
+                allow_history = false;
+                continue;
+            }
             // Replaying original files requires an uninterrupted history with the same model.
             allow_history &= turn.origin == "user"
                 && turn
@@ -309,6 +345,14 @@ impl LocalTools {
         }
         Ok(format!("已处理跟进 {}", call.operation))
     }
+    fn check_planner(&self, call: &ToolCall<'_>) -> Result<()> {
+        let ctx = call.context.filter(|c| is_chat(c)).ok_or(LEGACY_TASK)?;
+        let task = Kernel::session(&self.database)?.snapshot_in_context(ctx, call.task)?;
+        if !task.grants.iter().any(|g| g.tool == team::PLAN) {
+            return Err(LEGACY_TASK.into());
+        }
+        Ok(())
+    }
     fn receipts(&self) -> Result<Connection> {
         let db = Connection::open(&self.receipts)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS replies (operation TEXT PRIMARY KEY, success INTEGER NOT NULL, value TEXT NOT NULL)")?;
@@ -330,18 +374,34 @@ impl Host for LocalTools {
     fn can_overlap_revision(&self, action: &Action) -> bool {
         matches!(action.tool.as_str(), TOOL | team::PLAN | "document.read")
     }
+    fn supports(&self, action: &Action) -> bool {
+        match &self.backend {
+            Backend::Demo(sample) => sample.supports(action),
+            Backend::Api(_) => matches!(
+                action.tool.as_str(),
+                TOOL | team::PLAN | team::PUBLISH | team::FOLLOW
+            ),
+        }
+    }
     fn execute(&self, operation: &str, action: &Action) -> Result<String> {
-        self.sample.execute(operation, action)
+        match &self.backend {
+            Backend::Demo(sample) => sample.execute(operation, action),
+            Backend::Api(_) => Err("执行模型动作需要当前任务的授权上下文。".into()),
+        }
     }
     fn execute_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<String> {
+        if let Backend::Demo(sample) = &self.backend {
+            return sample.execute_for(call, action);
+        }
         if action.tool == team::FOLLOW {
             return self.follow_up(call, action);
         }
         if action.tool == team::PUBLISH {
+            self.check_planner(call)?;
             return Ok(action.input.clone());
         }
         if action.tool != TOOL && action.tool != team::PLAN {
-            return self.sample.execute_for(call, action);
+            return Err(LEGACY_TASK.into());
         }
         let ctx = call
             .context
@@ -367,7 +427,7 @@ impl Host for LocalTools {
         };
         let response =
             self.messages(ctx, action, turns, &memories)
-                .and_then(|(messages, attachments)| match self.provider.as_ref() {
+                .and_then(|(messages, attachments)| match self.provider() {
                     Some(provider) if action.tool == TOOL => {
                         let mut last = None;
                         let mut superseded = false;
@@ -439,7 +499,19 @@ impl Host for LocalTools {
             Err(Rejected(text).into())
         }
     }
+    fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
+        if matches!(self.backend, Backend::Api(_))
+            && action.tool == team::PUBLISH
+            && self.check_planner(call).is_err()
+        {
+            return Ok(Reconciliation::Unknown(LEGACY_TASK.into()));
+        }
+        self.reconcile(call.operation, action)
+    }
     fn reconcile(&self, operation: &str, action: &Action) -> Result<Reconciliation> {
+        if let Backend::Demo(sample) = &self.backend {
+            return sample.reconcile(operation, action);
+        }
         if action.tool == team::FOLLOW {
             return match Kernel::session(&self.database)?.follow_up_status(
                 &context(operation)?,
@@ -462,7 +534,7 @@ impl Host for LocalTools {
             return Ok(Reconciliation::SafeToRetry);
         }
         if action.tool != TOOL && action.tool != team::PLAN {
-            return self.sample.reconcile(operation, action);
+            return Ok(Reconciliation::Unknown(LEGACY_TASK.into()));
         }
         Ok(match self.receipt(operation)? {
             Some((true, text)) => Reconciliation::Applied(text),

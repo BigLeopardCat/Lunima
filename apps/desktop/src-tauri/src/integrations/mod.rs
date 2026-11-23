@@ -1,3 +1,4 @@
+mod agent;
 mod gmail;
 pub(crate) mod models;
 mod qq;
@@ -66,6 +67,10 @@ impl Activities {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Status,
+    SaveInstructions {
+        text: String,
+        previous: Option<String>,
+    },
     SaveModel {
         id: Option<String>,
         name: String,
@@ -144,7 +149,7 @@ fn now() -> u64 {
 
 fn status(vault: &Vault) -> Result<Value> {
     Ok(
-        json!({"qq": qq::summary(vault)?, "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?}),
+        json!({"qq": qq::summary(vault)?, "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?, "instructions":agent::load(vault)?}),
     )
 }
 
@@ -152,6 +157,9 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
     let vault = Vault::open(root)?;
     match action {
         Action::Status => {}
+        Action::SaveInstructions { text, previous } => {
+            agent::save(&vault, &text, previous.as_deref())?
+        }
         Action::SaveModel {
             id,
             name,
@@ -169,13 +177,7 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
         }
         Action::VerifyQq => qq::verify(&vault, &http()?)?,
         Action::TryQq { phrase } => {
-            return qq::trial(
-                root,
-                &vault,
-                &http()?,
-                &phrase,
-                activities.start(Provider::Qq),
-            );
+            return qq::trial(&vault, &http()?, &phrase, activities.start(Provider::Qq));
         }
         Action::SaveGmail {
             client_json,

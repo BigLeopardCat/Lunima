@@ -253,7 +253,22 @@ impl Provider {
     }
 }
 
+fn selected_profile(vault: &Vault, selection: &Selection) -> Result<Profile> {
+    let profile = vault
+        .get::<Profile>(&storage_key(&selection.profile)?)
+        .map_err(|_| Rejected("此模型服务尚未配置或已移除，请在设置中配置模型 API。".into()))?
+        .1;
+    if !profile.models.contains(&selection.model) {
+        return Err(Rejected("该模型已从服务配置中移除，请在设置中选择可用模型。".into()).into());
+    }
+    Ok(profile)
+}
+
 impl ChatProvider for Provider {
+    fn validate_selection(&self, selection: &Selection) -> Result<()> {
+        selected_profile(&Vault::open(&self.root)?, selection).map(|_| ())
+    }
+
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String> {
         self.complete_in_conversation(&Uuid::new_v4().to_string(), selection, messages)
     }
@@ -403,15 +418,10 @@ impl Provider {
         attachments: &[MessageAttachments],
         progress: Option<Progress<'_>>,
     ) -> Result<String> {
-        let profile = Vault::open(&self.root)?
-            .get::<Profile>(&storage_key(&selection.profile)?)
-            .map_err(|_| Rejected("此模型服务已移除或无法读取。".into()))?
-            .1;
-        if !profile.models.contains(&selection.model) {
-            return Err(Rejected("该模型已从服务配置中移除。".into()).into());
-        }
+        let vault = Vault::open(&self.root)?;
+        let profile = selected_profile(&vault, selection)?;
         let mut attached = attachments.iter().peekable();
-        let payload = Completion {
+        let mut payload = Completion {
             model: &selection.model,
             messages: messages
                 .iter()
@@ -430,6 +440,25 @@ impl Provider {
         };
         if attached.next().is_some() {
             return Err(Rejected("附件与当前模型消息不匹配。".into()).into());
+        }
+        let instructions = super::agent::load(&vault)?.text;
+        if !instructions.is_empty() {
+            // Preserve the provider's single leading system message and the original file indices.
+            if let Some(WireMessage {
+                role: "system",
+                content: Content::Text(existing),
+            }) = payload.messages.first_mut()
+            {
+                *existing = format!("{instructions}\n\n{existing}").into();
+            } else {
+                payload.messages.insert(
+                    0,
+                    WireMessage {
+                        role: "system",
+                        content: Content::Text(instructions.into()),
+                    },
+                );
+            }
         }
         let response = profile
             .request(

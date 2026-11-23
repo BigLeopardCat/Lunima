@@ -267,6 +267,8 @@ pub struct MemoryTarget {
 
 #[derive(Serialize, Deserialize)]
 pub struct Endpoint {
+    #[serde(default)]
+    pub api_models_only: bool,
     pub address: String,
     pub token: String,
     #[serde(default)]
@@ -299,13 +301,43 @@ pub struct Response {
 
 pub fn endpoint(root: &Path) -> Result<Endpoint> {
     Ok(serde_json::from_slice(
-        &fs::read(root.join("endpoint.json"))
-            .map_err(|e| format!("cannot read endpoint; start `lunima serve` first: {e}"))?,
+        &fs::read(root.join("endpoint.json")).map_err(|e| {
+            format!("cannot read endpoint; start the desktop or `lunima demo-serve` first: {e}")
+        })?,
     )?)
 }
 
-pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
+pub const OLD_EXECUTOR: &str = "此工作区由旧版或示例执行进程占用，当前只能查看记录或取消任务。请停止该进程后重新打开 Lunima，以使用模型 API。";
+
+pub fn desktop_call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
     let endpoint = endpoint(root)?;
+    if !endpoint.api_models_only
+        && !matches!(
+            &command,
+            ClientCommand::Ping
+                | ClientCommand::List
+                | ClientCommand::Show { .. }
+                | ClientCommand::Refresh { .. }
+                | ClientCommand::Watch { .. }
+                | ClientCommand::Events { .. }
+                | ClientCommand::ReadDraft { .. }
+                | ClientCommand::FollowUps
+                | ClientCommand::Inbox { .. }
+                | ClientCommand::Memories { .. }
+                | ClientCommand::Cancel(_)
+                | ClientCommand::CancelFollowUp { .. }
+        )
+    {
+        return Err(OLD_EXECUTOR.into());
+    }
+    call_endpoint(endpoint, command)
+}
+
+pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
+    call_endpoint(endpoint(root)?, command)
+}
+
+fn call_endpoint(endpoint: Endpoint, command: ClientCommand) -> Result<serde_json::Value> {
     if !endpoint.supports_memory
         && matches!(&command, ClientCommand::Chat { memory_topic, .. } if !memory_topic.is_empty())
     {

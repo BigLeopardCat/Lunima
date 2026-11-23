@@ -1,11 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Provider = 'qq' | 'gmail'
-export type SettingsTab = Provider | 'models'
+export type SettingsTab = Provider | 'models' | 'collaboration' | 'agent'
 export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }
 export interface Connections {
+  instructions: { text: string; revision: string | null }
   models: ModelProfile[]
   qq: { app_id: string; verified_at: number | null } | null
   gmail: { client_id: string; access: MailAccess; email: string | null; authorized: boolean } | null
@@ -16,6 +17,7 @@ export type MailDraft = { to: string; subject: string; body: string }
 export type MailPreview = MailDraft & { id: string; from: string }
 
 type Command =
+  | { action: 'save_instructions'; text: string; previous: string | null }
   | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] | null }
   | { action: 'remove_model' | 'discover_models'; id: string }
   | { action: 'status' | 'verify_qq' | 'inbox' }

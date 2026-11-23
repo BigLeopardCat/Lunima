@@ -1,19 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { Cpu, Mail, MessagesSquare, Search, X } from 'lucide-react'
+import { Cpu, Mail, MessagesSquare, Search, SlidersHorizontal, Users, X } from 'lucide-react'
+import AgentSettings from './AgentSettings'
 import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type Provider, type SettingsTab } from './integrationClient'
 import ModelSettings from './ModelSettings'
 import Modal from './Modal'
+import type { Collaboration } from './chatAttachments'
+import type { Summary } from './client'
 import './connections.css'
 
 const emptyMail: MailDraft = { to: '', subject: '', body: '' }
 const initialAccess: MailAccess = { mailbox: 'read', send: false }
 const categories = [
   { id: 'models', name: '模型服务', short: '模型', group: '对话', keywords: 'API Key 凭据 自定义', icon: Cpu },
+  { id: 'agent', name: '智能体', short: '智能体', group: '对话', keywords: '系统提示词 系统指令 角色 行为', icon: SlidersHorizontal },
+  { id: 'collaboration', name: '本轮协作', short: '协作', group: '对话', keywords: '权限 委派 对话 授权 后续 跟进', icon: Users },
   { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret', icon: MessagesSquare },
   { id: 'gmail', name: 'Gmail', short: 'Gmail', group: '集成', keywords: 'Google 邮箱 邮件 OAuth', icon: Mail },
 ] as const
 
-export default function ConnectionSettings({ close, initialTab, changed }: { close: () => void; initialTab: SettingsTab; changed: (value: Connections) => void }) {
+export default function ConnectionSettings({ close, initialTab, changed, collaboration, setCollaboration, canCollaborate, conversationName, peerRooms }: {
+  close: () => void; initialTab: SettingsTab; changed: (value: Connections) => void
+  collaboration?: Collaboration; setCollaboration: (value: Collaboration | undefined) => void
+  canCollaborate: boolean; conversationName: string; peerRooms: Summary[]
+}) {
   const working = useRef(false)
   const pending = useRef<Provider | null>(null)
   const [tab, setTab] = useState<SettingsTab>(initialTab)
@@ -64,7 +73,7 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
   }
   function clearFile() { setFile(null); if (fileInput.current) fileInput.current.value = '' }
   function disconnect() {
-    if (tab === 'models') return
+    if (tab !== 'qq' && tab !== 'gmail') return
     void run(async () => {
       apply(await integrate<Connections>({ action: 'disconnect', provider: tab }))
       if (tab === 'qq') { setAppId(''); setSecret('') }
@@ -97,8 +106,25 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
     <button className="settings-close" type="button" title="关闭设置" aria-label="关闭设置" onClick={close}><X size={17}/></button>
     <div className="settings-scroll" ref={scroll} aria-busy={busy}>
       <div className="settings-content">
+        <section hidden={tab !== 'agent'} aria-label="智能体设置">
+          {state?.instructions && <AgentSettings key={state.instructions.revision ?? 'default'} saved={state.instructions} apply={apply} busy={busy} run={run} notify={setNotice}/>}
+        </section>
         <section hidden={tab !== 'models'} aria-label="模型服务设置">
           {state ? <ModelSettings profiles={state.models} apply={apply} busy={busy} run={run} notify={setNotice}/> : !error && <p role="status">读取配置中…</p>}
+        </section>
+        <section hidden={tab !== 'collaboration'} aria-label="本轮协作设置">
+          <div className="provider-heading"><h3>本轮协作</h3></div>
+          <p className="field-help">{canCollaborate ? `授权仅用于「${conversationName}」中的下一条新消息。` : '先为当前对话选择支持协作的已配置模型。'}</p>
+          <label className="check-field"><input type="checkbox" checked={Boolean(collaboration)} disabled={!canCollaborate}
+            onChange={e => setCollaboration(e.target.checked ? { peers: [], followUp: false } : undefined)}/>允许委派给协作者</label>
+          {collaboration && canCollaborate && <div className="connection-tools"><h4>收件对话</h4>
+            <p className="field-help">留空时使用独立的资料研究和复核对话。选定已有对话时，协作者可以读取该对话的历史。</p>
+            {peerRooms.map(r => <label className="check-field" key={r.id}><input type="checkbox" checked={collaboration.peers.includes(r.id)}
+              onChange={e => setCollaboration({ ...collaboration, peers: e.target.checked ?
+                [...collaboration.peers, r.id] : collaboration.peers.filter(id => id !== r.id) })}/>{r.goal}</label>)}
+            <label className="check-field"><input type="checkbox" checked={collaboration.followUp}
+              onChange={e => setCollaboration({ ...collaboration, followUp: e.target.checked })}/>允许本轮主动安排一次后续对话</label>
+          </div>}
         </section>
         <section hidden={tab !== 'qq'} aria-label="QQ 机器人设置">
           <div className="provider-heading"><h3>QQ 机器人</h3><span className={'connection-state' + (qq?.verified_at ? ' connected' : '')}>{qq?.verified_at ? '凭据已验证' : qq ? '已保存' : '未配置'}</span></div>
@@ -115,7 +141,7 @@ export default function ConnectionSettings({ close, initialTab, changed }: { clo
               })}>验证凭据</button></div>
           </form>
           {qq && <div className="connection-tools"><h4>测试私聊</h4>
-            <p className="field-help">开始后，用测试成员 QQ 在 150 秒内私聊发送面板口令。Lunima 会把比较草稿回复到同一私聊。</p>
+            <p className="field-help">开始后，用测试成员 QQ 在 150 秒内私聊发送面板口令。Lunima 会在同一私聊回复这串口令，确认消息收发正常。</p>
             {phrase ? <p className="test-phrase">测试口令 <code>{phrase}</code></p> :
               <button disabled={busy || !qq.verified_at || qqChanged} onClick={() => void run(async () => {
                 const code = 'Lunima ' + crypto.randomUUID().slice(0, 8)

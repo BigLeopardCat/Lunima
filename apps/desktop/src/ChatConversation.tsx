@@ -1,6 +1,7 @@
-import { lazy, Suspense, useState } from 'react'
-import { chatRoom, labels, type Snapshot, type Summary, type Turn } from './client'
-import type { Actions } from './Conversation'
+import { lazy, Suspense } from 'react'
+import { chatRoom, labels, modelForTurn, type Snapshot, type Summary, type Turn } from './client'
+import { DeliveryCard, type Actions } from './Conversation'
+import { waitingReceipts } from './conversationInput'
 import { SentAttachments } from './AttachmentList'
 
 const ChatMarkdown = lazy(() => import('./ChatMarkdown'))
@@ -10,17 +11,9 @@ interface Props {
   task: Snapshot
   rooms: Summary[]
   actions: Actions
-  busy: boolean
-  cooperative: boolean
-  steeringEnabled: boolean
-  prioritize: (urgent: boolean) => Promise<boolean>
-  revise: (goal: string) => Promise<boolean>
 }
 
-export default function ChatConversation({ turns, task, rooms, actions, busy, cooperative, steeringEnabled, prioritize, revise }: Props) {
-  const [editing, setEditing] = useState(false)
-  const [goal, setGoal] = useState('')
-
+export default function ChatConversation({ turns, task, rooms, actions }: Props) {
   return <div className="conversation chat-thread">{turns.map(turn => {
     const current = turn.id === task.id
     const pending = turn.state === 'running' || turn.state === 'accepted'
@@ -28,6 +21,7 @@ export default function ChatConversation({ turns, task, rooms, actions, busy, co
     const questions = current ? task.input_requests?.filter(q => q.state !== 'withdrawn') : undefined
     const askingUser = questions?.some(q => q.state === 'pending')
     const waitingForPeers = waiting && task.delegates?.some(d => ['accepted', 'running', 'waiting'].includes(d.state))
+    const receipts = waiting ? waitingReceipts(task) : []
     const originalGoal = turn.original_goal ?? turn.goal
     return <section key={turn.id} className="exchange">
       {turn.origin === 'finding' ? <small className="turn-origin">Lunima 的发现</small> :
@@ -50,27 +44,16 @@ export default function ChatConversation({ turns, task, rooms, actions, busy, co
         </div>)}
         {turn.artifact ? <Suspense fallback={<div className="plain-reply">{turn.artifact}</div>}><ChatMarkdown text={turn.artifact}/></Suspense> :
           pending && current && task.progress ? <div className="plain-reply">{task.progress}</div> :
-          pending ? <p className="reply-progress" role="status"><i aria-hidden="true"/>等待模型回复</p> :
-          !askingUser && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
+          pending ? <p className="reply-progress" role="status"><i aria-hidden="true"/>{modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}</p> :
+          !askingUser && !receipts.length && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
         {current && task.requested_by && <button className="link" onClick={() => actions.select(task.requested_by!)}>查看发起对话</button>}
         {current && task.delegates?.map(d => <button className="delegate-row" key={d.task} onClick={() => actions.select(d.task)}>
           <strong>{d.agent === 'Lunima' ? rooms.find(r => chatRoom(r) === d.conversation)?.goal ?? d.agent : d.agent}</strong>
           <span>{d.question}</span><small>{labels[d.state]}</small></button>)}
-        {(cooperative || steeringEnabled) && current && (pending || waiting) && <div className="task-controls">
-          <button disabled={busy} onClick={() => setEditing(!editing)}>调整目标</button>
-          {cooperative && <button disabled={busy} aria-pressed={Boolean(task.urgent)} onClick={() => void prioritize(!task.urgent)}>
-            {task.urgent ? '恢复普通优先级' : '优先处理'}</button>}
-          {editing && <form onSubmit={async e => {
-            e.preventDefault()
-            if (await revise(goal)) setEditing(false)
-          }}>
-            <input aria-label="新目标" required value={goal} onChange={e => setGoal(e.target.value)}/>
-            <button disabled={busy || !goal.trim()}>采用新目标</button>
-          </form>}
-        </div>}
-        {waiting && !waitingForPeers && <div className="receipt-actions">{task.pending_receipts?.map(p => <button key={p.operation}
-          disabled={busy} onClick={() => actions.recheck(p.operation)}>核对原操作</button>)}
-          <button disabled={busy} onClick={actions.cancel}>取消本轮</button></div>}
+        {current && task.delivery && <DeliveryCard proposal={task.delivery} task={task} actions={actions}/>}
+        {receipts.map(p => <p className="reply-status" key={p.operation}>
+          {p.action.tool} 的结果待核实。{modelForTurn(turn) && `可回复「${receipts.length === 1 ? '核对原操作' : '核对操作 ' + p.operation}」。`}{p.evidence}
+        </p>)}
       </div>
     </section>
   })}</div>

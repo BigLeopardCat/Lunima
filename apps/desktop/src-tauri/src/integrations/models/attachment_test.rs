@@ -1,7 +1,7 @@
 use super::*;
 use lunima_local::{
     chat,
-    executor::serve_with_chat,
+    executor::serve_desktop,
     protocol::{ClientCommand, call},
 };
 use std::{
@@ -74,13 +74,7 @@ fn executor_fixture() -> Result<()> {
     let root = PathBuf::from(
         std::env::var_os("LUNIMA_TEST_ATTACHMENT_ROOT").ok_or("missing fixture root")?,
     );
-    serve_with_chat(
-        &root,
-        false,
-        None,
-        2,
-        Some(Arc::new(Provider::new(root.clone())?)),
-    )
+    serve_desktop(&root, 2, Arc::new(Provider::new(root.clone())?))
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Value> {
@@ -124,6 +118,40 @@ fn wait_turn(root: &Path, task: &str) -> Result<Value> {
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn missing_profile_fails_the_turn_and_cannot_arm_a_new_reminder() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let _worker = Worker::start(root.path())?;
+    let profile = Uuid::new_v4().to_string();
+    let room = Uuid::new_v4().to_string();
+    let response = call(
+        root.path(),
+        serde_json::from_value(json!({"Chat":{
+            "command_id":"no-profile","conversation":room,"profile":profile,
+            "model":"absent","text":"do not generate an offline reply"
+        }}))?,
+    )?;
+    let stopped = wait_turn(root.path(), response["task"].as_str().unwrap())?;
+    assert_eq!(stopped["state"], "failed");
+    assert!(stopped["artifact"].is_null());
+    assert!(
+        stopped["problem"]
+            .as_str()
+            .unwrap()
+            .contains("设置中配置模型 API")
+    );
+    let error = call(
+        root.path(),
+        serde_json::from_value(json!({"ScheduleFollowUp":{
+            "id":room,"due_at_ms":1,"profile":profile,"model":"absent","text":"do not schedule"
+        }}))?,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("设置中配置模型 API"));
+    assert_eq!(call(root.path(), ClientCommand::FollowUps)?, json!([]));
+    Ok(())
 }
 
 #[test]

@@ -196,7 +196,7 @@ fn separate_clients_exit_and_executor_delivers_then_restarts() -> Result<()> {
     let duplicate = Command::new(env!("CARGO_BIN_EXE_lunima"))
         .arg("--workspace")
         .arg(dir.path())
-        .arg("serve")
+        .arg("demo-serve")
         .output()?;
     assert!(!duplicate.status.success());
     drop(server);

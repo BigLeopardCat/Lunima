@@ -15,11 +15,14 @@ export interface DraftAttachment {
 
 export interface Draft {
   text: string
-  steeringTask?: string
+  address?: string
+  collaboration?: Collaboration
   attachments: DraftAttachment[]
   attachmentProblem: string
   pendingFiles: number
 }
+
+export interface Collaboration { peers: string[]; followUp: boolean }
 
 export const emptyDraft: Draft = { text: '', attachments: [], attachmentProblem: '', pendingFiles: 0 }
 

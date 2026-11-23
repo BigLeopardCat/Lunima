@@ -14,15 +14,24 @@ export async function testTeam(page, shot) {
   const routeReady = new Promise(resolve => { allowRouting = resolve })
   let scheduled = false
   const server = createServer(async(req,res)=>{
+    if (req.method !== 'POST' || !['/v1/chat/completions', '/ledger/v1/chat/completions'].includes(req.url)) {
+      res.writeHead(404).end()
+      return
+    }
     let body=''
     for await(const chunk of req)body+=chunk
-    const payload=JSON.parse(body)
+    let payload
+    try { payload=JSON.parse(body) } catch { res.writeHead(400).end(); return }
+    if (!Array.isArray(payload.messages) || !payload.messages.length) { res.writeHead(422).end(); return }
     calls.push({path: req.url, ...payload})
     const last=payload.messages.at(-1).content
     let answer
     if(payload.messages[0]?.content.includes('主智能体')) {
       const plan=JSON.parse(last)
-      if (plan.goal === '请已有对话核对发票。') {
+      if (plan.goal === '先问我验收标准') {
+        const reply = plan.user_replies.find(r => r.state === 'answered')
+        answer = reply ? {action:'answer', text:'记录的验收标准是' + reply.reply} : {action:'ask', text:'你希望按什么标准验收？'}
+      } else if (plan.goal === '请已有对话核对发票。') {
         if (!plan.plan) {
           answer = {action:'update_plan', reason:'需要原始台账', steps:[{id:'ledger',title:'向会计核对发票',after:[],evidence:null}]}
         } else if (!plan.peer_replies.length) {
@@ -31,7 +40,7 @@ export async function testTeam(page, shot) {
         } else if (!plan.plan.steps[0].evidence) {
           answer = {action:'update_plan', reason:'会计对话已回复', steps:[{...plan.plan.steps[0],evidence:{kind:'peer',task:plan.peer_replies[0].task}}]}
         } else answer = {action:'answer', text:'会计对话已核对：' + plan.peer_replies[0].reply}
-      } else if (plan.goal === '采用调整后的范围') answer = {action:'answer', text:'已按新范围交付。'}
+      } else if (plan.goal === '目标改为采用调整后的范围') answer = {action:'answer', text:'已按新范围交付。'}
       else if(!plan.peer_replies.length) answer={action:'delegate',questions:plan.routes.map((r,i)=>({conversation:r.conversation,question:'独立核对事项 '+i}))}
       else if(plan.allow_follow_up) {scheduled=true; answer={action:'follow_up',minutes:1,text:'核对协作后的最终进展'}}
       else answer={action:'answer',text:'已合并两份证据：'+plan.peer_replies.map(r=>r.reply).join('，')}
@@ -49,31 +58,38 @@ export async function testTeam(page, shot) {
   server.listen(0,'127.0.0.1');await once(server,'listening')
   try {
     await button('新对话').click()
-    await page.getByRole('button', { name: /^切换模型/ }).click()
-    await page.getByRole('option', { name: '本地示例模型', exact: true }).click()
-    await button('示例任务').click()
-    await button('多智能体协作复核').click()
-    await page.getByText('核验已结束。乙方案的材料没有写明日常离线能力，需要采用什么判断标准？',{exact:true}).waitFor()
     const selected=()=>page.evaluate(async()=>{const ws=await window.__TAURI_INTERNALS__.invoke('connect');return localStorage.getItem('selected:'+ws.workspace)})
-    const localRoot=await selected()
-    const snapshot=await ipc({Show:{task:localRoot}})
-    assert.equal(snapshot.delegates.length,2)
-    assert.ok(snapshot.delegates.every(d=>d.state==='completed'&&d.reply))
-    await page.getByRole('button',{name:/资料研究.*请核查/}).click()
-    await button('查看发起对话').click()
-    await input.fill('以离线编辑能否保存为准');await button('发送消息').click()
-    await page.getByText(/按你补充的标准「以离线编辑能否保存为准」/).waitFor()
-    await button('新对话').click()
     await page.evaluate(base=>window.__TAURI_INTERNALS__.invoke('integration',{command:{action:'save_model',id:null,
       name:'本机协作模型',base_url:base,api_key:null,models:['team-fixture']}}),'http://127.0.0.1:'+server.address().port+'/v1')
     // Reopen settings so App uses the same refreshed model list as the normal save flow.
     await button('设置').click();await button('编辑 本机协作模型').waitFor();await button('关闭设置').click()
     await page.getByRole('button',{name:/^切换模型/}).click()
     await page.getByRole('option',{name:'team-fixture',exact:true}).click()
-    await button('协作').click()
+    async function collaborationSettings() { await button('设置').click(); await button('本轮协作').click() }
+    await collaborationSettings()
+    await page.getByLabel('允许委派给协作者').check()
+    await button('关闭设置').click()
+    await input.fill('先问我验收标准')
+    await button('发送消息').click()
+    await page.getByText('你希望按什么标准验收？', {exact:true}).waitFor()
+    const waiting = await selected()
+    const question = (await ipc({Show:{task:waiting}})).input_requests[0]
+    await button('新对话').click()
+    await input.fill('这项独立任务先交付')
+    await button('发送消息').click()
+    await page.getByText('Lunima 已主动核对后续进展。', {exact:true}).waitFor()
+    await page.getByRole('navigation', {name:'最近对话'}).getByRole('button', {name:/^先问我验收标准/}).click()
+    await input.fill('以签收为准')
+    await input.press('Enter')
+    await page.getByText('记录的验收标准是以签收为准', {exact:true}).waitFor()
+    const answered = (await ipc({Show:{task:waiting}})).input_requests[0]
+    assert.equal(answered.id, question.id)
+    assert.equal(answered.reply, '以签收为准')
+    await button('新对话').click()
+    await collaborationSettings()
     await page.getByLabel('允许委派给协作者').check()
     await page.getByLabel('允许本轮主动安排一次后续对话').check()
-    await button('完成').click()
+    await button('关闭设置').click()
     await input.fill('请两位协作者分别复核，并跟进结果。');await button('发送消息').click()
     const end=performance.now()+20000
     while(controls.size!==2 && performance.now()<end)await sleep(30)
@@ -95,7 +111,11 @@ export async function testTeam(page, shot) {
     await page.getByText('暂无待跟进事项',{exact:true}).waitFor()
     await button('关闭通知').click()
     const id=crypto.randomUUID(), text='主动提醒的独立对话'
-    const command={ScheduleFollowUp:{id,due_at_ms:Date.now()+800,text}}
+    const followProfile = await page.evaluate(async () => {
+      const status = await window.__TAURI_INTERNALS__.invoke('integration', {command:{action:'status'}})
+      return status.models.find(p => p.models.includes('team-fixture')).id
+    })
+    const command={ScheduleFollowUp:{id,due_at_ms:Date.now()+800,text,profile:followProfile,model:'team-fixture'}}
     await ipc(command);await ipc(command)
     await page.waitForFunction(async text=>(await window.__TAURI_INTERNALS__.invoke('request',{command:{Inbox:{before:null}}})).some(n=>n.subject===text),text)
     await button('通知与跟进').click()
@@ -124,10 +144,10 @@ export async function testTeam(page, shot) {
     await page.getByText('测试台账内部编号 47。', {exact:true}).waitFor()
     await newChat()
     await chooseModel('team-fixture')
-    await button('协作').click()
+    await collaborationSettings()
     await page.getByLabel('允许委派给协作者').check()
     await page.getByLabel('本轮只记录发票编号', {exact:true}).check()
-    await button('完成').click()
+    await button('关闭设置').click()
     await send('请已有对话核对发票。')
     await recent.getByRole('button', {name:'本轮只记录发票编号',exact:true}).click()
     await page.getByText('测试台账内部编号 47。', {exact:true}).waitFor()
@@ -149,18 +169,17 @@ export async function testTeam(page, shot) {
 
     controls.clear()
     await newChat()
-    await button('协作').click()
+    await collaborationSettings()
     await page.getByLabel('允许委派给协作者').check()
-    await button('完成').click()
+    await button('关闭设置').click()
     await send('先并行核对，等我调整范围。')
     const limit = performance.now() + 15000
     while (controls.size !== 2 && performance.now() < limit) await sleep(30)
     assert.equal(controls.size, 2)
     const revisedRoot = await selected()
     const children = (await ipc({Show:{task:revisedRoot}})).delegates
-    await button('调整目标').click()
-    await page.getByRole('textbox', {name:'新目标'}).fill('采用调整后的范围')
-    await button('采用新目标').click()
+    await send('目标改为采用调整后的范围')
+    await page.getByRole('status').filter({hasText:'已采用新目标'}).waitFor()
     for (const child of children) assert.equal((await ipc({Show:{task:child.task}})).state, 'cancelled')
     for (const release of controls.values()) release()
     await page.getByText('已按新范围交付。', {exact:true}).waitFor()
