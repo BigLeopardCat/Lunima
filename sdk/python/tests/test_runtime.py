@@ -53,6 +53,64 @@ class RuntimeContract(unittest.IsolatedAsyncioTestCase):
                 (await runtime.task(self.ctx, task.id).snapshot())["artifact"], "status"
             )
 
+    async def test_timer_restarts_with_its_plan_and_releases_the_only_slot(self):
+        due = int(time.time() * 1000) + 3500
+        calls = []
+
+        def model(task):
+            if not task["observations"]:
+                return Decision.act(READ.tool, READ.resource, task["goal"])
+            if task["goal"] == "pause" and task["version"] == 1:
+                if not task.get("plan"):
+                    return Decision.plan(
+                        1,
+                        "Keep the first receipt",
+                        [
+                            {
+                                "id": "read",
+                                "title": "Read the record",
+                                "after": [],
+                                "evidence": {"kind": "observation", "index": 0},
+                            }
+                        ],
+                    )
+                if not task.get("timers"):
+                    return Decision.wait_until("resume", due)
+                self.assertGreaterEqual(task["timers"][0]["elapsed_at_ms"], due)
+            return Decision.complete(task["observations"][-1]["output"])
+
+        def execute(call):
+            calls.append((call.task, call.version))
+            return call.input
+
+        async with self.host(execute, model=model, workers=1) as rt:
+            held, cancelled, changed = await asyncio.gather(
+                *(rt.submit(self.ctx, "pause", grants=[READ]) for _ in range(3))
+            )
+            for task in (held, cancelled, changed):
+                parked = await task.wait(states=["waiting"], timeout=10)
+                self.assertIn(
+                    {"kind": "timer", "key": "resume", "due_at_ms": due}, parked["waiting_on"]
+                )
+            sibling = await rt.submit(self.ctx, "second", grants=[READ])
+            self.assertEqual((await sibling.wait(timeout=10))["artifact"], "second")
+            await cancelled.cancel(version=1)
+            await changed.steer("new goal", version=1, replace=True)
+            self.assertEqual((await changed.wait(timeout=10))["artifact"], "new goal")
+            self.assertIsNone((await held.snapshot())["timers"][0]["elapsed_at_ms"])
+        await asyncio.sleep(max(0, due / 1000 - time.time()) + 0.05)
+        async with self.host(execute, model=model, workers=1) as rt:
+            held = rt.task(self.ctx, held.id)
+            result = await held.wait(timeout=10)
+            self.assertEqual(
+                (result["version"], result["plan"]["revision"], result["artifact"]), (1, 1, "pause")
+            )
+            self.assertEqual(calls.count((held.id, 1)), 1)
+            for task, expected in ((held, 1), (cancelled, 0), (changed, 0)):
+                events = await rt.task(self.ctx, task.id).trace()
+                self.assertEqual(sum(e["kind"] == "timer_elapsed" for e in events), expected)
+                self.assertEqual(sum(e["kind"] == "timer_withdrawn" for e in events), 1 - expected)
+
     async def test_revision_overlaps_and_old_result_stays_historical(self):
         started, release, second_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
         original_operation = []

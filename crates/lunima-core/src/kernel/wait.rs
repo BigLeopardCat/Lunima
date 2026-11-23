@@ -3,6 +3,23 @@ use crate::{Result, Snapshot, WaitReason};
 
 pub(super) fn reasons(db: &Db, task: &Snapshot) -> Result<Vec<WaitReason>> {
     let mut reasons = Vec::new();
+    if task.limits.is_some()
+        && let Some(reason) = db.optional(
+            "SELECT held FROM task_limits WHERE task=?1 AND held IS NOT NULL",
+            params![task.id],
+            |r| r.get(0),
+        )?
+    {
+        reasons.push(WaitReason::ExecutionLimit { reason });
+    }
+    for timer in &task.timers {
+        if timer.elapsed_at_ms.is_none() {
+            reasons.push(WaitReason::Timer {
+                key: timer.key.clone(),
+                due_at_ms: timer.due_at_ms,
+            });
+        }
+    }
     if let Some(approval) = super::approval::wait_reason(db, task)? {
         reasons.push(approval);
     }

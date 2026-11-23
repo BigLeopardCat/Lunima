@@ -32,6 +32,13 @@ fn record(db: &Db, task: &str, kind: &str, detail: &str, operation: Option<&str>
         ),
         params![task, kind, detail, operation],
     )?;
+    if matches!(kind, "accepted" | "steered" | "revised") {
+        db.execute(
+            "INSERT INTO first_model_calls(task,version) SELECT id,version FROM tasks WHERE id=?1
+                    ON CONFLICT(task,version) DO NOTHING",
+            params![task],
+        )?;
+    }
     if matches!(
         kind,
         "agent_received"

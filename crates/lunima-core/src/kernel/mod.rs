@@ -16,13 +16,17 @@ mod context;
 mod control;
 mod delivery;
 mod follow_up;
+mod initiative;
 mod input;
+mod limits;
 mod memory;
+mod metrics;
 mod plan;
 mod recovery;
 mod runtime;
 mod steering;
 mod storage;
+mod task_timer;
 mod trace;
 use trace::{event, operation_event};
 mod wait;
@@ -53,6 +57,14 @@ impl<'a> ToolCall<'a> {
 
 pub struct Kernel {
     db: Db,
+}
+
+enum StepNotice {
+    ModelStarted,
+    ModelReturned(std::time::Duration),
+    Dispatched,
+    ToolReturned(std::time::Duration),
+    TimerScheduled,
 }
 
 impl Kernel {
@@ -106,6 +118,7 @@ impl Kernel {
                 pause_before,
                 required_delivery,
             },
+            &crate::ExecutionLimits::default(),
         )
     }
 
@@ -116,7 +129,9 @@ impl Kernel {
         grants: &[Grant],
         context: Option<&TaskContext>,
         options: TaskOptions<'_>,
+        limits: &crate::ExecutionLimits,
     ) -> Result<String> {
+        limits::validate(limits)?;
         if command.trim().is_empty() || goal.trim().is_empty() {
             return Err("command and goal must not be empty".into());
         }
@@ -132,6 +147,7 @@ impl Kernel {
                 || context::get(&tx, &id)?.as_ref() != context
                 || original_tool.as_deref() != options.pause_before
                 || delivery::requirement(&tx, &id, 1)?.as_ref() != options.required_delivery
+                || limits::original(&tx, &id)? != *limits
             {
                 return Err(CommandError::Conflict(
                     "command ID conflict: original submission preserved".into(),
@@ -144,6 +160,13 @@ impl Kernel {
             return Err(CommandError::Conflict("command ID conflict".into()).into());
         }
         let id = insert_task(&tx, command, goal, grants, context, options)?;
+        if *limits != crate::ExecutionLimits::default() {
+            let policy = serde_json::to_string(limits)?;
+            tx.execute(
+                "INSERT INTO task_limits(task,original,policy) VALUES(?1,?2,?2)",
+                params![id, policy],
+            )?;
+        }
         tx.commit()?;
         Ok(id)
     }
@@ -190,18 +213,29 @@ impl Kernel {
     }
 
     pub fn snapshot(&mut self, id: &str) -> Result<Snapshot> {
+        self.snapshot_for_step(id).map(|(task, _)| task)
+    }
+
+    fn snapshot_for_step(&mut self, id: &str) -> Result<(Snapshot, bool)> {
         let tx = self.db.read()?;
-        let mut task = tx.one(
-            "SELECT t.id,t.goal,t.version,t.state,t.observations,t.artifact,t.problem,t.grants,u.task,b.task
+        let (mut task, has_timers, first_model_pending) = tx.one(
+            "SELECT t.id,t.goal,t.version,t.state,t.observations,t.artifact,t.problem,t.grants,u.task,b.task,
+             CASE WHEN EXISTS (SELECT 1 FROM task_timers w WHERE w.task=t.id AND w.version=t.version) THEN 1 ELSE 0 END,
+             (SELECT feedback FROM tool_feedback f WHERE f.task=t.id AND f.version=t.version),
+             (SELECT policy FROM task_limits WHERE task=t.id),
+             CASE WHEN EXISTS (SELECT 1 FROM first_model_calls m WHERE m.task=t.id AND m.version=t.version AND m.started_at_ms IS NULL) THEN 1 ELSE 0 END
              FROM tasks t LEFT JOIN urgent_tasks u ON u.task=t.id LEFT JOIN background_checks b ON b.task=t.id WHERE t.id=?1",
             params![id],
             |r| {
-                Ok(Snapshot {
+                Ok((Snapshot {
                     id: r.get(0)?,
                     goal: r.get(1)?,
                     version: r.get(2)?,
                     state: r.get(3)?,
                     observations: serde_json::from_str(&r.get::<String>(4)?)?,
+                    tools: Vec::new(),
+                    limits: r.get::<Option<String>>(12)?.map(|s| serde_json::from_str(&s)).transpose()?,
+                    tool_feedback: r.get::<Option<String>>(11)?.map(|json| serde_json::from_str(&json)).transpose()?,
                     background_check: r.get::<Option<String>>(9)?.is_some(),
                     memories: Vec::new(),
                     artifact: r.get(5)?,
@@ -218,11 +252,15 @@ impl Kernel {
                     requested_by: None,
                     progress: None,
                     waiting_on: Vec::new(),
+                    timers: Vec::new(),
                     plan: None,
                     prior_plan: None,
-                })
+                }, r.get::<bool>(10)?,r.get::<bool>(13)?))
             },
         )?;
+        if has_timers {
+            task.timers = task_timer::list(&tx, id, task.version)?;
+        }
         task.context = context::get(&tx, id)?;
         task.plan = plan::latest(&tx, id, task.version)?;
         if task.version > 1 && task.plan.is_none() {
@@ -299,7 +337,7 @@ impl Kernel {
             |r| r.get(0),
         )?;
         tx.commit()?;
-        Ok(task)
+        Ok((task, first_model_pending))
     }
 
     pub fn events(&self, id: &str, after: i64) -> Result<Vec<Event>> {
@@ -321,10 +359,15 @@ impl Kernel {
         host: &impl Host,
         completion: &dyn CompletionPolicy,
     ) -> Result<bool> {
+        if let Some((task, due)) = self.next_task_timer()?
+            && due <= self.db.unix_time_ms()?
+        {
+            self.resume_due_timer(&task)?;
+        }
         let Some((_, id, version)) = self.ready(0, 1)?.into_iter().next() else {
             return Ok(false);
         };
-        self.step(&id, version, model, host, completion, &|| {})?;
+        self.step(&id, version, model, host, completion, &|_| {})?;
         Ok(true)
     }
 
@@ -335,9 +378,9 @@ impl Kernel {
         model: &impl Model,
         host: &impl Host,
         completion: &dyn CompletionPolicy,
-        dispatched: &impl Fn(),
+        notify: &impl Fn(StepNotice),
     ) -> Result<()> {
-        let mut task = self.snapshot(id)?;
+        let (mut task, mut first_model_pending) = self.snapshot_for_step(id)?;
         if task.version != claimed_version {
             return Ok(());
         }
@@ -347,14 +390,15 @@ impl Kernel {
         if (task.state == "waiting" || (task.state == "running" && !task.delegates.is_empty()))
             && self.resume_agents(&task)?
         {
-            task = self.snapshot(id)?;
+            (task, first_model_pending) = self.snapshot_for_step(id)?;
         }
         if task.version != claimed_version || !matches!(task.state.as_str(), "accepted" | "running")
         {
             return Ok(());
         }
         let version = task.version;
-        if let Err(error) = self.advance(task, model, host, completion, dispatched) {
+        if let Err(error) = self.advance(task, model, host, completion, notify, first_model_pending)
+        {
             // A storage failure after tool execution must leave the durable
             // dispatch recoverable when the executor is restarted.
             if error.downcast_ref::<StorageError>().is_some() {
@@ -376,11 +420,12 @@ impl Kernel {
 
     fn advance(
         &mut self,
-        task: Snapshot,
+        mut task: Snapshot,
         model: &impl Model,
         host: &impl Host,
         completion: &dyn CompletionPolicy,
-        dispatched: &impl Fn(),
+        notify: &impl Fn(StepNotice),
+        first_model_pending: bool,
     ) -> Result<()> {
         let pending = task
             .pending_receipts
@@ -414,7 +459,26 @@ impl Kernel {
             )?;
             let decision = match proposal {
                 Some(json) => Decision::Act(serde_json::from_str(&json)?),
-                None => model.next(&task)?,
+                None => {
+                    if let Some(deadline) = task.limits.as_ref().and_then(|l| l.deadline_ms)
+                        && self.db.unix_time_ms()? >= deadline
+                        && self.hold_expired_deadline(&task)?
+                    {
+                        return Ok(());
+                    }
+                    task.tools = task
+                        .grants
+                        .iter()
+                        .filter_map(|grant| {
+                            host.tool_definition(grant)
+                                .map(|definition| crate::GrantedTool {
+                                    grant: grant.clone(),
+                                    definition: definition.clone(),
+                                })
+                        })
+                        .collect();
+                    self.model_decision(&task, model, first_model_pending, notify)?
+                }
             };
             let pending_peers = task
                 .delegates
@@ -426,11 +490,18 @@ impl Kernel {
                 | Decision::Delegate(_)
                 | Decision::RequestDelivery(_)
                 | Decision::AwaitPeers
+                | Decision::WaitUntil { .. }
                     if task.background_check =>
                 {
                     return Err("background checks can only dispatch granted tools or conclude their research".into());
                 }
                 Decision::AwaitPeers => return self.await_peers(&task),
+                Decision::WaitUntil { key, due_at_ms } => {
+                    if self.wait_until(&task, &key, due_at_ms)? {
+                        notify(StepNotice::TimerScheduled);
+                    }
+                    return Ok(());
+                }
                 Decision::Complete(_) | Decision::RequestDelivery(_) if pending_peers => {
                     return self.await_peers(&task);
                 }
@@ -457,10 +528,26 @@ impl Kernel {
         let overlap = host
             .supports(&action)
             .then(|| host.can_overlap_revision(&action));
+        if retry.is_none()
+            && overlap.is_some()
+            && (task
+                .grants
+                .iter()
+                .any(|g| g.tool == action.tool && g.resource == action.resource)
+                || task
+                    .delivery
+                    .as_ref()
+                    .is_some_and(|d| d.authorizes(&task.id) && d.action == action))
+        {
+            let issues = host.validate_input(&action);
+            if !issues.is_empty() {
+                return self.reject_tool_input(&task, &action, issues);
+            }
+        }
         let Some(operation) = self.dispatch(&task, &action, retry, overlap)? else {
             return Ok(());
         };
-        dispatched();
+        notify(StepNotice::Dispatched);
         // Outside the transaction. A crash leaves the original operation ID
         // available for reconciliation. A revised goal cannot reuse its output.
         let pending = PendingReceipt {
@@ -469,7 +556,10 @@ impl Kernel {
             action,
             evidence: None,
         };
-        match host.execute_for(&ToolCall::new(&task, &pending), &pending.action) {
+        let started = std::time::Instant::now();
+        let output = host.execute_for(&ToolCall::new(&task, &pending), &pending.action);
+        notify(StepNotice::ToolReturned(started.elapsed()));
+        match output {
             Ok(output) => self.record_output(&task.id, &pending, &output, false),
             Err(error) => match Self::lookup(host, &task, &pending) {
                 Reconciliation::Applied(output) => {
@@ -496,6 +586,44 @@ impl Kernel {
         }
     }
 
+    fn reject_tool_input(
+        &mut self,
+        task: &Snapshot,
+        action: &Action,
+        issues: Vec<crate::FieldIssue>,
+    ) -> Result<()> {
+        let tx = self.db.write(Some(&task.id), None)?;
+        if !tx.exists(
+            "SELECT 1 FROM tasks WHERE id=?1 AND version=?2 AND state IN ('accepted','running')",
+            params![task.id, task.version],
+        )? {
+            return Ok(());
+        }
+        let attempt = task.tool_feedback.as_ref().map_or(1, |f| f.attempt + 1);
+        let feedback = crate::ToolFeedback {
+            attempt,
+            issues,
+            tool: action.tool.clone(),
+            resource: action.resource.clone(),
+        };
+        let json = serde_json::to_string(&feedback)?;
+        tx.execute(
+            "INSERT INTO tool_feedback(task,version,feedback) VALUES(?1,?2,?3)
+            ON CONFLICT(task,version) DO UPDATE SET feedback=excluded.feedback",
+            params![task.id, task.version, json],
+        )?;
+        event(&tx, &task.id, "tool_input_rejected", &json)?;
+        if attempt >= 3 {
+            let reason = "structured arguments failed validation three times";
+            tx.execute(
+                "UPDATE tasks SET state='failed',problem=?2 WHERE id=?1",
+                params![task.id, reason],
+            )?;
+            event(&tx, &task.id, "failed", reason)?;
+        }
+        tx.commit()
+    }
+
     fn dispatch(
         &mut self,
         task: &Snapshot,
@@ -504,10 +632,10 @@ impl Kernel {
         overlap: Option<bool>,
     ) -> Result<Option<String>> {
         let tx = self.db.write(Some(&task.id), None)?;
-        let (version, state, json): (i64, String, String) = tx.one(
-            "SELECT version,state,grants FROM tasks WHERE id=?1",
+        let (version, state, json, limits): (i64, String, String, Option<String>) = tx.one(
+            "SELECT t.version,t.state,t.grants,l.policy FROM tasks t LEFT JOIN task_limits l ON l.task=t.id WHERE t.id=?1",
             params![&task.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         if version != task.version || !matches!(state.as_str(), "accepted" | "running") {
             return Ok(None);
@@ -523,6 +651,23 @@ impl Kernel {
             return Err("action outside host grant".into());
         }
         let overlap = overlap.ok_or_else(|| format!("tool is unavailable: {}", action.tool))?;
+        if let Some(policy) = limits
+            && limits::hold_if_exhausted(
+                &tx,
+                &task.id,
+                &serde_json::from_str(&policy)?,
+                retry.is_none(),
+            )?
+        {
+            tx.commit()?;
+            return Ok(None);
+        }
+        if task.tool_feedback.is_some() {
+            tx.execute(
+                "DELETE FROM tool_feedback WHERE task=?1 AND version=?2",
+                params![task.id, version],
+            )?;
+        }
         if let Some(operation) = retry {
             if delivery.as_ref().is_some_and(|d| d.id != operation) {
                 return Err("delivery operation does not match the approved request".into());

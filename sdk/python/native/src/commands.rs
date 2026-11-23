@@ -1,6 +1,6 @@
 use lunima_core::{
-    AgentRoute, ApprovalRule, Control, FollowUp, Grant, Kernel, MemoryChange, Result, Scheduler,
-    TaskContext, TaskOptions,
+    AgentRoute, ApprovalRule, Control, ExecutionLimits, FollowUp, Grant, Kernel, MemoryChange,
+    Result, Scheduler, TaskContext, TaskOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +20,8 @@ pub enum Command {
         peers: Vec<AgentRoute>,
         pause_before: Option<String>,
         required_delivery: Option<Grant>,
+        #[serde(default)]
+        limits: ExecutionLimits,
     },
     Control {
         task: String,
@@ -29,6 +31,10 @@ pub enum Command {
     },
     Snapshot {
         task: String,
+    },
+    Timing {
+        task: String,
+        version: Option<i64>,
     },
     History {
         before: Option<String>,
@@ -85,6 +91,24 @@ pub enum Command {
         before: Option<i64>,
         limit: i64,
     },
+    Interest {
+        topic: String,
+    },
+    SetInterest {
+        topic: String,
+        expected_revision: i64,
+        interest: Option<lunima_core::Interest>,
+    },
+    ScheduleInterest {
+        topic: String,
+        revision: i64,
+        event_id: String,
+        due_at_ms: i64,
+    },
+    ContactReceipt {
+        topic: String,
+        event_id: String,
+    },
 }
 
 pub fn run(
@@ -108,6 +132,7 @@ pub fn run(
             peers,
             pause_before,
             required_delivery,
+            limits,
         } => {
             for peer in peers {
                 grants.push(peer.grant()?);
@@ -116,7 +141,8 @@ pub fn run(
                 pause_before: pause_before.as_deref(),
                 required_delivery: required_delivery.as_ref(),
             };
-            let task = k.submit_with_options_in_context(ctx, &command, &goal, &grants, options)?;
+            let task =
+                k.submit_limited_in_context(ctx, &command, &goal, &grants, options, &limits)?;
             scheduler.wake();
             json!(task)
         }
@@ -131,6 +157,9 @@ pub fn run(
             json!(receipt)
         }
         Command::Snapshot { task } => json!(k.snapshot_in_context(ctx, &task)?),
+        Command::Timing { task, version } => {
+            json!(k.first_dispatch_timing_in_context(ctx, &task, version)?)
+        }
         Command::History { before, limit } => {
             json!(k.conversation_history(ctx, before.as_deref(), limit)?)
         }
@@ -189,6 +218,28 @@ pub fn run(
         Command::Inbox { before, limit } => {
             json!(k.inbox_for_subject(&ctx.tenant, &ctx.subject, before, limit)?)
         }
+        Command::Interest { topic } => json!(k.interest(ctx, &topic)?),
+        Command::SetInterest {
+            topic,
+            expected_revision,
+            interest,
+        } => {
+            let state = k.set_interest(ctx, &topic, expected_revision, interest.as_ref())?;
+            scheduler.wake_follow_ups();
+            scheduler.wake();
+            json!(state)
+        }
+        Command::ScheduleInterest {
+            topic,
+            revision,
+            event_id,
+            due_at_ms,
+        } => {
+            let state = k.schedule_interest(ctx, &topic, revision, &event_id, due_at_ms)?;
+            scheduler.wake_follow_ups();
+            json!(state)
+        }
+        Command::ContactReceipt { topic, event_id } => k.contact_receipt(ctx, &topic, &event_id)?,
     };
     Ok(value)
 }

@@ -15,6 +15,7 @@ from types import TracebackType
 from typing import Any, Callable
 from uuid import uuid4
 
+from .context import ContextPolicy
 from .contracts import (
     ApprovalPolicy,
     ApprovalRule,
@@ -25,12 +26,16 @@ from .contracts import (
     ConversationPage,
     Decision,
     Event,
+    ExecutionLimits,
+    FirstDispatchTiming,
     Grant,
+    Interest,
     LunimaError,
     Model,
     NotFound,
     Peer,
     Reconciliation,
+    RuntimeMetrics,
     Snapshot,
     SystemInstructions,
     Tool,
@@ -82,6 +87,7 @@ class Runtime:
         workers: int = 4,
         completion: CompletionPolicy | None = None,
         system_instructions: SystemInstructions | None = None,
+        context_policy: ContextPolicy | None = None,
     ) -> None:
         if (sqlite is None) == (postgres is None):
             raise ValueError("choose one SQLite file or PostgreSQL URL")
@@ -103,6 +109,7 @@ class Runtime:
         ):
             raise TypeError("system_instructions must be text or a resolver")
         self._system_instructions = system_instructions
+        self._context_policy = context_policy
         self._process: asyncio.subprocess.Process | None = None
         self._opening = False
         self._close_task: asyncio.Task[None] | None = None
@@ -144,6 +151,11 @@ class Runtime:
                     "workers": self._workers,
                     "custom_completion": self._completion is not None,
                     "tools": list(self._tools),
+                    "definitions": {
+                        name: asdict(tool.definition)
+                        for name, tool in self._tools.items()
+                        if tool.definition is not None
+                    },
                     "resources": {
                         name: sorted(tool.resources)
                         for name, tool in self._tools.items()
@@ -265,6 +277,8 @@ class Runtime:
                     if not isinstance(instructions, str):
                         raise TypeError("system instruction resolver must return text or None")
                     args["system_instructions"] = instructions
+                if self._context_policy is not None:
+                    await self._context_policy.assemble(args, self.history)
                 decision = await _invoke(self._model, args)
                 if not isinstance(decision, Decision):
                     raise TypeError("model must return a Decision")
@@ -361,6 +375,10 @@ class Runtime:
             raise ValueError("history limit must be between 1 and 100")
         return await self._command("history", ctx, before=before, limit=limit)
 
+    async def metrics(self) -> RuntimeMetrics:
+        """Sample this scheduler owner's capacity and cumulative callback counters."""
+        return await self._request("metrics")
+
     async def submit(
         self,
         ctx: Context,
@@ -371,6 +389,7 @@ class Runtime:
         command_id: str | None = None,
         pause_before: str | None = None,
         required_delivery: Grant | None = None,
+        limits: ExecutionLimits | None = None,
     ) -> Task:
         task_id = await self._command(
             "submit",
@@ -381,6 +400,7 @@ class Runtime:
             peers=[asdict(p) for p in peers],
             pause_before=pause_before,
             required_delivery=asdict(required_delivery) if required_delivery else None,
+            limits=asdict(limits or ExecutionLimits()),
         )
         return self.task(ctx, task_id)
 
@@ -452,6 +472,36 @@ class Runtime:
     async def revoke(self, ctx: Context, source: str, event_id: str) -> dict:
         return await self._command("revoke", ctx, source=source, event_id=event_id)
 
+    async def interest(self, ctx: Context, topic: str) -> dict:
+        return await self._command("interest", ctx, topic=topic)
+
+    async def set_interest(
+        self, ctx: Context, topic: str, interest: Interest | None, *, expected_revision: int
+    ) -> dict:
+        """Save explicit consent, or pass None to withdraw outstanding checks for the topic."""
+        return await self._command(
+            "set_interest",
+            ctx,
+            topic=topic,
+            expected_revision=expected_revision,
+            interest=asdict(interest) if interest is not None else None,
+        )
+
+    async def schedule_interest(
+        self, ctx: Context, topic: str, *, revision: int, event_id: str, due_at_ms: int
+    ) -> dict:
+        return await self._command(
+            "schedule_interest",
+            ctx,
+            topic=topic,
+            revision=revision,
+            event_id=event_id,
+            due_at_ms=due_at_ms,
+        )
+
+    async def contact_receipt(self, ctx: Context, topic: str, event_id: str) -> dict:
+        return await self._command("contact_receipt", ctx, topic=topic, event_id=event_id)
+
     async def occurrence(self, ctx: Context, source: str, event_id: str) -> dict:
         return await self._command("occurrence", ctx, source=source, event_id=event_id)
 
@@ -476,6 +526,10 @@ class Task:
 
     async def snapshot(self) -> Snapshot:
         return await self.runtime._command("snapshot", self.context, task=self.id)
+
+    async def timing(self, *, version: int | None = None) -> FirstDispatchTiming:
+        """Read durable first-dispatch milestones for one authorized goal version."""
+        return await self.runtime._command("timing", self.context, task=self.id, version=version)
 
     async def events(self, *, after: int = 0, limit: int = 100) -> list[Event]:
         return await self.runtime._command(
@@ -514,6 +568,14 @@ class Task:
             command=_command_id(command_id),
             version=version,
             change=change,
+        )
+
+    async def set_limits(
+        self, limits: ExecutionLimits, *, version: int, command_id: str | None = None
+    ) -> ControlReceipt:
+        """Replace the task's limits and resume a hold if the new policy permits."""
+        return await self.control(
+            {"SetLimits": asdict(limits)}, version=version, command_id=command_id
         )
 
     async def review_action(

@@ -19,25 +19,7 @@ impl AgentRoute {
     }
 }
 
-impl Kernel {
-    /// Waiting parents become runnable from persisted child states, including after a crash.
-    pub(super) fn ready(&self, cursor: i64, limit: i64) -> Result<Vec<(i64, String, i64)>> {
-        // A host running ordinary conversations can page directly through its ready index.
-        // Use the merged query for priorities, peer waits and interrupted superseded writes.
-        if !self.db.exists("SELECT 1 FROM agent_requests WHERE pending=1 UNION ALL
-            SELECT 1 FROM steering_barriers UNION ALL
-            SELECT 1 FROM urgent_tasks u JOIN tasks t ON t.id=u.task WHERE t.state IN ('accepted','running','waiting') LIMIT 1", params![])? {
-            let read = |sql: &str, count: i64| {
-                self.db.all(sql, params![cursor,count], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            };
-            let mut rows = read("SELECT rowid,id,version FROM tasks WHERE state IN ('accepted','running') AND rowid>?1 ORDER BY rowid LIMIT ?2", limit)?;
-            let remaining = limit - rows.len() as i64;
-            if cursor > 0 && remaining > 0 {
-                rows.extend(read("SELECT rowid,id,version FROM tasks WHERE state IN ('accepted','running') AND rowid<=?1 ORDER BY rowid LIMIT ?2", remaining)?);
-            }
-            return Ok(rows);
-        }
-        self.db.all("WITH runnable AS (
+pub(super) const RUNNABLE: &str = "
             SELECT id,rowid AS seq,version FROM tasks WHERE state IN ('accepted','running')
             UNION ALL SELECT t.id,t.rowid,t.version FROM tasks t WHERE t.state='waiting' AND EXISTS (
                 SELECT 1 FROM steering_barriers b WHERE b.task=t.id
@@ -48,13 +30,44 @@ impl Kernel {
             WHERE NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=t.id)
             AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=t.id AND a.version=t.version)
             AND NOT EXISTS (SELECT 1 FROM input_requests i WHERE i.task=t.id AND i.state='pending')
+            AND NOT EXISTS (SELECT 1 FROM task_timers w WHERE w.task=t.id AND w.version=t.version AND w.elapsed_at_ms IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM task_limits l WHERE l.task=t.id AND l.held IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM action_approvals a WHERE a.task=t.id AND a.version=t.version AND a.state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.task=t.id AND d.version=t.version AND d.required=1 AND d.state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM checkpoints p WHERE p.task=t.id AND p.released=0 AND p.proposed_version IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM agent_requests a JOIN tasks c ON c.id=a.child
                 WHERE a.parent=w.parent AND a.version=w.version AND a.pending=1 AND c.state NOT IN ('completed','failed','cancelled'))
-        ) SELECT r.seq,r.id,r.version FROM runnable r LEFT JOIN urgent_tasks u ON u.task=r.id
-          ORDER BY CASE WHEN u.task IS NULL THEN 1 ELSE 0 END, CASE WHEN r.seq>?1 THEN 0 ELSE 1 END, r.seq LIMIT ?2",
+        ";
+
+impl Kernel {
+    pub(super) fn ordinary_queue(&self) -> Result<bool> {
+        Ok(!self.db.exists("SELECT 1 FROM agent_requests WHERE pending=1 UNION ALL
+            SELECT 1 FROM steering_barriers UNION ALL
+            SELECT 1 FROM urgent_tasks u JOIN tasks t ON t.id=u.task WHERE t.state IN ('accepted','running','waiting') LIMIT 1", params![])?)
+    }
+
+    /// Waiting parents become runnable from persisted child states, including after a crash.
+    pub(super) fn ready(&self, cursor: i64, limit: i64) -> Result<Vec<(i64, String, i64)>> {
+        // A host running ordinary conversations can page directly through its ready index.
+        // Use the merged query for priorities, peer waits and interrupted superseded writes.
+        if self.ordinary_queue()? {
+            let read = |sql: &str, count: i64| {
+                self.db.all(sql, params![cursor, count], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+            };
+            let mut rows = read(
+                "SELECT rowid,id,version FROM tasks WHERE state IN ('accepted','running') AND rowid>?1 ORDER BY rowid LIMIT ?2",
+                limit,
+            )?;
+            let remaining = limit - rows.len() as i64;
+            if cursor > 0 && remaining > 0 {
+                rows.extend(read("SELECT rowid,id,version FROM tasks WHERE state IN ('accepted','running') AND rowid<=?1 ORDER BY rowid LIMIT ?2", remaining)?);
+            }
+            return Ok(rows);
+        }
+        self.db.all(&format!("WITH runnable AS ({RUNNABLE}) SELECT r.seq,r.id,r.version FROM runnable r LEFT JOIN urgent_tasks u ON u.task=r.id
+          ORDER BY CASE WHEN u.task IS NULL THEN 1 ELSE 0 END, CASE WHEN r.seq>?1 THEN 0 ELSE 1 END, r.seq LIMIT ?2"),
           params![cursor,limit], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
     }
 
@@ -133,6 +146,8 @@ impl Kernel {
             AND NOT EXISTS (SELECT 1 FROM steering_barriers WHERE task=?1)
             AND NOT EXISTS (SELECT 1 FROM actions a JOIN receipt_reviews r USING(operation) WHERE a.task=?1 AND a.version=?2)
             AND NOT EXISTS (SELECT 1 FROM input_requests WHERE task=?1 AND state='pending')
+            AND NOT EXISTS (SELECT 1 FROM task_timers WHERE task=?1 AND version=?2 AND elapsed_at_ms IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM task_limits WHERE task=?1 AND held IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM action_approvals WHERE task=?1 AND version=?2 AND state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM deliveries WHERE task=?1 AND version=?2 AND required=1 AND state IN ('pending','declined'))
             AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE task=?1 AND released=0 AND proposed_version IS NOT NULL)
@@ -174,6 +189,7 @@ pub(super) fn withdraw(tx: &Transaction<'_>, parent: &str, version: i64) -> Resu
         if tx.execute("UPDATE tasks SET state='cancelled',problem=NULL WHERE id=?1 AND state IN ('accepted','running','waiting')",params![child])? == 1 {
             let child_version=tx.one("SELECT version FROM tasks WHERE id=?1",params![child],|r|r.get(0))?;
             input::withdraw(tx,&child,child_version)?;
+            super::task_timer::withdraw(tx,&child,child_version)?;
             approval::withdraw(tx,&child,child_version)?;
             delivery::invalidate(tx,&child,child_version)?;
             withdraw(tx,&child,child_version)?;

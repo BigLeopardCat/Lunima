@@ -140,12 +140,32 @@ impl Kernel {
         grants: &[Grant],
         options: TaskOptions<'_>,
     ) -> Result<String> {
+        self.submit_limited_in_context(
+            context,
+            command,
+            goal,
+            grants,
+            options,
+            &crate::ExecutionLimits::default(),
+        )
+    }
+
+    pub fn submit_limited_in_context(
+        &mut self,
+        context: &TaskContext,
+        command: &str,
+        goal: &str,
+        grants: &[Grant],
+        options: TaskOptions<'_>,
+        limits: &crate::ExecutionLimits,
+    ) -> Result<String> {
         self.submit_task(
             &context.command(command)?,
             goal,
             grants,
             Some(context),
             options,
+            limits,
         )
     }
 

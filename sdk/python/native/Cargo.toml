@@ -1,6 +1,6 @@
 [package]
 name = "lunima-python-runtime"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Native Lunima runtime bundled with the Python SDK"
@@ -11,6 +11,6 @@ publish = false
 resolver = "3"
 
 [dependencies]
-lunima-core = { path = "../../../crates/lunima-core", features = ["sqlite", "postgres-store"] }
+lunima-core = { path = "../../../crates/lunima-core", features = ["sqlite", "postgres-store", "structured-tools"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
