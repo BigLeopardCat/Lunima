@@ -17,14 +17,17 @@ Lunima 想做一个**有主见、做事有分寸的 AI 搭档**。我们用「�
 | 组件 | 从这里开始 |
 | --- | --- |
 | [Lunima Core](crates/lunima-core) | Rust 模型与工具接口、任务状态、调度、取消和回执。使用 `sqlite` 或 `postgres-store` 启用持久执行 |
+| [Python SDK](sdk/python) | 在 Python 中导入 `lunima`，注册模型、异步工具和协作者，复用同一 Rust 内核。支持 SQLite 和 PostgreSQL |
 | [本地宿主与 CLI](crates/lunima-local) | 独立执行进程、本机通信协议、固定模型和比较样例。命令行程序名为 `lunima` |
 | [Lunima Desktop](apps/desktop) | React 对话工作台和 Tauri 窗口。桌面与 CLI 共用本地宿主 |
 
-Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core 在工具派发前核验授权和任务状态。Web SDK 的首个接口将随实际网站接入确定，iOS 和 Android 属于后续官方应用。
+Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core 在工具派发前核验授权和任务状态。网站后端可通过 Rust 或 Python 接入。面向浏览器的 TypeScript SDK 随首个实际网站接入确定，iOS 和 Android 属于后续官方应用。
 
 微信私聊有一个独立的试接示例。它把本人发给 ClawBot 的一次测试口令交给本地执行器，再将实际生成的比较草稿回到原对话。可以先离线回放，或只实测腾讯绑定入口。[微信试接](examples/weixin/README.md)
 
 ### 嵌入网站后端
+
+Python 后端可以安装 [Lunima Python SDK](sdk/python/README.md)，在服务生命周期内打开 `Runtime`。每次请求用已认证的用户上下文提交任务，取回任务编号后即可返回。后续请求凭版本追加要求、取消，或按事件游标取回进展。[异步客服示例](sdk/python/examples/support.py)
 
 网站后端可直接依赖 `lunima-core`，推荐启用 `postgres-store`。例如，业务仓库与 Lunima 在同一父目录时，在业务项目的 `Cargo.toml` 中加入下面的依赖。
 
@@ -122,7 +125,11 @@ OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/infe
 
 在同一项委托里，用户可以问「你为什么这么判断」，得到与原始材料和当时要求对应的回答。任务的工作记录用于这次委托。跨任务复用偏好时，用户需要能看见、纠正和清除这些记录。
 
-桌面版已验收独立工具调用重叠、单项取消、向其他对话求证，以及根据回信或用户改口调整计划。任务和对话历史可以恢复，模型会读取当前对话近期已完成的问答。跨对话复用用户偏好仍在设计阶段。[协作验收](docs/coordination.md#怎样在本地验收) · [首个长期记忆用例](docs/roadmap.md#首个长期记忆用例)
+Core 可以保存版本化计划、工具回执和具体等待原因。宿主按话题授权后，同一个 Agent 在新对话中可以读取用户明确保存的偏好。后台调查可以安静结束，有证据且获得通知授权的新发现才进入收件箱。[Agent 运行时设计](docs/adr/0003-agent-runtime.md) · [协作验收](docs/coordination.md#怎样在本地验收) · [首个长期记忆用例](docs/roadmap.md#首个长期记忆用例)
+
+同一段模型对话正在执行时，可以直接输入追加要求，也可以改目标。Lunima 会先在原对话确认哪条要求已生效、还有哪些工作在途。追加保留未完成的协作分支，替换会撤回旧分支。有空闲执行槽时，新版对话可以在旧模型请求返回前继续。[同一对话的运行约定](docs/adr/0003-agent-runtime.md#同一对话怎样接新要求)
+
+Windows 桌面的左侧面板可以打开本地文件夹。普通模型对话支持粘贴 PNG、JPEG 截图或选择附件，使用支持视觉输入的模型可直接读图。文本和代码保留行号。随附的可选文档插件读取 PDF 的文字层、DOCX 正文段落与表格、XLSX 的工作表与单元格。只有选择并发送的文件才进入该轮模型请求。[文件读取接口](crates/lunima-attachment-api) · [文档读取插件](crates/lunima-document-plugin)
 
 ## 在本地开始开发
 

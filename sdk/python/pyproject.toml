@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=70.1", "wheel>=0.43"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lunima"
+version = "0.1.0"
+requires-python = ">=3.11"
+description = "Async Python host for the durable Lunima agent runtime"
+readme = "README.md"
+
+[tool.setuptools]
+packages = ["lunima"]
+
+[tool.setuptools.package-data]
+lunima = ["py.typed"]

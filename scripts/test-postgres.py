@@ -5,12 +5,14 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import sys
 import tempfile
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", type=Path, required=True, help="PostgreSQL directory containing initdb and pg_ctl")
+    parser.add_argument("--python-sdk", action="store_true", help="also exercise the wheel installed in this Python environment")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     binaries = args.bin.resolve(strict=True)
@@ -34,10 +36,13 @@ def main():
         try:
             env = {**os.environ, "LUNIMA_TEST_DATABASE_URL": f"postgres://lunima_test:{password}@127.0.0.1:{port}/postgres?sslmode=disable"}
             subprocess.run(["cargo", "test", "--locked", "-p", "lunima-core", "--no-default-features", "--features", "postgres-store",
-                            "--test", "parallel", "--test", "follow_ups", "--test", "agents", "--", "--ignored"], check=True, env=env, cwd=root)
+                            "--test", "parallel", "--test", "follow_ups", "--test", "agents", "--test", "agent_runtime",
+                            "--", "--ignored"], check=True, env=env, cwd=root)
             env["DATABASE_URL"] = env["LUNIMA_TEST_DATABASE_URL"]
             subprocess.run(["cargo", "run", "--locked", "-p", "lunima-core", "--example", "embedded", "--no-default-features",
                             "--features", "postgres-store"], check=True, env=env, cwd=root)
+            if args.python_sdk:
+                subprocess.run([sys.executable, "-I", "sdk/python/tests/test_runtime.py", "-v"], check=True, env=env, cwd=root)
         finally:
             pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
 

@@ -5,6 +5,7 @@ members = [
     "crates/lunima-attachment-api",
     "crates/lunima-document-plugin",
     "apps/desktop/src-tauri",
+    "sdk/python/native",
 ]
 default-members = [
     "crates/lunima-core",

@@ -30,6 +30,21 @@ jobs:
       - name: Check formatting, lint and behavior
         run: ./scripts/check.ps1 -Desktop:($IsWindows)
 
+  python-windows:
+    name: Windows Python wheel
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: '1.92.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.92.0 --profile minimal
+      - run: python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
+      - run: python -m pip install --no-index --find-links target/python-dist lunima
+      - run: python -I sdk/python/tests/test_runtime.py -v
+
   postgres:
     name: PostgreSQL kernel contracts
     runs-on: ubuntu-latest
@@ -59,5 +74,12 @@ jobs:
             exit 1
           fi
       - run: cargo clippy --locked -p lunima-core --lib --no-default-features --features postgres-store -- -D warnings
-      - run: cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups -- --ignored
+      - run: cargo test --locked -p lunima-core --no-default-features --features postgres-store --test parallel --test follow_ups --test agents --test agent_runtime -- --ignored
       - run: DATABASE_URL="$LUNIMA_TEST_DATABASE_URL" cargo run --locked -p lunima-core --example embedded --no-default-features --features postgres-store
+      - name: Verify the Python host against both stores
+        run: |
+          cargo clippy --locked -p lunima-python-runtime --all-targets -- -D warnings
+          python -m pip wheel --no-deps --wheel-dir target/python-dist ./sdk/python
+          python -m pip install --no-index --find-links target/python-dist lunima
+          env -u LUNIMA_TEST_DATABASE_URL python -I sdk/python/tests/test_runtime.py -v
+          python -I sdk/python/tests/test_runtime.py -v
