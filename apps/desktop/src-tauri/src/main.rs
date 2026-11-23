@@ -2,11 +2,12 @@
 
 mod integrations;
 mod notifications;
+mod source_folders;
 
 use clap::Parser;
 use lunima_local::{
-    Result, executor,
-    protocol::{self, ClientCommand, Endpoint},
+    Result, chat, executor,
+    protocol::{self, ClientCommand},
     sample,
 };
 use serde_json::{Value, json};
@@ -80,8 +81,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = startup.lock().map_err(|e| e.to_string())?;
         ensure_executor(&root).map_err(|e| e.to_string())?;
-        let bytes = fs::read(root.join("endpoint.json")).map_err(|e| e.to_string())?;
-        let endpoint: Endpoint = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let endpoint = protocol::endpoint(&root).map_err(|e| e.to_string())?;
         let mut templates=vec![
             json!({"goal":"Private","title":"比较两份方案","prompt":sample::PRIVATE_GOAL}),
             json!({"goal":"OfflinePrivate","title":"只看离线能力","prompt":sample::OFFLINE_PRIVATE_GOAL}),
@@ -94,7 +94,14 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             templates.push(json!({"goal":"SlowComparison","title":"慢速复核两份方案","prompt":sample::SLOW_GOAL}));
             templates.push(json!({"goal":"SlowOffline","title":"慢速复核离线能力","prompt":sample::SLOW_OFFLINE_GOAL}));
         }
-        Ok(json!({"workspace":sample::display_path(&root),"templates":templates,"supports_chat":endpoint.supports_chat,"supports_collaboration":endpoint.supports_collaboration}))
+        Ok(json!({
+            "workspace": sample::display_path(&root),
+            "templates": templates,
+            "supports_chat": endpoint.supports_chat,
+            "supports_collaboration": endpoint.supports_collaboration,
+            "supports_attachments": endpoint.supports_attachments,
+            "supports_steering": endpoint.supports_steering,
+        }))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -114,6 +121,27 @@ async fn request(
             notifications::show_pending(&app, &root);
         }
         result
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn stage_chat_attachment(
+    desktop: tauri::State<'_, Desktop>,
+    conversation: String,
+    name: String,
+    data: String,
+) -> std::result::Result<chat::AttachmentRef, String> {
+    let root = desktop.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !protocol::endpoint(&root)
+            .map_err(|e| e.to_string())?
+            .supports_attachments
+        {
+            return Err("当前执行器未接入聊天附件，请更新并重新启动 Lunima。".into());
+        }
+        chat::stage_attachment(&root, &conversation, &name, &data).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -168,11 +196,17 @@ fn run() -> Result<()> {
                 startup: Arc::default(),
                 activities: Arc::default(),
             });
+            app.manage(source_folders::SourceFolders::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             connect,
             request,
+            stage_chat_attachment,
+            source_folders::open_source_folder,
+            source_folders::close_source_folder,
+            source_folders::list_source_folder,
+            source_folders::read_source_file,
             integration,
             notifications::notification_settings
         ])

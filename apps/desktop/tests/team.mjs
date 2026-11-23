@@ -23,9 +23,13 @@ export async function testTeam(page, shot) {
     if(payload.messages[0]?.content.includes('主智能体')) {
       const plan=JSON.parse(last)
       if (plan.goal === '请已有对话核对发票。') {
-        if (!plan.peer_replies.length) {
+        if (!plan.plan) {
+          answer = {action:'update_plan', reason:'需要原始台账', steps:[{id:'ledger',title:'向会计核对发票',after:[],evidence:null}]}
+        } else if (!plan.peer_replies.length) {
           await routeReady
           answer = {action:'delegate', questions:[{conversation:plan.routes[0].conversation, question:'查一下那张发票。'}]}
+        } else if (!plan.plan.steps[0].evidence) {
+          answer = {action:'update_plan', reason:'会计对话已回复', steps:[{...plan.plan.steps[0],evidence:{kind:'peer',task:plan.peer_replies[0].task}}]}
         } else answer = {action:'answer', text:'会计对话已核对：' + plan.peer_replies[0].reply}
       } else if (plan.goal === '采用调整后的范围') answer = {action:'answer', text:'已按新范围交付。'}
       else if(!plan.peer_replies.length) answer={action:'delegate',questions:plan.routes.map((r,i)=>({conversation:r.conversation,question:'独立核对事项 '+i}))}
@@ -132,6 +136,9 @@ export async function testTeam(page, shot) {
     await page.getByText('已入账。', {exact:true}).waitFor()
     await button('查看发起对话').click()
     await page.getByText('会计对话已核对：已入账。', {exact:true}).waitFor()
+    const ledgerParent = await ipc({Show:{task:await selected()}})
+    assert.equal(ledgerParent.plan.revision, 2)
+    assert.deepEqual(ledgerParent.plan.steps[0].evidence,{kind:'peer',task:ledgerParent.delegates[0].task})
     const recipient = calls.find(c => c.messages.at(-1).content === '查一下那张发票。')
     assert.equal(recipient.model, 'ledger-model')
     assert.match(recipient.path, /^\/ledger\/v1\//)
@@ -158,6 +165,27 @@ export async function testTeam(page, shot) {
     for (const release of controls.values()) release()
     await page.getByText('已按新范围交付。', {exact:true}).waitFor()
     assert.equal((await ipc({Show:{task:revisedRoot}})).version, 2)
+    const profile = JSON.parse(ledgerParent.grants.find(g => g.tool === 'model.plan').resource).profile
+    async function memoryTurn(text, topics = []) {
+      const {task} = await ipc({Chat:{command_id:crypto.randomUUID(),conversation:crypto.randomUUID(),
+        profile,model:'team-fixture',text,memory_topic:topics}})
+      await page.waitForFunction(async id => (await window.__TAURI_INTERNALS__.invoke('request',
+        {command:{Show:{task:id}}})).state === 'completed',task)
+      return {task, messages:calls.findLast(c => c.messages.some(message => message.content === text)).messages}
+    }
+    const original = await memoryTurn('记住，找工作时我偏好亚洲时区。')
+    const target = {task:original.task, topic:'jobs', key:'timezone', revision:0, command_id:'remember-asia'}
+    assert.deepEqual(await ipc({Remember:{target,value:'Asia/Shanghai'}}),{revision:1})
+    assert.match(JSON.stringify((await memoryTurn('看一下第一个岗位。',['jobs'])).messages), /Asia\/Shanghai/)
+    assert.doesNotMatch(JSON.stringify((await memoryTurn('看一下我的代码。',['code'])).messages), /Asia\/Shanghai/)
+    const correction = await memoryTurn('以后请优先考虑欧洲时区。')
+    const updated = {...target,task:correction.task,revision:1,command_id:'prefer-europe'}
+    await ipc({Remember:{target:updated,value:'Europe/Paris'}})
+    const remembered = (await memoryTurn('看一下第二个岗位。',['jobs'])).messages
+    assert.match(JSON.stringify(remembered), /Europe\/Paris/)
+    assert.doesNotMatch(JSON.stringify(remembered), /Asia\/Shanghai/)
+    await ipc({Forget:{target:{...updated,revision:2,command_id:'forget-timezone'}}})
+    assert.doesNotMatch(JSON.stringify((await memoryTurn('看一下第三个岗位。',['jobs'])).messages), /Europe\/Paris|Asia\/Shanghai/)
     console.log(JSON.stringify({parallelModelCalls:arrivals.size, reverseReplies:'correlated', replanned:true,
       recipientModelAndHistory:'isolated', revisedInFlight:'old branches withdrawn', scheduledByAgent:true,
       proactiveConversation:'delivered once and read'}))

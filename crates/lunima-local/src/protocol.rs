@@ -85,7 +85,32 @@ pub enum ClientCommand {
         #[arg(long)]
         #[serde(default)]
         allow_follow_up: bool,
+        #[arg(skip)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_ids: Vec<String>,
+        /// Explicit topics to recall for this turn of this agent.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        memory_topic: Vec<String>,
         text: String,
+    },
+    /// Save or correct a user-confirmed preference with its source message.
+    Remember {
+        #[command(flatten)]
+        target: MemoryTarget,
+        value: String,
+    },
+    /// Remove a preference at the revision the user reviewed.
+    Forget {
+        #[command(flatten)]
+        target: MemoryTarget,
+    },
+    /// Read current preferences in a topic using an authorized chat task.
+    Memories {
+        task: String,
+        topic: String,
+        #[arg(long)]
+        after: Option<String>,
     },
     /// Submit the fixed comparison sample. Reuse the command ID for retries.
     Submit {
@@ -159,6 +184,14 @@ pub enum ClientCommand {
         target: TaskControl,
         text: String,
     },
+    /// Add to or replace the goal of an active turn while the executor is busy.
+    Steer {
+        #[command(flatten)]
+        target: TaskControl,
+        #[arg(long, value_parser = parse_steering)]
+        mode: lunima_core::SteeringMode,
+        text: String,
+    },
     Refresh {
         #[arg(long)]
         after: Option<i64>,
@@ -211,6 +244,27 @@ fn full() -> Comparison {
     Comparison::Full
 }
 
+fn parse_steering(mode: &str) -> std::result::Result<lunima_core::SteeringMode, String> {
+    match mode {
+        "append" => Ok(lunima_core::SteeringMode::Append),
+        "replace" => Ok(lunima_core::SteeringMode::Replace),
+        _ => Err("expected append or replace".into()),
+    }
+}
+
+#[derive(Args, Serialize, Deserialize)]
+pub struct MemoryTarget {
+    pub task: String,
+    #[arg(long)]
+    pub topic: String,
+    #[arg(long)]
+    pub key: String,
+    #[arg(long)]
+    pub revision: i64,
+    #[arg(long)]
+    pub command_id: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Endpoint {
     pub address: String,
@@ -225,6 +279,12 @@ pub struct Endpoint {
     pub supports_chat: bool,
     #[serde(default)]
     pub supports_collaboration: bool,
+    #[serde(default)]
+    pub supports_attachments: bool,
+    #[serde(default)]
+    pub supports_memory: bool,
+    #[serde(default)]
+    pub supports_steering: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Request {
@@ -237,11 +297,25 @@ pub struct Response {
     pub error: Option<String>,
 }
 
-pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
-    let endpoint: Endpoint = serde_json::from_slice(
+pub fn endpoint(root: &Path) -> Result<Endpoint> {
+    Ok(serde_json::from_slice(
         &fs::read(root.join("endpoint.json"))
             .map_err(|e| format!("cannot read endpoint; start `lunima serve` first: {e}"))?,
-    )?;
+    )?)
+}
+
+pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
+    let endpoint = endpoint(root)?;
+    if !endpoint.supports_memory
+        && matches!(&command, ClientCommand::Chat { memory_topic, .. } if !memory_topic.is_empty())
+    {
+        return Err("当前执行器尚未接入跨对话记忆，请更新并重新启动 Lunima。".into());
+    }
+    if !endpoint.supports_attachments
+        && matches!(&command, ClientCommand::Chat { attachment_ids, .. } if !attachment_ids.is_empty())
+    {
+        return Err("当前执行器未接入聊天附件，请更新并重新启动 Lunima。".into());
+    }
     let address: SocketAddr = endpoint.address.parse()?;
     if !address.ip().is_loopback() {
         return Err("executor address must be loopback".into());
@@ -265,4 +339,32 @@ pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
         return Err(error.into());
     }
     response.result.ok_or_else(|| "missing response".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_executor_cannot_silently_drop_attachment_ids() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("endpoint.json"),
+            br#"{"address":"unused","token":"test","supports_chat":true}"#,
+        )?;
+        let mut command = serde_json::json!({"Chat": {
+            "command_id": "test", "conversation": "room", "profile": "profile",
+            "model": "model", "text": "plain older message"
+        }});
+        let parsed: ClientCommand = serde_json::from_value(command.clone())?;
+        assert!(
+            serde_json::to_value(parsed)?["Chat"]
+                .get("attachment_ids")
+                .is_none()
+        );
+        command["Chat"]["attachment_ids"] = serde_json::json!(["opaque-id"]);
+        let error = call(root.path(), serde_json::from_value(command)?).unwrap_err();
+        assert!(error.to_string().contains("当前执行器未接入聊天附件"));
+        Ok(())
+    }
 }

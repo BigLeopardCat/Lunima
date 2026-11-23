@@ -1,0 +1,12 @@
+[package]
+name = "lunima-document-plugin"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Bundled PDF, DOCX and XLSX document plugin for Lunima hosts"
+
+[dependencies]
+lunima-attachment-api = { path = "../lunima-attachment-api" }
+lopdf = { version = "0.47", default-features = false }
+quick-xml = "0.42"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Restore, [switch]$CancelFilePicker, [int]$X, [int]$Y)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Restore, [switch]$CancelFilePicker, [string]$PickFolder, [int]$X, [int]$Y)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -18,20 +18,34 @@ public static class LunimaWindowTest {
     [DllImport("user32")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     delegate bool EnumWindow(IntPtr hwnd, IntPtr value);
     [DllImport("user32")] static extern bool EnumWindows(EnumWindow callback, IntPtr value);
+    [DllImport("user32")] static extern bool EnumChildWindows(IntPtr window, EnumWindow callback, IntPtr value);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32")] static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string lParam);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
-    public static void CancelPicker(IntPtr owner) {
+    public static void UsePicker(IntPtr owner, string folder) {
         for (int i = 0; i < 160; i++) {
-            IntPtr cancel = IntPtr.Zero;
+            IntPtr action = IntPtr.Zero;
             EnumWindows(delegate(IntPtr w, IntPtr unused) {
                 if (w == owner || GetAncestor(w, 3) != owner || !IsWindowVisible(w)) return true;
                 var cls = new StringBuilder(64); GetClassName(w, cls, cls.Capacity);
-                if (cls.ToString() == "#32770") cancel = GetDlgItem(w, 2);
-                return cancel == IntPtr.Zero;
+                if (cls.ToString() != "#32770") return true;
+                if (String.IsNullOrEmpty(folder)) {
+                    action = GetDlgItem(w, 2);
+                } else {
+                    IntPtr edit = IntPtr.Zero;
+                    EnumChildWindows(w, delegate(IntPtr child, IntPtr ignored) {
+                        if (GetDlgCtrlID(child) == 0x480 && IsWindowVisible(child)) edit = child;
+                        return edit == IntPtr.Zero;
+                    }, IntPtr.Zero);
+                    if (edit != IntPtr.Zero && SendMessage(edit, 0x000C, IntPtr.Zero, folder) != IntPtr.Zero)
+                        action = GetDlgItem(w, 1);
+                }
+                return action == IntPtr.Zero;
             }, IntPtr.Zero);
-            if (cancel != IntPtr.Zero && PostMessage(cancel, 0xF5, IntPtr.Zero, IntPtr.Zero)) return;
+            if (action != IntPtr.Zero && PostMessage(action, 0xF5, IntPtr.Zero, IntPtr.Zero)) return;
             Thread.Sleep(50);
         }
         throw new Exception("No file picker owned by the test window appeared.");
@@ -104,6 +118,7 @@ if ($testProcess.ProcessName -ne 'lunima-desktop') {
     throw 'Expected the smoke test desktop window.'
 }
 $testWindow = [LunimaWindowTest]::Find($ProcessId)
-if ($CancelFilePicker) { [LunimaWindowTest]::CancelPicker($testWindow) }
+if ($CancelFilePicker) { [LunimaWindowTest]::UsePicker($testWindow, $null) }
+elseif ($PickFolder) { [LunimaWindowTest]::UsePicker($testWindow, $PickFolder) }
 elseif ($Restore) { [LunimaWindowTest]::Restore($testWindow) }
 else { [LunimaWindowTest]::Drag($testWindow, $X, $Y) }

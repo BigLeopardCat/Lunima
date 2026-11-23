@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+
+export async function testAttachments(page, shot, desktopPid, directory) {
+  const calls = []
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    calls.push(JSON.parse(Buffer.concat(chunks)))
+    res.setHeader('content-type', 'application/json')
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '附件回执已收到。' } }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+
+  const button = name => page.getByRole('button', { name, exact: true })
+  const composer = page.getByRole('textbox', { name: '消息' })
+  const draft = page.getByRole('list', { name: '待发送附件' })
+  const chooseModel = async name => {
+    await page.getByRole('button', { name: /^切换模型，当前为/ }).click()
+    await page.getByRole('option', { name, exact: true }).click()
+  }
+  const chooseFile = async file => {
+    const [picker] = await Promise.all([page.waitForEvent('filechooser'), button('添加附件').click()])
+    await picker.setFiles(file)
+  }
+  const paste = (image, text = '') => composer.evaluate((element, { image, text }) => {
+    const data = new DataTransfer()
+    if (image) data.items.add(new File([Uint8Array.from(atob(image), char => char.charCodeAt(0))], '剪贴板.png', { type: 'image/png' }))
+    if (text) data.setData('text/plain', text)
+    return element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  }, { image, text })
+
+  try {
+    await page.evaluate(base => window.__TAURI_INTERNALS__.invoke('integration', { command: {
+      action: 'save_model', id: null, name: '附件测试服务', base_url: base, api_key: null, models: ['attachment-fixture'],
+    } }), `http://127.0.0.1:${server.address().port}/v1`)
+    await button('设置').click()
+    await button('编辑 附件测试服务').waitFor()
+    await button('关闭设置').click()
+    const earlierConversation = page.getByRole('navigation', { name: '最近对话' }).getByRole('button').first()
+    await button('新对话').click()
+    await chooseModel('本地示例模型')
+    await composer.fill('留在原对话的文本')
+    assert.equal(await paste(null, '普通文字粘贴'), true)
+    assert.equal(await paste(png, '混合粘贴中的文本'), true)
+    await draft.getByText('剪贴板.png').waitFor()
+    await button('预览 剪贴板.png').click()
+    const preview = page.getByRole('dialog', { name: '预览 剪贴板.png' })
+    await preview.waitFor()
+    await page.waitForFunction(() => document.querySelector('.attachment-preview img')?.naturalWidth === 1)
+    await button('关闭预览').click()
+    await page.getByText('请从发送按钮旁选择已配置的模型来发送附件。').waitFor()
+    assert.ok(await button('发送消息').isDisabled())
+
+    const project = path.join(directory, '附件测试文件夹')
+    await mkdir(path.join(project, 'src'), { recursive: true })
+    await writeFile(path.join(project, 'src', 'nested.rs'), 'const FOLDER_MARKER: &str = "从文件夹选中的代码";')
+    const helper = fileURLToPath(new URL('./window.ps1', import.meta.url))
+    const folderPicker = (...flags) => Promise.all([
+      promisify(execFile)('powershell.exe', ['-NoProfile', '-File', helper, '-ProcessId', String(desktopPid), ...flags],
+        { windowsHide: true, timeout: 18000 }),
+      button('打开文件夹').click(),
+    ])
+    await folderPicker('-PickFolder', project)
+    await button('src').waitFor()
+    const nestedFile = button('添加 nested.rs 到消息')
+    assert.equal(await nestedFile.count(), 0)
+    await button('src').click()
+    await nestedFile.click()
+    await draft.getByText('nested.rs').waitFor()
+    await folderPicker('-CancelFilePicker')
+    await nestedFile.waitFor()
+    assert.equal(await composer.inputValue(), '留在原对话的文本')
+    await draft.getByText('剪贴板.png').waitFor()
+    await button('关闭文件夹').click()
+    await nestedFile.waitFor({ state: 'hidden' })
+    await draft.getByText('nested.rs').waitFor()
+    await earlierConversation.click()
+    assert.equal(await draft.count(), 0)
+    await button('新对话').click()
+    assert.equal(await composer.inputValue(), '留在原对话的文本')
+    await draft.getByText('剪贴板.png').waitFor()
+
+    await chooseModel('attachment-fixture')
+    await button('协作').click()
+    await page.getByLabel('允许委派给协作者').check()
+    assert.ok(await button('发送消息').isDisabled())
+    await page.getByLabel('允许委派给协作者').uncheck()
+    await button('完成').click()
+    await chooseFile({ name: 'fixture.rs', mimeType: 'text/plain', buffer: Buffer.from('const MARKER: &str = "可读取的代码";') })
+    await draft.getByText('fixture.rs').waitFor()
+    await chooseFile({ name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('不是有效的 PNG') })
+    await composer.fill('')
+    await composer.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+    assert.equal(calls.length, 0)
+    await button('发送消息').click()
+    await page.getByRole('alert').filter({ hasText: /PNG|图片|image/i }).waitFor()
+    assert.equal(calls.length, 0)
+    await draft.getByText('broken.png').waitFor()
+    await button('移除 broken.png').click()
+    await shot(page, 'chat-attachments')
+    await button('发送消息').click()
+    await page.getByText('附件回执已收到。', { exact: true }).waitFor()
+    assert.equal(await draft.count(), 0)
+    const sent = page.getByRole('list', { name: '已发送附件' })
+    await sent.getByText('剪贴板.png').waitFor()
+    await sent.getByText('fixture.rs').waitFor()
+    await sent.getByText('nested.rs').waitFor()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].model, 'attachment-fixture')
+    const parts = calls[0].messages.at(-1).content
+    assert.ok(parts.some(part => part.type === 'image_url' && part.image_url.url === `data:image/png;base64,${png}`))
+    assert.ok(parts.some(part => part.type === 'text' && part.text.includes('可读取的代码')))
+    assert.ok(parts.some(part => part.type === 'text' && part.text.includes('从文件夹选中的代码')))
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+}

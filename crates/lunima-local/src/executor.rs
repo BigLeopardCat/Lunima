@@ -1,15 +1,17 @@
 //! Single-owner local executor used by the CLI and the independent desktop worker.
 use crate::{
     chat::{self, ChatProvider, LocalModel, LocalTools, Selection},
+    chat_attachments,
     protocol::{Choice, ClientCommand, Endpoint, Request, Response},
     sample::{self, SampleFault, SampleHost},
     team,
 };
 use fs2::FileExt;
 use lunima_core::{
-    AgentRoute, Control, Database, FollowUp, Grant, Kernel, Result, Runtime, Scheduler, Snapshot,
-    TaskContext,
+    AgentRoute, ContextEntry, Control, Database, FollowUp, Grant, Kernel, Result, Runtime,
+    Scheduler, Snapshot, TaskContext,
 };
+use serde::Serialize;
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -50,6 +52,7 @@ pub fn serve_with_chat(
     let host = Arc::new(LocalTools {
         sample: SampleHost::with_options(root, append_only, fault)?,
         database: database.clone(),
+        root: root.to_path_buf(),
         receipts: root.join("model-receipts.sqlite"),
         provider,
         scheduler: Default::default(),
@@ -62,11 +65,14 @@ pub fn serve_with_chat(
     let mut kernel = Kernel::session(&database)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = Endpoint {
+        supports_memory: true,
+        supports_steering: true,
         pid: std::process::id(),
         workers,
         supports_input: true,
         supports_chat: host.provider.is_some(),
         supports_collaboration: true,
+        supports_attachments: host.supports_attachments(),
         address: listener.local_addr()?.to_string(),
         token: uuid::Uuid::new_v4().to_string(),
     };
@@ -130,6 +136,23 @@ pub fn serve_with_chat(
     }
 }
 
+fn apply_memory(
+    kernel: &mut Kernel,
+    target: crate::protocol::MemoryTarget,
+    value: Option<String>,
+) -> Result<serde_json::Value> {
+    let ctx = owned_chat(kernel, &target.task)?;
+    let change = lunima_core::MemoryChange {
+        source_task: target.task,
+        topic: target.topic,
+        key: target.key,
+        expected_revision: target.revision,
+        value,
+    };
+    let revision = kernel.change_memory(&ctx, &target.command_id, &change)?;
+    Ok(serde_json::json!({"revision":revision}))
+}
+
 fn local_snapshot(mut task: Snapshot) -> Snapshot {
     if task.state == "waiting" {
         if let Some((operation, evidence)) = task
@@ -166,6 +189,14 @@ fn respond(stream: &mut TcpStream, result: Result<serde_json::Value>) {
     };
     let _ = serde_json::to_writer(&mut *stream, &response);
     let _ = stream.write_all(b"\n");
+}
+
+#[derive(Serialize)]
+struct ChatTurn {
+    #[serde(flatten)]
+    turn: ContextEntry,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<chat::AttachmentRef>,
 }
 
 fn read_command(stream: &mut TcpStream, token: &str) -> Result<ClientCommand> {
@@ -257,6 +288,18 @@ fn handle(
             return Ok(serde_json::json!({"task":task}));
         }
         ClientCommand::Prioritize { target, urgent } => (target, Control::SetPriority { urgent }),
+        ClientCommand::Steer { target, mode, text } => {
+            let ctx = owned_chat(kernel, &target.task)?;
+            let receipt = kernel.control_in_context(
+                &ctx,
+                &target.task,
+                &target.command_id,
+                target.version,
+                Control::Steer { mode, text },
+            )?;
+            scheduler.wake();
+            return Ok(serde_json::to_value(receipt)?);
+        }
         ClientCommand::ChangePlan { target, text } => {
             if text.trim().is_empty() || text.len() > 16_000 {
                 return Err("请提供具体的新目标。".into());
@@ -273,12 +316,21 @@ fn handle(
             coordinated,
             peer,
             allow_follow_up,
+            attachment_ids,
+            memory_topic,
             text,
         } => {
             if host.provider.is_none() {
                 return Err("此执行器未接入桌面模型服务。".into());
             }
-            if text.trim().is_empty() || text.len() > 24_000 {
+            let attached = !attachment_ids.is_empty();
+            if attached && !host.supports_attachments() {
+                return Err("当前执行器未接入聊天附件。".into());
+            }
+            if attached && (coordinated || !peer.is_empty() || allow_follow_up) {
+                return Err("附件只能随普通模型消息发送。".into());
+            }
+            if (text.trim().is_empty() && !attached) || text.len() > 24_000 {
                 return Err("每条消息限 24,000 UTF-8 字节，且不能为空。".into());
             }
             scheduler.health()?;
@@ -286,6 +338,15 @@ fn handle(
                 let ctx = owned_chat(kernel, &anchor)?;
                 if ctx.conversation != conversation {
                     return Err("目标会话已改变。".into());
+                }
+                if attached
+                    && kernel
+                        .snapshot_in_context(&ctx, &anchor)?
+                        .input_requests
+                        .iter()
+                        .any(|r| r.state == "pending")
+                {
+                    return Err("回复待处理问题时只能发送文字。".into());
                 }
                 ctx
             } else {
@@ -295,7 +356,7 @@ fn handle(
             if peer.len() > 8 {
                 return Err("每轮最多可选择八个协作对话。".into());
             }
-            let grants = if coordinated {
+            let mut grants = if coordinated {
                 let mut peers: Vec<AgentRoute> = Vec::new();
                 for id in peer {
                     let snapshot = kernel.snapshot(&id)?;
@@ -329,7 +390,19 @@ fn handle(
             } else {
                 vec![selection.grant()?]
             };
-            let task = kernel.submit_in_context(&ctx, &command_id, &text, &grants)?;
+            grants.extend(chat_attachments::grants(&host.root, &ctx, &attachment_ids)?);
+            if memory_topic.len() > 16 {
+                return Err("每轮最多可选择 16 个记忆话题。".into());
+            }
+            for topic in memory_topic {
+                grants.push(Grant::memory_topic(&topic)?);
+            }
+            let goal = if text.trim().is_empty() {
+                "请查看本轮附件。"
+            } else {
+                &text
+            };
+            let task = kernel.submit_in_context(&ctx, &command_id, goal, &grants)?;
             scheduler.wake();
             return Ok(serde_json::json!({"task":task}));
         }
@@ -350,6 +423,19 @@ fn handle(
             return Ok(serde_json::json!({ "task": task }));
         }
         ClientCommand::Ping => return Ok(serde_json::json!(true)),
+        ClientCommand::Memories { task, topic, after } => {
+            let ctx = owned_chat(kernel, &task)?;
+            return Ok(serde_json::to_value(kernel.memories_in_topic(
+                &ctx,
+                &topic,
+                after.as_deref(),
+                100,
+            )?)?);
+        }
+        ClientCommand::Remember { target, value } => {
+            return apply_memory(kernel, target, Some(value));
+        }
+        ClientCommand::Forget { target } => return apply_memory(kernel, target, None),
         ClientCommand::Reply {
             target,
             request,
@@ -370,7 +456,7 @@ fn handle(
             if after == Some(cursor) {
                 return Ok(serde_json::json!({ "cursor": cursor }));
             }
-            let mut tasks = kernel.list()?;
+            let mut tasks = kernel.visible_tasks()?;
             for item in &mut tasks {
                 if item.context.as_ref().is_some_and(chat::is_chat) {
                     item.goal = item.goal.chars().take(80).collect();
@@ -390,6 +476,10 @@ fn handle(
                     .into_iter()
                     .rev()
                 {
+                    let turn = ChatTurn {
+                        attachments: chat_attachments::references(&turn.grants)?,
+                        turn,
+                    };
                     bytes += serde_json::to_vec(&turn)?.len();
                     if bytes > 300_000 && !turns.is_empty() {
                         break;

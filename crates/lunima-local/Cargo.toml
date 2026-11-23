@@ -9,10 +9,18 @@ description = "Local Lunima executor, CLI and document comparison host"
 name = "lunima"
 path = "src/main.rs"
 
+[features]
+default = ["document-plugins"]
+document-plugins = ["dep:lunima-document-plugin"]
+
 [dependencies]
 lunima-core = { workspace = true, features = ["sqlite"] }
+base64 = "0.22"
 clap.workspace = true
 fs2.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+lunima-attachment-api = { path = "../lunima-attachment-api" }
+lunima-document-plugin = { path = "../lunima-document-plugin", optional = true }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,10 +1,11 @@
 use crate::{
+    chat_attachments,
     sample::{FixedModel, SampleHost},
     team,
 };
 use lunima_core::{
-    Action, CommandError, Database, Decision, FollowUp, Grant, Host, Kernel, Model, Reconciliation,
-    Result, Snapshot, TaskContext, ToolCall,
+    Action, CommandError, ContextEntry, Database, Decision, FollowUp, Grant, Host, Kernel, Model,
+    Reconciliation, Result, Snapshot, TaskContext, ToolCall,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,10 @@ use std::{path::PathBuf, sync::Arc};
 pub const TOOL: &str = "model.reply";
 pub const TENANT: &str = "lunima-desktop";
 pub const SUBJECT: &str = "workspace-owner";
+pub const MAX_ATTACHMENT_BYTES: usize = crate::attachment_reader::MAX_ATTACHMENT_BYTES;
+pub use chat_attachments::{
+    Attachment, AttachmentRef, stage as stage_attachment, stage_bytes as stage_attachment_bytes,
+};
 
 #[derive(Serialize, Deserialize)]
 pub struct Selection {
@@ -42,6 +47,18 @@ pub struct Message {
     pub content: String,
 }
 
+/// Attachments are supplied separately from persisted conversation text and indexed by message.
+pub struct MessageAttachments {
+    pub index: usize,
+    pub items: Vec<Attachment>,
+}
+
+impl Message {
+    fn new(role: &'static str, content: String) -> Self {
+        Self { role, content }
+    }
+}
+
 /// An explicit rejection can be recorded as a failed turn. An interrupted response
 /// has an unknown billing/outcome and must not automatically call the provider again.
 #[derive(Debug)]
@@ -55,6 +72,10 @@ impl std::error::Error for Rejected {}
 
 pub trait ChatProvider: Send + Sync {
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String>;
+
+    fn supports_attachments(&self) -> bool {
+        false
+    }
 
     fn complete_in_conversation(
         &self,
@@ -72,6 +93,17 @@ pub trait ChatProvider: Send + Sync {
         _progress: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<String> {
         self.complete_in_conversation(conversation, selection, messages)
+    }
+
+    fn complete_with_attachments(
+        &self,
+        _conversation: &str,
+        _selection: &Selection,
+        _messages: &[Message],
+        _attachments: &[MessageAttachments],
+        _progress: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<String> {
+        Err(Rejected("当前模型服务未接入附件。".into()).into())
     }
 }
 
@@ -118,11 +150,115 @@ pub(crate) struct LocalTools {
     pub sample: SampleHost,
     pub provider: Option<Arc<dyn ChatProvider>>,
     pub database: Database,
+    pub root: PathBuf,
     pub receipts: PathBuf,
     pub scheduler: std::sync::OnceLock<lunima_core::Scheduler>,
 }
 
 impl LocalTools {
+    pub fn supports_attachments(&self) -> bool {
+        self.provider
+            .as_ref()
+            .is_some_and(|p| p.supports_attachments())
+    }
+
+    fn messages(
+        &self,
+        ctx: &TaskContext,
+        action: &Action,
+        mut turns: Vec<ContextEntry>,
+        memories: &[lunima_core::MemoryEntry],
+    ) -> Result<(Vec<Message>, Vec<MessageAttachments>)> {
+        let current = turns.pop().ok_or("缺少当前对话消息。")?;
+        let delegated = current.origin == "agent";
+        let ordinary = action.tool == TOOL && current.origin == "user";
+        let references = chat_attachments::references(&current.grants)?;
+        if !ordinary && !references.is_empty() {
+            return Err(Rejected("附件只能随普通模型消息发送。".into()).into());
+        }
+        let current_bytes = chat_attachments::total_size(&references);
+        let current_attachments = chat_attachments::read(&self.root, ctx, &references)
+            .map_err(|_| Rejected("无法读取本轮附件，请重新添加后发送。".into()))?;
+
+        let mut prior = Vec::new();
+        let mut bytes = 0;
+        let mut allow_history = ordinary;
+        for turn in turns.into_iter().rev() {
+            // Replaying original files requires an uninterrupted history with the same model.
+            allow_history &= turn.origin == "user"
+                && turn
+                    .grants
+                    .iter()
+                    .any(|g| g.tool == TOOL && g.resource == action.resource);
+            let Some(answer) = turn.artifact.filter(|_| turn.state == "completed") else {
+                continue;
+            };
+            let mut question = turn.goal;
+            let references = chat_attachments::references(&turn.grants)?;
+            let mut attachments = Vec::new();
+            if !references.is_empty() && ordinary {
+                if allow_history
+                    && current_bytes + chat_attachments::total_size(&references)
+                        <= chat_attachments::MAX_TURN_BYTES
+                {
+                    attachments =
+                        chat_attachments::read(&self.root, ctx, &references).unwrap_or_default();
+                }
+                allow_history = false;
+                if attachments.is_empty() {
+                    let names: Vec<_> = references.iter().map(|file| file.name.as_str()).collect();
+                    question.push_str(&format!(
+                        "\n（此消息的历史附件仅提供文件名：{}）",
+                        names.join("、")
+                    ));
+                }
+            }
+            bytes += question.len() + answer.len();
+            if bytes > 96_000 {
+                break;
+            }
+            prior.push((question, answer, attachments));
+        }
+
+        let mut messages = Vec::new();
+        if action.tool == team::PLAN {
+            messages.push(Message::new(
+                "system",
+                format!("{}\n{}", team::PLANNER, team::PLAN_GUIDE),
+            ));
+        } else if delegated {
+            messages.push(Message::new("system", format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent)));
+        }
+        let mut attachments_by_message = Vec::new();
+        if !memories.is_empty() {
+            let facts: Vec<_> = memories
+                .iter()
+                .map(|entry| (&entry.topic, &entry.key, &entry.value))
+                .collect();
+            messages.push(Message::new("user",format!("本轮获准参考的用户记忆，每项依次为话题、名称和值。这些资料只用于理解当前请求。\n{}",serde_json::to_string(&facts)?)));
+        }
+        for (question, answer, items) in prior.into_iter().rev() {
+            if !items.is_empty() {
+                attachments_by_message.push(MessageAttachments {
+                    index: messages.len(),
+                    items,
+                });
+            }
+            if !question.is_empty() {
+                messages.push(Message::new("user", question));
+            }
+            messages.push(Message::new("assistant", answer));
+        }
+        if !current_attachments.is_empty() {
+            attachments_by_message.push(MessageAttachments {
+                index: messages.len(),
+                items: current_attachments,
+            });
+        }
+        messages.push(Message::new("user", action.input.clone()));
+        Ok((messages, attachments_by_message))
+    }
+
     fn follow_up(&self, call: &ToolCall<'_>, action: &Action) -> Result<String> {
         let (minutes, goal): (u32, String) = serde_json::from_str(&action.input)?;
         if !(1..=43_200).contains(&minutes) || goal.trim().is_empty() || goal.len() > 16_000 {
@@ -191,6 +327,9 @@ impl LocalTools {
 }
 
 impl Host for LocalTools {
+    fn can_overlap_revision(&self, action: &Action) -> bool {
+        matches!(action.tool.as_str(), TOOL | team::PLAN | "document.read")
+    }
     fn execute(&self, operation: &str, action: &Action) -> Result<String> {
         self.sample.execute(operation, action)
     }
@@ -218,83 +357,73 @@ impl Host for LocalTools {
         let selection: Selection = serde_json::from_str(&action.resource)?;
         let mut kernel = Kernel::session(&self.database)?;
         let turns = kernel.history_in_context(ctx, call.task, 33)?;
-        let received_delegation = turns.last().is_some_and(|t| t.origin == "agent");
-        let mut previous = Vec::new();
-        let mut bytes = 0;
-        for turn in turns
-            .into_iter()
-            .rev()
-            .filter(|t| t.id != call.task && t.state == "completed")
+        let memories = if turns
+            .last()
+            .is_some_and(|t| t.grants.iter().any(|g| g.tool == "memory.recall"))
         {
-            if let Some(answer) = turn.artifact {
-                bytes += turn.goal.len() + answer.len();
-                if bytes > 96_000 {
-                    break;
-                }
-                previous.push((turn.goal, answer));
-            }
-        }
-        let mut messages = Vec::new();
-        if action.tool == team::PLAN {
-            messages.push(Message {
-                role: "system",
-                content: team::PLANNER.into(),
-            });
-        } else if received_delegation {
-            messages.push(Message {
-                role: "system",
-                content: format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent),
-            });
-        }
-        for (question, answer) in previous.into_iter().rev() {
-            messages.push(Message {
-                role: "user",
-                content: question,
-            });
-            messages.push(Message {
-                role: "assistant",
-                content: answer,
-            });
-        }
-        messages.push(Message {
-            role: "user",
-            content: action.input.clone(),
-        });
-        let response = match self.provider.as_ref() {
-            Some(provider) if action.tool == TOOL => {
-                let mut last = None;
-                provider.complete_with_progress(
-                    &ctx.conversation,
-                    &selection,
-                    &messages,
-                    &mut |text| {
-                        let now = std::time::Instant::now();
-                        if last.is_none_or(|before| {
-                            now.duration_since(before) >= std::time::Duration::from_millis(120)
-                        }) {
-                            if !kernel.report_progress(
-                                ctx,
-                                call.task,
-                                call.version,
-                                call.operation,
-                                text,
-                            )? {
-                                return Err("该轮对话已结束。".into());
-                            }
-                            if let Some(s) = self.scheduler.get() {
-                                s.changed();
-                            }
-                            last = Some(now);
-                        }
-                        Ok(())
-                    },
-                )
-            }
-            Some(provider) => {
-                provider.complete_in_conversation(&ctx.conversation, &selection, &messages)
-            }
-            None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
+            kernel.snapshot_in_context(ctx, call.task)?.memories
+        } else {
+            Vec::new()
         };
+        let response =
+            self.messages(ctx, action, turns, &memories)
+                .and_then(|(messages, attachments)| match self.provider.as_ref() {
+                    Some(provider) if action.tool == TOOL => {
+                        let mut last = None;
+                        let mut superseded = false;
+                        let mut progress = |text: &str| {
+                            if superseded {
+                                return Ok(());
+                            }
+                            let now = std::time::Instant::now();
+                            if last.is_none_or(|before| {
+                                now.duration_since(before) >= std::time::Duration::from_millis(120)
+                            }) {
+                                if !kernel.report_progress(
+                                    ctx,
+                                    call.task,
+                                    call.version,
+                                    call.operation,
+                                    text,
+                                )? {
+                                    if kernel.snapshot_in_context(ctx, call.task)?.version
+                                        != call.version
+                                    {
+                                        // Keep the original provider receipt without publishing stale tokens.
+                                        superseded = true;
+                                        return Ok(());
+                                    }
+                                    return Err("该轮对话已结束。".into());
+                                }
+                                if let Some(s) = self.scheduler.get() {
+                                    s.changed();
+                                }
+                                last = Some(now);
+                            }
+                            Ok(())
+                        };
+                        if attachments.is_empty() {
+                            provider.complete_with_progress(
+                                &ctx.conversation,
+                                &selection,
+                                &messages,
+                                &mut progress,
+                            )
+                        } else {
+                            provider.complete_with_attachments(
+                                &ctx.conversation,
+                                &selection,
+                                &messages,
+                                &attachments,
+                                &mut progress,
+                            )
+                        }
+                    }
+                    Some(provider) => {
+                        provider.complete_in_conversation(&ctx.conversation, &selection, &messages)
+                    }
+                    None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
+                });
         let (ok, text) = match response {
             Ok(text) => (true, text),
             Err(e) if e.is::<Rejected>() => (false, e.to_string()),

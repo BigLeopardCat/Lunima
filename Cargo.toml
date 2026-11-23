@@ -1,6 +1,17 @@
 [workspace]
-members = ["crates/lunima-core", "crates/lunima-local", "apps/desktop/src-tauri"]
-default-members = ["crates/lunima-core", "crates/lunima-local"]
+members = [
+    "crates/lunima-core",
+    "crates/lunima-local",
+    "crates/lunima-attachment-api",
+    "crates/lunima-document-plugin",
+    "apps/desktop/src-tauri",
+]
+default-members = [
+    "crates/lunima-core",
+    "crates/lunima-local",
+    "crates/lunima-attachment-api",
+    "crates/lunima-document-plugin",
+]
 resolver = "3"
 
 [workspace.package]

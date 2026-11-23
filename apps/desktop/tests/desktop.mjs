@@ -9,6 +9,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { testWindow, stopTestExecutor, callTestExecutor } from './webview.mjs'
 import { checkSettingsLayout, testConnections } from './connections.mjs'
 import { testTeam } from './team.mjs'
+import { testAttachments } from './attachments.mjs'
+import { testSteering } from './steering.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -241,6 +243,8 @@ try {
   await cdp.send('Emulation.clearDeviceMetricsOverride')
   if(await button('会话列表').getAttribute('aria-expanded')==='false')await button('会话列表').click()
   await testTeam(page,shot)
+  await testAttachments(page, shot, desktop.process.pid, directory)
+  await testSteering(page, shot)
   const offlineNote = '关闭窗口后到期的跟进'
   await button('通知与跟进').click()
   const background = page.getByLabel('后台显示 Windows 通知')

@@ -6,6 +6,7 @@ import { request, type InboxEvent, type ScheduledFollowUp } from './client'
 import type { ModelChoice } from './integrationClient'
 
 const names: Record<string, string> = {
+  finding_published: 'Lunima 有了新发现',
   follow_up_fired: 'Lunima 主动跟进', agent_received: '收到协作请求',
   agent_replies_received: '协作者已回复', input_requested: '需要你补充',
 }

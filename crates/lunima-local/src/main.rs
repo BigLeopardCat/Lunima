@@ -30,7 +30,7 @@ enum Command {
         sample_fault: Option<SampleFault>,
     },
     #[command(flatten)]
-    Client(ClientCommand),
+    Client(Box<ClientCommand>),
 }
 
 fn main() {
@@ -48,7 +48,7 @@ fn run() -> Result<()> {
             sample_append_only,
             sample_fault,
         } => return serve_with_workers(&cli.workspace, sample_append_only, sample_fault, workers),
-        Command::Client(command) => command,
+        Command::Client(command) => *command,
     };
     let result = protocol::call(&cli.workspace, command)?;
     println!("{}", serde_json::to_string_pretty(&result)?);

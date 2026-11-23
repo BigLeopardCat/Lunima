@@ -133,7 +133,7 @@ export async function testConnections(initialPage, workspace, reopen, shot, desk
     const helper = fileURLToPath(new URL('./window.ps1', import.meta.url))
     await Promise.all([promisify(execFile)('powershell.exe', ['-NoProfile','-File',helper,'-ProcessId',String(desktopPid),'-CancelFilePicker'],
       {windowsHide:true,timeout:18000}), fileInput.click()])
-    await page.waitForFunction(() => document.querySelector('input[type=file]')?.dataset.cancelled === 'true')
+    await page.waitForFunction(() => document.querySelector('dialog[open] input[type=file]')?.dataset.cancelled === 'true')
     await page.getByRole('heading', {name:'Gmail',exact:true}).waitFor()
     assert.equal(await field('允许核对后代发邮件').isChecked(), true)
     assert.equal((await status()).gmail, null)

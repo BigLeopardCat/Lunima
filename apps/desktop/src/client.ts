@@ -1,10 +1,16 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { ChatAttachment } from './chatAttachments'
 
 export type Goal = 'Private' | 'OfflinePrivate' | 'Share' | 'SlowComparison' | 'SlowOffline' | 'VerifyOffline'
 export type TaskState = 'accepted' | 'running' | 'waiting' | 'completed' | 'cancelled' | 'failed'
 export interface Context { tenant: string; subject: string; conversation: string; agent: string }
 export interface Summary { id: string; goal: string; state: TaskState; version: number; context?: Context | null }
-export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string }
+export type SteeringMode = 'append' | 'replace'
+export interface SteeringReceipt {
+  version: number; mode: SteeringMode; text: string
+  in_flight: number; withdrawn_peers: number; retained_peers: number
+}
+export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[] }
 export function chatRoom(task?: Summary | null) {
   const c = task?.context
   if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner') return c.conversation
@@ -40,18 +46,21 @@ export interface Workspace {
   workspace: string
   supports_chat?: boolean
   supports_collaboration?: boolean
+  supports_attachments?: boolean
+  supports_steering?: boolean
   templates: { goal: Goal; title: string; prompt: string }[]
 }
 export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[] }
 type Target = { task: string; version: number; command_id: string }
 export type Command =
-  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean } }
+  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[] } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Watch: {after: number | null} }
   | { Collaborate: {command_id:string} } | { Inbox:{before:number|null} } | 'FollowUps'
   | { ScheduleFollowUp:{id:string; due_at_ms:number; profile?:string; model?:string; text:string} }
   | { CancelFollowUp:{conversation:string; source:string; event_id:string} } | { MarkRead:{task:string;sequence:number} }
   | { ChangePlan:{target:Target;text:string} } | { Prioritize:{target:Target;urgent:boolean} }
+  | { Steer: { target: Target; mode: SteeringMode; text: string } }
   | { Show: { task: string } }
   | { Submit: { command_id: string; goal: Goal } }
   | { ReadDraft: { task: string; shared: boolean } }

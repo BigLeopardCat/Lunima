@@ -1,14 +1,18 @@
 use super::vault::Vault;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use lunima_local::{
     Result,
-    chat::{ChatProvider, Message, Rejected, Selection},
+    chat::{Attachment, ChatProvider, Message, MessageAttachments, Rejected, Selection},
 };
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, io::Read, path::PathBuf, time::Duration};
+use std::{borrow::Cow, collections::HashSet, io::Read, path::PathBuf, time::Duration};
 use url::{Host, Url};
 use uuid::Uuid;
+
+#[cfg(all(test, windows))]
+mod attachment_test;
 
 #[derive(Serialize, Deserialize)]
 struct Profile {
@@ -254,13 +258,17 @@ impl ChatProvider for Provider {
         self.complete_in_conversation(&Uuid::new_v4().to_string(), selection, messages)
     }
 
+    fn supports_attachments(&self) -> bool {
+        true
+    }
+
     fn complete_in_conversation(
         &self,
         conversation: &str,
         selection: &Selection,
         messages: &[Message],
     ) -> Result<String> {
-        self.reply(conversation, selection, messages, None)
+        self.reply(conversation, selection, messages, &[], None)
     }
 
     fn complete_with_progress(
@@ -270,8 +278,119 @@ impl ChatProvider for Provider {
         messages: &[Message],
         progress: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<String> {
-        self.reply(conversation, selection, messages, Some(progress))
+        self.reply(conversation, selection, messages, &[], Some(progress))
     }
+
+    fn complete_with_attachments(
+        &self,
+        conversation: &str,
+        selection: &Selection,
+        messages: &[Message],
+        attachments: &[MessageAttachments],
+        progress: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<String> {
+        self.reply(
+            conversation,
+            selection,
+            messages,
+            attachments,
+            Some(progress),
+        )
+    }
+}
+
+#[derive(Serialize)]
+struct WireMessage<'a> {
+    role: &'static str,
+    content: Content<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Content<'a> {
+    Text(Cow<'a, str>),
+    Parts(Vec<Part<'a>>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Part<'a> {
+    Text { text: Cow<'a, str> },
+    ImageUrl { image_url: ImageUrl },
+}
+
+#[derive(Serialize)]
+struct ImageUrl {
+    url: String,
+}
+
+fn excerpt(name: &str, text: &str, truncated: bool) -> String {
+    let limit = if truncated {
+        "\n（附件提取内容已截断。）"
+    } else {
+        ""
+    };
+    format!("附件：{name}\n{text}{limit}")
+}
+
+fn wire_content<'a>(user_text: &'a str, attachments: &[Attachment]) -> Content<'a> {
+    if attachments.is_empty() {
+        return Content::Text(user_text.into());
+    }
+    if attachments
+        .iter()
+        .all(|file| matches!(file, Attachment::Text { .. }))
+    {
+        let mut content = user_text.to_owned();
+        for file in attachments {
+            if let Attachment::Text {
+                name,
+                text,
+                truncated,
+            } = file
+            {
+                content.push_str("\n\n");
+                content.push_str(&excerpt(name, text, *truncated));
+            }
+        }
+        return Content::Text(content.into());
+    }
+    let mut parts = vec![Part::Text {
+        text: user_text.into(),
+    }];
+    for file in attachments {
+        match file {
+            Attachment::Text {
+                name,
+                text,
+                truncated,
+            } => parts.push(Part::Text {
+                text: excerpt(name, text, *truncated).into(),
+            }),
+            Attachment::Image {
+                name,
+                media_type,
+                bytes,
+            } => {
+                parts.push(Part::Text {
+                    text: format!("附件图片：{name}").into(),
+                });
+                parts.push(Part::ImageUrl {
+                    image_url: ImageUrl {
+                        url: format!("data:{media_type};base64,{}", STANDARD.encode(bytes)),
+                    },
+                });
+            }
+        }
+    }
+    Content::Parts(parts)
+}
+
+#[derive(Serialize)]
+struct Completion<'a> {
+    model: &'a str,
+    messages: Vec<WireMessage<'a>>,
+    stream: bool,
 }
 
 type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
@@ -281,6 +400,7 @@ impl Provider {
         conversation: &str,
         selection: &Selection,
         messages: &[Message],
+        attachments: &[MessageAttachments],
         progress: Option<Progress<'_>>,
     ) -> Result<String> {
         let profile = Vault::open(&self.root)?
@@ -290,6 +410,27 @@ impl Provider {
         if !profile.models.contains(&selection.model) {
             return Err(Rejected("该模型已从服务配置中移除。".into()).into());
         }
+        let mut attached = attachments.iter().peekable();
+        let payload = Completion {
+            model: &selection.model,
+            messages: messages
+                .iter()
+                .enumerate()
+                .map(|(index, message)| {
+                    let items = attached
+                        .next_if(|entry| entry.index == index)
+                        .map_or(&[][..], |entry| entry.items.as_slice());
+                    WireMessage {
+                        role: message.role,
+                        content: wire_content(&message.content, items),
+                    }
+                })
+                .collect(),
+            stream: progress.is_some(),
+        };
+        if attached.next().is_some() {
+            return Err(Rejected("附件与当前模型消息不匹配。".into()).into());
+        }
         let response = profile
             .request(
                 &self.http,
@@ -297,7 +438,7 @@ impl Provider {
                 "chat/completions",
                 Some(conversation),
             )?
-            .json(&json!({"model":selection.model,"messages":messages,"stream":progress.is_some()}))
+            .json(&payload)
             .send()
             .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
                 if e.is_connect() {
@@ -329,7 +470,7 @@ impl Provider {
                     .iter()
                     .any(|s| lower.contains(s))
                 {
-                    return self.reply(conversation, selection, messages, None);
+                    return self.reply(conversation, selection, messages, attachments, None);
                 }
                 if !profile.key.is_empty() {
                     detail = detail.replace(&profile.key, "[已隐藏]");
@@ -339,10 +480,13 @@ impl Provider {
                     .filter(|c| !c.is_control())
                     .take(320)
                     .collect();
-                if !detail.trim().is_empty() {
+                if attachments.is_empty() && !detail.trim().is_empty() {
                     reason.push_str(" · ");
                     reason.push_str(detail.trim());
                 }
+            }
+            if !attachments.is_empty() && status.is_client_error() {
+                reason.push_str("。请确认所选模型支持本轮请求及其中的附件类型。");
             }
             return if status.is_client_error() || status.is_redirection() {
                 Err(Rejected(reason).into())

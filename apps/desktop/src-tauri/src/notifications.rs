@@ -270,6 +270,7 @@ fn show(
         core::HSTRING,
     };
     let message = match kind {
+        "finding_published" => "Lunima 有一条新发现。",
         "follow_up_fired" => "有一条新的主动跟进。",
         "agent_received" => "有新的协作请求。",
         "agent_replies_received" => "协作者已经回复。",
