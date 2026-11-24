@@ -33,6 +33,8 @@ mod evidence_eval;
 mod initiative_eval;
 #[cfg(all(test, windows))]
 mod pressure_eval;
+#[cfg(all(test, windows))]
+mod tau_eval;
 mod transport;
 
 #[derive(Serialize, Deserialize)]

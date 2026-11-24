@@ -39,6 +39,8 @@ Core 0.4.2 和 Python SDK 0.3.2 支持结构化工具、任务内定时等待、
 
 安装可选的 Inspect 评测依赖并下载固定版本的 Berkeley BFCL 数据 wheel 后，执行 `python -X utf8 -I sdk/python/evals/bfcl.py --data-wheel target/bfcl-wheel/bfcl_eval-2026.3.23-py3-none-any.whl`，即可通过 SDK 和原生内核运行固定公开样本。在 `target/bfcl-inspect/` 的 Inspect 日志可核对工具提议、得分和实际派发。默认使用预写答案复验接线。[依赖、真实模型运行方式与评分范围](sdk/python/docs/bfcl.zh-CN.md)
 
+要复验多轮工具调用，在安装固定版本 τ²-bench 的环境中执行 `python -X utf8 -I sdk/python/evals/tau2_lunima/run.py --smoke`。在 `target/tau2-bench/smoke/` 可查看两组对话轨迹和原生工具回执。真实模型评测覆盖官方航空文本域的全部 50 题，两组每题各跑两轮。[安装、真实模型命令和报告字段](sdk/python/docs/tau2.zh-CN.md)
+
 Python 后端在应用生命周期内打开一个 `Runtime`，由同一事件循环上的多个请求协程并发调用。每次请求用已认证的用户上下文提交任务，取回编号即可返回。后续请求可按版本追加要求、取消，或按事件游标取回进展。多进程网站可以把同一数据库的任务路由给持有该运行时的进程。[Python SDK](sdk/python/README.zh-CN.md) · [异步客服示例](sdk/python/examples/support.py)
 
 网站后端可直接依赖 `lunima-core`，推荐启用 `postgres-store`。例如，业务仓库与 Lunima 在同一父目录时，在业务项目的 `Cargo.toml` 中加入下面的依赖。
