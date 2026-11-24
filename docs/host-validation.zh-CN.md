@@ -4,6 +4,18 @@
 
 验收使用安装后的 Python 发行包、Windows 桌面和独立部署的 Linux Web 宿主。每个任务数据库由一个调度器持有。下文的耗时按各场景明确列出的起止阶段计算。
 
+## SDK 0.3.1 模型限流与升级
+
+博客维护者从 `9ff507a` 构建 Linux wheel，在 SQLite 和 PostgreSQL 上独立复验了同一组合成 HTTP 请求。每个库共发出十次请求，五次返回 200，五次返回 429，峰值为两个同时在途。宿主在五秒冷却期间停机。重新启动后，临时限流任务沿用原任务 ID 和目标版本，两库分别在 5.054 秒和 5.416 秒后重试，最终取得一个工具回执。另一项任务在第二次 429 后用尽重试额度，工具调用为零。Windows 调用真实模型的四次请求均返回 200。生产博客使用本地客服执行器，这次 Linux 验收在隔离环境运行。[已验收的运行时源码](https://github.com/BigLeopardCat/Lunima/commit/9ff507a4989ededd89b3e1b11748cb5e6205ea4d) · [分阶段耗时与复验命令](../sdk/python/docs/observability.zh-CN.md#慢模型调用与限流)
+
+SDK 0.3.1 能用原编号恢复 0.2.0 的待审批任务、核对回执丢失的写入。该写入的外部账本仍为一次调用、一条业务记录。用 0.3.0 的 SQLite 升级时，任务编号和三类首次模型回调结果（`returned`、`timeout`、`error`）全部保留。为运行中的 SQLite 任务库制作副本时，用在线备份 API，Python 可调用 `sqlite3.Connection.backup`。维护者复验时发现，只复制主文件会漏掉已提交、仍在 WAL 的记录。Linux 报告包括 `pressure-summary.json`、`recovery-0.2-to-0.3.1.json` 和 `timing-0.3.0-to-0.3.1.json`。[SQLite 在线备份](https://www.sqlite.org/backup.html)
+
+| 已验收的 0.3.1 发行物 | SHA-256 |
+| --- | --- |
+| `lunima-0.3.1-py3-none-win_amd64.whl` | `e52b22b20e74d568d4abc85fec115b6188533cb134e562613032e0a1154d551e` |
+| `lunima-0.3.1-py3-none-manylinux_2_39_x86_64.whl` | `745da4cad3a521b523e59e75c507757f7e3af28513aedd578529b9cf96b1e6c8` |
+| `lunima-0.3.1.tar.gz` | `70f457eaa1dabe5feca3980b0d5f1dc2ea842a6080098b6d285eaaea7eba7942` |
+
 ## 已验证的契约
 
 | 契约 | 验收结果 |
@@ -16,7 +28,7 @@
 
 ## 安装、升级与恢复
 
-Windows 发行 wheel 使用 Python 3.12.11、MCP 2.3.0。SQLite 与 PostgreSQL 17.12 各通过 53 项 SDK 测试，零跳过，包含 8 项 MCP 客户端及服务端测试，两库还各通过一项单独执行的宿主检查点恢复测试。检索对照使用独立数据库和 pgvector 0.8.7，另一个 PostgreSQL 库在未安装向量扩展时验证全文检索。以下命令在仓库根目录、安装对应 wheel 和可选依赖后运行。检索指南说明了对照所需的两个临时数据库。[SDK 安装](../sdk/python/README.zh-CN.md) · [检索测试环境](../sdk/python/docs/retrieval.zh-CN.md)
+Windows 0.3.0 发行 wheel 使用 Python 3.12.11、MCP 2.3.0。SQLite 与 PostgreSQL 17.12 各通过 53 项 SDK 测试，零跳过，包含 8 项 MCP 客户端及服务端测试，两库还各通过一项单独执行的宿主检查点恢复测试。检索对照使用独立数据库和 pgvector 0.8.7，另一个 PostgreSQL 库在未安装向量扩展时验证全文检索。以下命令在仓库根目录、安装对应 wheel 和可选依赖后运行。检索指南说明了对照所需的两个临时数据库。[SDK 安装](../sdk/python/README.zh-CN.md) · [检索测试环境](../sdk/python/docs/retrieval.zh-CN.md)
 
 ```console
 python -I -m unittest discover -s sdk/python/tests -v
@@ -34,7 +46,7 @@ Windows 在旧执行器运行时从独立安装的桌面 0.6.2 原位升级到 0
 
 ## 已验收的发行物
 
-SDK 运行时源码固定为 `2423a8e`。桌面另含 `857eb16`，处理窗口和执行器同时首次写入诊断库时的竞争。连续 20 次冷启动均保留两个进程的全部 40 条日志，以及写入恢复后的第 41 条记录。桌面升级使用下表中的安装包和可执行程序。Windows wheel 和源码包均通过严格的包元数据检查。在独立环境中从源码包重新构建 wheel，三项提供方契约用例和宿主检查点重启用例全部通过。[运行时源码](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8) · [桌面日志并发测试](../crates/lunima-local/src/diagnostics/tests.rs)
+SDK 0.3.0 运行时源码固定为 `2423a8e`。桌面另含 `857eb16`，处理窗口和执行器同时首次写入诊断库时的竞争。连续 20 次冷启动均保留两个进程的全部 40 条日志，以及写入恢复后的第 41 条记录。桌面升级使用下表中的安装包和可执行程序。Windows wheel 和源码包均通过严格的包元数据检查。在独立环境中从源码包重新构建 wheel，三项提供方契约用例和宿主检查点重启用例全部通过。[运行时源码](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8) · [桌面日志并发测试](../crates/lunima-local/src/diagnostics/tests.rs)
 
 | 发行物 | 本次构建的 SHA-256 |
 | --- | --- |

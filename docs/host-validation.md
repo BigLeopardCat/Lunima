@@ -4,6 +4,18 @@ English · [简体中文](host-validation.zh-CN.md)
 
 These checks exercise the installed Python distribution, the Windows desktop and an independently operated Linux web host. The runtime topology is one scheduler owner per task database. Reported latency includes only the stages named for each workload.
 
+## SDK 0.3.1 model pressure and upgrade
+
+The blog operator built the Linux wheel from `9ff507a` and ran the same synthetic HTTP workload on SQLite and PostgreSQL. Each store observed ten requests, five HTTP 200s and five HTTP 429s, with two requests in flight at peak. After a five-second cooldown and an offline restart, the transiently limited task retried under its original ID and goal version after 5.054 s on SQLite and 5.416 s on PostgreSQL. It produced one tool receipt. A second 429 exhausted the other task's allowance with zero tool calls. The Windows hosted sample observed four HTTP 200s. The production blog runs a local support worker and contributed the independent replay. [Verified runtime source](https://github.com/BigLeopardCat/Lunima/commit/9ff507a4989ededd89b3e1b11748cb5e6205ea4d) · [Per-stage timings and reproduction](../sdk/python/docs/observability.md#slow-model-calls-and-rate-limits)
+
+SDK 0.3.1 recovered the 0.2.0 pending approval and the uncertain write using their original IDs, with one attempt and one business entry for the uncertain operation. The 0.3.0 SQLite upgrade preserved task IDs and all three historical first-call outcomes (`returned`, `timeout`, `error`). When copying a live SQLite task database, use the online backup API, available in Python as `sqlite3.Connection.backup`. The operator found committed rows still in the WAL when copying the main file alone. The Linux reports include `pressure-summary.json`, `recovery-0.2-to-0.3.1.json` and `timing-0.3.0-to-0.3.1.json`. [SQLite online backup](https://www.sqlite.org/backup.html)
+
+| Verified 0.3.1 artifact | SHA-256 |
+| --- | --- |
+| `lunima-0.3.1-py3-none-win_amd64.whl` | `e52b22b20e74d568d4abc85fec115b6188533cb134e562613032e0a1154d551e` |
+| `lunima-0.3.1-py3-none-manylinux_2_39_x86_64.whl` | `745da4cad3a521b523e59e75c507757f7e3af28513aedd578529b9cf96b1e6c8` |
+| `lunima-0.3.1.tar.gz` | `70f457eaa1dabe5feca3980b0d5f1dc2ea842a6080098b6d285eaaea7eba7942` |
+
 ## Contracts exercised
 
 | Contract | Acceptance result |
@@ -16,7 +28,7 @@ These checks exercise the installed Python distribution, the Windows desktop and
 
 ## Install, upgrade and recover
 
-The Windows release wheel ran on Python 3.12.11 with MCP 2.3.0. SQLite and PostgreSQL 17.12 each passed 53 SDK tests with zero skips, including eight MCP client/server tests, followed by one independently run checkpoint recovery test per backend. The comparison used pgvector 0.8.7 in an isolated retrieval database. A second PostgreSQL database exercised full-text without the vector extension. The commands below run from the repository root after installing the matching wheel and extras. Provide the disposable retrieval databases described in the retrieval guide to exercise both optional index cases. [SDK installation](../sdk/python/README.md) · [Retrieval test setup](../sdk/python/docs/retrieval.md)
+The Windows 0.3.0 release wheel ran on Python 3.12.11 with MCP 2.3.0. SQLite and PostgreSQL 17.12 each passed 53 SDK tests with zero skips, including eight MCP client/server tests, followed by one independently run checkpoint recovery test per backend. The comparison used pgvector 0.8.7 in an isolated retrieval database. A second PostgreSQL database exercised full-text without the vector extension. The commands below run from the repository root after installing the matching wheel and extras. Provide the disposable retrieval databases described in the retrieval guide to exercise both optional index cases. [SDK installation](../sdk/python/README.md) · [Retrieval test setup](../sdk/python/docs/retrieval.md)
 
 ```console
 python -I -m unittest discover -s sdk/python/tests -v
@@ -34,7 +46,7 @@ For repeatable deployments create each virtual environment in its final release 
 
 ## Verified artifacts
 
-The SDK runtime source is pinned at `2423a8e`. Desktop also includes `857eb16`, which serializes the first writes to the diagnostics database when the window and executor start together. Twenty cold-start repetitions preserved all 40 records from the two writers and the subsequent recovery entry. The Windows upgrade used the installer and executable below. The wheel and source archive passed strict package metadata checks. A wheel rebuilt from the source archive in a separate environment passed the three provider conformance tests and the host checkpoint restart test. [Runtime source](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8) · [Desktop contention test](../crates/lunima-local/src/diagnostics/tests.rs)
+The SDK 0.3.0 runtime source is pinned at `2423a8e`. Desktop also includes `857eb16`, which serializes the first writes to the diagnostics database when the window and executor start together. Twenty cold-start repetitions preserved all 40 records from the two writers and the subsequent recovery entry. The Windows upgrade used the installer and executable below. The wheel and source archive passed strict package metadata checks. A wheel rebuilt from the source archive in a separate environment passed the three provider conformance tests and the host checkpoint restart test. [Runtime source](https://github.com/BigLeopardCat/Lunima/commit/2423a8e602801f27b46bf1add48875f51352bbf8) · [Desktop contention test](../crates/lunima-local/src/diagnostics/tests.rs)
 
 | Artifact | SHA-256 from this run |
 | --- | --- |
