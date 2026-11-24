@@ -45,7 +45,7 @@ with patch("dotenv.load_dotenv", return_value=False):
     from tau2.utils.utils import DATA_DIR
 
     from tau2_lunima.agent import LunimaAgent
-    from tau2_lunima.ledger import Ledger, run_lock
+    from tau2_lunima.ledger import Ledger, run_lock, unknown_429
     from tau2_lunima.prepare import REVISION
     from tau2_lunima.provider import (
         STOP_STATUSES,
@@ -54,6 +54,7 @@ with patch("dotenv.load_dotenv", return_value=False):
         current_usage,
         install_transport,
     )
+    from tau2_lunima.rate_limit import MAX_COOLDOWN_SECONDS
     from tau2_lunima.report import write_reports
 
 DOMAIN = "airline"
@@ -206,29 +207,63 @@ def run_cases(
     concurrency: int,
     stopped: Event,
     run_id: str,
+    fail_fast: bool = False,
 ) -> None:
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         active = {}
         exhausted = False
+        pending = None
         while True:
             while not exhausted and not stopped.is_set() and len(active) < concurrency:
-                case = next(cases, None)
-                if case is None:
+                if ledger.stop_reason():
+                    stopped.set()
+                    break
+                pending = pending or next(cases, None)
+                if pending is None:
                     exhausted = True
-                elif ledger.claim(*case.key, case.seed):
+                elif ledger.claim(*pending.key, pending.seed):
                     future = executor.submit(
-                        run_simulation, case, model, model_args, output, run_id
+                        run_simulation, pending, model, model_args, output, run_id
                     )
-                    active[future] = case
-                    print(f"Started {case.name}", flush=True)
+                    active[future] = pending
+                    print(f"Started {pending.name}", flush=True)
+                elif ledger.stop_reason():
+                    stopped.set()
+                    break
+                pending = None
             if not active:
-                break
+                deadline = None if fail_fast else ledger.next_cooldown()
+                if exhausted or deadline is None:
+                    break
+                time.sleep(max(0, min(MAX_COOLDOWN_SECONDS, deadline - time.time())))
+                if not ledger.resume_cooldown(time.time()):
+                    break
+                stopped.clear()
+                continue
             done, _ = wait(active, return_when=FIRST_COMPLETED)
             for future in done:
                 case = active.pop(future)
                 status, outcome = future.result()
                 ledger.finish(*case.key, status, outcome)
                 print(f"{case.name}: {status} ({outcome['elapsed_seconds']:.1f}s)", flush=True)
+
+
+def run_canary(
+    cases: Iterator[Case],
+    ledger: Ledger,
+    model: str,
+    model_args: dict,
+    output: Path,
+    preflight_at: float,
+) -> None:
+    for case in cases:
+        if ledger.claim_canary(*case.key, case.seed, preflight_at):
+            print(f"Started unknown-429 canary {case.name}", flush=True)
+            status, outcome = run_simulation(case, model, model_args, output, uuid4().hex[:12])
+            ledger.finish(*case.key, status, outcome)
+            print(f"{case.name}: {status} ({outcome['elapsed_seconds']:.1f}s)", flush=True)
+            return
+    raise ValueError("No unclaimed simulation positions remain for the canary")
 
 
 def main() -> int:
@@ -245,6 +280,21 @@ def main() -> int:
         "--resume-broker",
         action="store_true",
         help="Continue unclaimed slots after a broker-unavailable HTTP 503 stop",
+    )
+    mode.add_argument(
+        "--probe-unknown-429",
+        action="store_true",
+        help="Run one unclaimed simulation after the first-party broker verifies Go allowance",
+    )
+    mode.add_argument(
+        "--resume-after-429-canary",
+        action="store_true",
+        help="Continue unclaimed positions after the current unknown 429's successful canary",
+    )
+    parser.add_argument(
+        "--fail-fast",
+        action="store_true",
+        help="Stop at the first 429, including a short rate limit with an explicit Retry-After",
     )
     args = parser.parse_args()
     if not args.model.startswith("openai/"):
@@ -287,8 +337,20 @@ def main() -> int:
         "versions": {name: version(name) for name in ("tau2", "litellm", "lunima")},
     }
     output = args.out or DEFAULT_OUTPUT / ("smoke" if args.smoke else "hosted")
-    if (args.report_only or args.resume_broker) and not (output / "ledger.sqlite").is_file():
+    quota_override = args.probe_unknown_429 or args.resume_after_429_canary
+    if (args.report_only or args.resume_broker or quota_override) and not (
+        output / "ledger.sqlite"
+    ).is_file():
         parser.error("The requested run ledger does not exist")
+    if quota_override:
+        try:
+            preflight_at = float(os.environ.get("LUNIMA_TAU2_PROBE_PREFLIGHT_AT", ""))
+        except ValueError:
+            parser.error("Start the canary through the first-party broker's allowance preflight")
+        if args.smoke or not 0 <= time.time() - preflight_at <= 120:
+            parser.error("The requested continuation requires a fresh Go preflight")
+        if args.probe_unknown_429 and args.concurrency != 1:
+            parser.error("The canary requires concurrency 1")
     output.mkdir(parents=True, exist_ok=True)
     (output / "runtime").mkdir(exist_ok=True)
     ledger_path = output / "ledger.sqlite"
@@ -298,14 +360,35 @@ def main() -> int:
     stopped = Event()
     with run_lock(output), closing(sqlite3.connect(ledger_path, timeout=30)) as connection:
         ledger = Ledger(connection, plan)
-        if not args.report_only:
+        if args.probe_unknown_429:
+            stop = ledger.stop_reason()
+            previous = ledger.canary()
+            if not unknown_429(stop) or (previous and previous["previous_stop"] == stop):
+                parser.error("This ledger does not permit a new unknown-429 canary")
+            ledger.recover()
+            install_transport(stopped, ledger_path, smoke=False, model=args.model, probe_stop=stop)
+            try:
+                run_canary(
+                    plan_cases(tasks, seeds), ledger, args.model, model_args, output, preflight_at
+                )
+            finally:
+                ledger.recover()
+                summary = write_reports(output, ledger, plan, tasks)
+        elif not args.report_only:
             ledger.recover()
             if args.resume_broker:
                 install_transport(stopped, ledger_path, smoke=args.smoke, model=args.model)
                 ledger.resume_broker()
-            elif not ledger.stop_reason():
+            elif args.resume_after_429_canary:
+                install_transport(stopped, ledger_path, smoke=False, model=args.model)
+                ledger.resume_verified_canary(preflight_at)
+            elif not ledger.stop_reason() or (
+                not args.fail_fast and ledger.next_cooldown() is not None
+            ):
                 install_transport(stopped, ledger_path, smoke=args.smoke, model=args.model)
-            if not ledger.stop_reason():
+            if not ledger.stop_reason() or (
+                not args.fail_fast and ledger.next_cooldown() is not None
+            ):
                 try:
                     run_cases(
                         plan_cases(tasks, seeds),
@@ -316,6 +399,7 @@ def main() -> int:
                         args.concurrency,
                         stopped,
                         uuid4().hex[:12],
+                        args.fail_fast,
                     )
                 finally:
                     ledger.recover()
@@ -327,6 +411,8 @@ def main() -> int:
     print(json.dumps(summary["coverage"], ensure_ascii=False), flush=True)
     if args.report_only:
         return 0
+    if args.probe_unknown_429:
+        return 0 if summary["quota_canary"]["status"] == "scored" else 1
     return 0 if summary["coverage"]["scored"] == summary["coverage"]["planned"] else 1
 
 

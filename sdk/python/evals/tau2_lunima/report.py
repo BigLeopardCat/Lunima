@@ -94,6 +94,7 @@ def provider_report(path: Path) -> dict | None:
     checks = []
     failures = Counter()
     grouped = defaultdict(list)
+    stopped = []
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             record = json.loads(line)
@@ -101,10 +102,12 @@ def provider_report(path: Path) -> dict | None:
             # A host killed during a write can leave one incomplete line.
             failures["incomplete_provider_record"] += 1
             continue
-        if meters := record.get("usage_percent"):
-            checks.append(meters)
+        if record.get("usage_percent"):
+            checks.append(record)
         if failure := record.get("failure"):
             failures[failure] += 1
+        if stop := record.get("provider_stop"):
+            stopped.append(stop)
         session = record.get("session", "").split("-")
         if len(session) == 6 and session[0] == "tau2" and "http" in record:
             grouped[f"{session[2]}_{session[-1]}"].append(record)
@@ -137,8 +140,13 @@ def provider_report(path: Path) -> dict | None:
         }
     return {
         "usage_check_count": len(checks),
-        "first_usage_percent": checks[0] if checks else None,
-        "last_usage_percent": checks[-1] if checks else None,
+        "first_usage_percent": checks[0]["usage_percent"] if checks else None,
+        "last_usage_percent": checks[-1]["usage_percent"] if checks else None,
+        "last_usage_resets_at": checks[-1].get("usage_resets_at") if checks else None,
+        "last_usage_exhausted_windows": checks[-1].get("usage_exhausted_windows")
+        if checks
+        else None,
+        "stops": stopped,
         "broker_failures": dict(failures),
         "arm_role_requests": groups,
     }
@@ -219,6 +227,8 @@ def write_reports(output: Path, ledger: Ledger, plan: dict, tasks: list[Task]) -
     summary = {
         "plan": plan,
         "stop": ledger.stop_reason(),
+        "quota_canary": ledger.canary(),
+        "cooldown_not_before": ledger.next_cooldown(),
         "cleared_stops": ledger.cleared_stops(),
         "coverage": {
             "planned": expected * len(plan["arms"]),

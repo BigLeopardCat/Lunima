@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -12,7 +13,8 @@ from urllib.parse import urlsplit
 
 from tau2.utils import llm_utils
 
-from tau2_lunima.ledger import stop_run
+from tau2_lunima.ledger import read_stop, stop_run
+from tau2_lunima.rate_limit import classify_limit
 
 STOP_STATUSES = {
     401: "authentication",
@@ -25,6 +27,19 @@ STOP_STATUSES = {
 
 class ProviderStopped(Exception):
     """The shared provider stopped accepting this run's requests."""
+
+
+def record_limit(ledger: Path, error: Exception, status: int) -> None:
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    if headers.get("X-Lunima-Eval-Stop-Recorded") == "1" and read_stop(ledger):
+        return
+    stop = {"status": status, "reason": STOP_STATUSES[status]}
+    if status == 429:
+        body = getattr(error, "body", None)
+        payload = body.get("error", body) if isinstance(body, dict) else None
+        stop = classify_limit(payload, headers, time.time())
+    stop_run(ledger, stop)
 
 
 @dataclass
@@ -47,7 +62,9 @@ class Usage:
 current_usage: ContextVar[Usage] = ContextVar("tau2_provider_usage")
 
 
-def install_transport(stopped: Event, ledger: Path, *, smoke: bool, model: str) -> None:
+def install_transport(
+    stopped: Event, ledger: Path, *, smoke: bool, model: str, probe_stop: dict | None = None
+) -> None:
     actual_completion = llm_utils.completion
     if smoke:
         llm_utils.completion = smoke_completion
@@ -84,7 +101,7 @@ def install_transport(stopped: Event, ledger: Path, *, smoke: bool, model: str) 
             usage.status[str(status or "transport_error")] += 1
             if status in STOP_STATUSES:
                 stopped.set()
-                stop_run(ledger, {"status": status, "reason": STOP_STATUSES[status]})
+                record_limit(ledger, error, status)
             raise
         try:
             usage.record(role, response)
@@ -97,6 +114,10 @@ def install_transport(stopped: Event, ledger: Path, *, smoke: bool, model: str) 
             raise ProviderStopped(
                 f"Could not record provider usage: {type(error).__name__}"
             ) from error
+        saved_stop = read_stop(ledger)
+        if stopped.is_set() or (saved_stop and saved_stop != probe_stop):
+            stopped.set()
+            raise ProviderStopped("The request completed after a shared provider pause")
         return response
 
     llm_utils.completion = observed_completion
