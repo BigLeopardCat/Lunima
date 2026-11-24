@@ -289,7 +289,9 @@ export async function testTeam(page, shot) {
     assert.ok(calls.slice(routeStart).every(call => call.path === '/v1/chat/completions'))
     assert.ok(!calls.slice(routeStart).some(call => JSON.stringify(call.messages).includes('内部编号 47')))
 
-    const ledgerRow = recent.locator('.history-row').filter({has:ledgerChat})
+    const ledgerRow = recent.locator('.history-row').filter({
+      has:page.getByRole('button', {name:ledgerTitle, exact:true}),
+    })
     await ledgerRow.hover()
     await ledgerRow.getByRole('button', {name:'更多操作', exact:true}).click()
     await page.getByRole('menuitem', {name:'复制会话链接', exact:true}).click()

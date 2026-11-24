@@ -91,7 +91,7 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     const waiting = page.getByRole('status', { name: '等待模型回复', exact: true })
     await waiting.waitFor()
     assert.equal(await waiting.innerText(), '')
-    assert.equal(await waiting.locator('i').count(), 1)
+    assert.equal(await waiting.locator('i').count(), 3)
     await page.locator('.composer input[type=file]').setInputFiles({ name: '状态草稿.png', mimeType: 'image/png',
       buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64') })
     const draft = page.getByRole('list', { name: '待发送附件' }).getByText('状态草稿.png', { exact: true })
