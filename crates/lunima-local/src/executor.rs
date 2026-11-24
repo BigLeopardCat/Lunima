@@ -127,6 +127,7 @@ fn serve(
         api_models_only: api_only,
         supports_memory: true,
         supports_scoped_memory: true,
+        supports_workspace_actions: true,
         supports_steering: true,
         pid: std::process::id(),
         workers,
@@ -473,6 +474,7 @@ fn handle(
             };
             let ctx = chat::context(&id)?;
             let selection = Selection { profile, model };
+
             let grant = selection.grant()?;
             match kernel.follow_up_status(&ctx, "desktop", &id) {
                 Ok(_) => {} // Existing commands still replay after a profile edit.
@@ -542,6 +544,7 @@ fn handle(
             attachment_ids,
             memory_topic,
             session_memory_topic,
+            workspace_actions,
             text,
         } => {
             if host.provider().is_none() {
@@ -586,17 +589,35 @@ fn handle(
                 chat::context(&conversation)?
             };
             let selection = Selection { profile, model };
+            let mut peer = peer;
+            let mut coordinated = coordinated;
+            let addressed = if workspace_actions && !attached && ctx.agent == "Lunima" {
+                crate::chat_directory::addressed_peer(kernel, &host.root, &ctx, &text)?
+            } else {
+                None
+            };
+            if let Some(target) = &addressed {
+                if !peer.contains(target) {
+                    peer.push(target.clone());
+                }
+                coordinated = true;
+            }
             if peer.len() > 8 {
                 return Err("每轮最多可选择八个协作对话。".into());
             }
             let mut grants = if coordinated {
                 let mut peers: Vec<AgentRoute> = Vec::new();
+                let mut addressed_room = None;
                 for id in peer {
                     let snapshot = kernel.snapshot(&id)?;
                     let target = snapshot
                         .context
                         .filter(chat::is_chat)
                         .ok_or("找不到当前工作区的协作对话。")?;
+                    conversations.require_editable_room(&target.conversation)?;
+                    if addressed.as_ref() == Some(&id) {
+                        addressed_room = Some(target.conversation.clone());
+                    }
                     if target.conversation == ctx.conversation
                         || peers.iter().any(|r| r.conversation == target.conversation)
                     {
@@ -619,7 +640,14 @@ fn handle(
                         }],
                     });
                 }
-                team::grants(&ctx, &selection, peers, allow_follow_up)?
+                let mut grants = team::grants(&ctx, &selection, peers, allow_follow_up)?;
+                if let Some(resource) = addressed_room {
+                    grants.push(Grant {
+                        tool: crate::chat_directory::ADDRESSED.into(),
+                        resource,
+                    });
+                }
+                grants
             } else {
                 vec![selection.grant()?]
             };
@@ -635,8 +663,20 @@ fn handle(
                 }
             }
             grants.extend(chat_attachments::grants(&host.root, &ctx, &attachment_ids)?);
+            if workspace_actions && !attached && ctx.agent == "Lunima" {
+                grants.push(crate::chat_directory::grant());
+            }
             if memory_topic.len() + session_memory_topic.len() > 16 {
                 return Err("每轮最多可选择 16 个记忆话题。".into());
+            }
+            if workspace_actions
+                && !attached
+                && ctx.agent == "Lunima"
+                && session_memory_topic
+                    .iter()
+                    .any(|t| t == crate::chat_memory::TOPIC)
+            {
+                grants.push(crate::chat_memory::grant());
             }
             for topic in session_memory_topic {
                 grants.push(Grant::conversation_memory_topic(&topic)?);
@@ -754,6 +794,7 @@ fn handle(
                 }
                 turns.reverse();
             }
+            let selected = selected.map(crate::chat_memory::display).transpose()?;
             let inbox = kernel.inbox_for_subject(chat::TENANT, chat::SUBJECT, None, 100)?;
             return Ok(
                 serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns,"inbox":inbox,"conversations":conversations.flags(&tasks)? }),
@@ -784,14 +825,12 @@ fn handle(
             },
         ),
         ClientCommand::Show { task } => {
-            return Ok(serde_json::to_value(local_snapshot(desktop_snapshot(
-                kernel, &task,
-            )?))?);
+            return crate::chat_memory::display(local_snapshot(desktop_snapshot(kernel, &task)?));
         }
         ClientCommand::Recheck { task, operation } => {
-            return Ok(serde_json::to_value(local_snapshot(
+            return crate::chat_memory::display(local_snapshot(
                 scheduler.recheck(kernel, &task, &operation, host)?,
-            ))?);
+            ));
         }
         ClientCommand::Events { task, after } => {
             desktop_snapshot(kernel, &task)?;

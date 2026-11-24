@@ -42,6 +42,23 @@ fn validate(ctx: &TaskContext, topic: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
+fn receipt_key(ctx: &TaskContext, scope: MemoryScope, change: &MemoryChange) -> Result<String> {
+    // Subject keys must match historical receipt IDs and PostgreSQL advisory locks.
+    Ok(match scope {
+        MemoryScope::Subject => serde_json::to_string(&(
+            "memory",
+            &ctx.tenant,
+            &ctx.subject,
+            &ctx.agent,
+            &change.topic,
+            &change.key,
+        ))?,
+        MemoryScope::Conversation => {
+            serde_json::to_string(&("conversation_memory", ctx, &change.topic, &change.key))?
+        }
+    })
+}
+
 impl Kernel {
     /// Persist a user-confirmed fact, correction or deletion. The host authenticates the user.
     /// A command ID belongs to a single memory key. Replays return its original revision.
@@ -61,6 +78,47 @@ impl Kernel {
         command: &str,
         change: &MemoryChange,
     ) -> Result<i64> {
+        self.apply_memory(ctx, scope, command, change, None)
+    }
+
+    /// Apply a host-confirmed change from an in-flight operation. A completed command
+    /// can be reconciled after cancellation. A new write requires the current task version.
+    pub fn change_memory_for_operation(
+        &mut self,
+        ctx: &TaskContext,
+        scope: MemoryScope,
+        operation: &str,
+        version: i64,
+        change: &MemoryChange,
+    ) -> Result<i64> {
+        self.apply_memory(ctx, scope, operation, change, Some(version))
+    }
+
+    /// Look up the receipt for this exact change without introducing a new write.
+    pub fn memory_change_receipt(
+        &self,
+        ctx: &TaskContext,
+        scope: MemoryScope,
+        command: &str,
+        change: &MemoryChange,
+    ) -> Result<Option<i64>> {
+        let entry = receipt_key(ctx, scope, change)?;
+        let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&(ctx, change))?));
+        self.db.optional(
+            "SELECT revision FROM memory_receipts WHERE entry=?1 AND command=?2 AND fingerprint=?3",
+            params![entry, command, fingerprint],
+            |r| r.get(0),
+        )
+    }
+
+    fn apply_memory(
+        &mut self,
+        ctx: &TaskContext,
+        scope: MemoryScope,
+        command: &str,
+        change: &MemoryChange,
+        operation_version: Option<i64>,
+    ) -> Result<i64> {
         validate(ctx, &change.topic, &change.key)?;
         if !valid_key(command)
             || change.expected_revision < 0
@@ -71,22 +129,12 @@ impl Kernel {
         {
             return Err("invalid memory change".into());
         }
-        // Subject keys must match historical receipt IDs and PostgreSQL advisory locks.
-        let entry = match scope {
-            MemoryScope::Subject => serde_json::to_string(&(
-                "memory",
-                &ctx.tenant,
-                &ctx.subject,
-                &ctx.agent,
-                &change.topic,
-                &change.key,
-            ))?,
-            MemoryScope::Conversation => {
-                serde_json::to_string(&("conversation_memory", ctx, &change.topic, &change.key))?
-            }
-        };
+        let entry = receipt_key(ctx, scope, change)?;
         let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&(ctx, change))?));
-        let tx = self.db.write(None, Some(&entry))?;
+        let tx = self.db.write(
+            operation_version.map(|_| change.source_task.as_str()),
+            Some(&entry),
+        )?;
         if context::get(&tx, &change.source_task)?.as_ref() != Some(ctx) || tx.exists(
             "SELECT 1 FROM agent_requests WHERE child=?1 UNION ALL SELECT 1 FROM follow_ups WHERE task=?1
              UNION ALL SELECT 1 FROM deliveries WHERE executor=?1 AND task<>?1 LIMIT 1",
@@ -106,6 +154,18 @@ impl Kernel {
                 )
                 .into())
             };
+        }
+        if let Some(version) = operation_version
+            && !tx.exists(
+                "SELECT 1 FROM actions a JOIN tasks t ON a.task=t.id
+                WHERE a.operation=?1 AND a.task=?2 AND a.version=?3 AND t.version=a.version
+                AND a.output IS NULL AND t.state='running'",
+                params![command, change.source_task, version],
+            )?
+        {
+            return Err(
+                CommandError::Conflict("memory operation is no longer current".into()).into(),
+            );
         }
         let current = revision(&tx, ctx, scope, &change.topic, &change.key)?;
         if current != change.expected_revision {

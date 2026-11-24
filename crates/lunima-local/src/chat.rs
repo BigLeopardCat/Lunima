@@ -157,7 +157,60 @@ pub(crate) fn model_failure(
 
 pub type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WorkspaceTools {
+    pub memory: bool,
+    pub directory: bool,
+    pub choice: bool,
+}
+
+impl WorkspaceTools {
+    pub(crate) fn for_turn(ctx: &TaskContext, turn: &ContextEntry) -> Self {
+        if !is_chat(ctx) || ctx.agent != "Lunima" || turn.origin != "user" {
+            return Self::default();
+        }
+        Self {
+            memory: turn.grants.contains(&crate::chat_memory::grant()),
+            directory: turn.grants.contains(&crate::chat_directory::grant()),
+            choice: false,
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        self.memory || self.directory
+    }
+}
+
+pub enum WorkspaceReply {
+    Text(String),
+    Decision(String),
+}
+
+impl WorkspaceReply {
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Text(value) | Self::Decision(value) => value,
+        }
+    }
+}
+
 pub trait ChatProvider: Send + Sync {
+    /// Native workspace calls remain distinct from the assistant quoting JSON as text.
+    fn complete_workspace_turn(
+        &self,
+        turn: ModelTurn<'_>,
+        progress: Progress<'_>,
+        planner: bool,
+        _tools: WorkspaceTools,
+    ) -> Result<WorkspaceReply> {
+        if planner {
+            self.complete_planning_turn(turn, progress)
+        } else {
+            self.complete_turn(turn, Some(progress))
+        }
+        .map(WorkspaceReply::Text)
+    }
+
     /// A reply may publish partial text through its sink.
     fn complete_turn(&self, turn: ModelTurn<'_>, progress: Option<Progress<'_>>) -> Result<String> {
         match progress {
@@ -279,6 +332,15 @@ impl Model for LocalTools {
         }
         if !has_api_model(task) {
             return Err(LEGACY_TASK.into());
+        }
+        if task.grants.iter().any(|g| {
+            matches!(
+                g.tool.as_str(),
+                crate::chat_memory::TOOL | crate::chat_directory::TOOL
+            )
+        }) && let Some(decision) = crate::chat_memory::next(task)?
+        {
+            return Ok(decision);
         }
         if task.grants.iter().any(|g| g.tool == team::PUBLISH) {
             return team::next(task, &self.plugins, &self.root);
@@ -436,7 +498,12 @@ impl LocalTools {
         } else if delegated {
             messages.push(Message::new("system", format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent)));
         }
-        if ordinary
+        if current.origin == "user"
+            && is_chat(ctx)
+            && current.grants.contains(&crate::chat_memory::grant())
+        {
+            messages.push(Message::new("system", crate::chat_memory::GUIDE.into()));
+        } else if ordinary
             && is_chat(ctx)
             && current
                 .grants
@@ -444,6 +511,17 @@ impl LocalTools {
                 .any(|g| g.tool == "memory.recall_conversation")
         {
             messages.push(Message::new("system", "用户可以用消息上的「保存为记忆」确认要长期保留的内容，并在设置中编辑或忘记。在用户完成保存前，不要声称已经记住。".into()));
+        }
+        if ordinary && current.grants.contains(&crate::chat_directory::grant()) {
+            messages.push(Message::new("system", crate::chat_directory::GUIDE.into()));
+        }
+        if messages.len() > 1 && messages.iter().all(|m| m.role == "system") {
+            let joined = messages
+                .drain(..)
+                .map(|m| m.content)
+                .collect::<Vec<_>>()
+                .join("\n");
+            messages.push(Message::new("system", joined));
         }
         if prior.iter().any(|(_, _, answer, _)| answer.is_none()) {
             let note = "历史中没有最终回复的用户消息仅供理解当前问题。执行操作前以本轮请求和授权为准，不得因历史消息重复执行。";
@@ -644,8 +722,10 @@ impl Host for LocalTools {
             Backend::Api(_) => matches!(
                 action.tool.as_str(),
                 TOOL | team::PLAN
+                    | crate::chat_memory::TOOL
                     | team::PUBLISH
                     | team::FOLLOW
+                    | crate::chat_directory::TOOL
                     | crate::plugins::READ
                     | crate::plugins::WRITE
                     | crate::plugins::PREAUTHORIZED_WRITE
@@ -662,8 +742,26 @@ impl Host for LocalTools {
         if let Backend::Demo(sample) = &self.backend {
             return sample.execute_for(call, action);
         }
+        if action.tool == crate::chat_memory::TOOL {
+            let mut kernel = Kernel::session(&self.database)?;
+            let Reconciliation::Applied(note) =
+                crate::chat_memory::apply(&mut kernel, call, action, false)?
+            else {
+                return Err("未取得记忆操作回执。".into());
+            };
+            return Ok(note);
+        }
         if action.tool == team::FOLLOW {
             return self.follow_up(call, action);
+        }
+        if action.tool == crate::chat_directory::TOOL {
+            let ctx = call.context.ok_or(LEGACY_TASK)?;
+            return crate::chat_directory::execute(
+                &Kernel::session(&self.database)?,
+                &self.root,
+                ctx,
+                action,
+            );
         }
         if action.tool == team::PUBLISH {
             self.planner_selection(call)?;
@@ -779,18 +877,29 @@ impl Host for LocalTools {
                 .find(|grant| grant.tool == EXTERNAL_REVISION)
                 .map(|grant| grant.resource.clone())
         });
-        let memories = if turns.last().is_some_and(|t| {
-            t.grants.iter().any(|g| {
-                matches!(
-                    g.tool.as_str(),
-                    "memory.recall" | "memory.recall_conversation"
-                )
-            })
-        }) {
-            kernel.snapshot_in_context(ctx, call.task)?.memories
-        } else {
-            Vec::new()
-        };
+        let mut workspace_tools = turns
+            .last()
+            .map(|turn| WorkspaceTools::for_turn(ctx, turn))
+            .unwrap_or_default();
+        let snapshot = (workspace_tools.enabled()
+            || turns.last().is_some_and(|t| {
+                t.grants.iter().any(|g| {
+                    matches!(
+                        g.tool.as_str(),
+                        "memory.recall" | "memory.recall_conversation"
+                    )
+                })
+            }))
+        .then(|| kernel.snapshot_in_context(ctx, call.task))
+        .transpose()?;
+        workspace_tools.choice = workspace_tools.memory
+            && snapshot
+                .as_ref()
+                .is_some_and(crate::chat_memory::resolving_choice);
+        let memories = snapshot
+            .as_ref()
+            .map(|s| s.memories.as_slice())
+            .unwrap_or_default();
         let action_name = if action.tool == team::PLAN {
             team::PLAN
         } else {
@@ -807,7 +916,7 @@ impl Host for LocalTools {
         );
         let response = diag::with_context(call.task, Some(call.operation), || {
             let (messages, attachments) =
-                self.messages(ctx, action, call.version, turns, &memories)?;
+                self.messages(ctx, action, call.version, turns, memories)?;
             let before_retry = || self.check_model_retry(ctx, call, action);
             let turn = ModelTurn {
                 conversation: &ctx.conversation,
@@ -857,10 +966,32 @@ impl Host for LocalTools {
                         }
                         Ok(())
                     };
-                    if action.tool == TOOL {
-                        return provider.complete_turn(turn, Some(&mut progress));
+                    let planner = action.tool == team::PLAN;
+                    let reply = if workspace_tools.enabled() {
+                        provider
+                            .complete_workspace_turn(
+                                turn,
+                                &mut progress,
+                                planner && !workspace_tools.choice,
+                                workspace_tools,
+                            )
+                            .and_then(|reply| {
+                                crate::chat_memory::prepare(
+                                    reply,
+                                    workspace_tools,
+                                    planner,
+                                    snapshot.as_ref().ok_or("缺少当前对话快照。")?,
+                                    &mut kernel,
+                                )
+                            })
+                    } else if planner {
+                        provider.complete_planning_turn(turn, &mut progress)
+                    } else {
+                        provider.complete_turn(turn, Some(&mut progress))
+                    };
+                    if !planner {
+                        return reply;
                     }
-                    let reply = provider.complete_planning_turn(turn, &mut progress);
                     diag::record(
                         &self.root,
                         Record::new(Domain::Plugin, Level::Info, Event::PluginPlan)
@@ -906,6 +1037,14 @@ impl Host for LocalTools {
         saved
     }
     fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
+        if action.tool == crate::chat_memory::TOOL {
+            return crate::chat_memory::apply(
+                &mut Kernel::session(&self.database)?,
+                call,
+                action,
+                true,
+            );
+        }
         if matches!(self.backend, Backend::Api(_))
             && action.tool == team::PUBLISH
             && self.planner_selection(call).is_err()
@@ -955,7 +1094,7 @@ impl Host for LocalTools {
                 Err(e) => Err(e),
             };
         }
-        if action.tool == team::PUBLISH {
+        if action.tool == team::PUBLISH || action.tool == crate::chat_directory::TOOL {
             return Ok(Reconciliation::SafeToRetry);
         }
         if crate::plugins::is_plugin_tool(&action.tool) {

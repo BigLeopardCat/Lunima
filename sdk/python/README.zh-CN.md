@@ -6,7 +6,7 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 
 ## 安装
 
-支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.4.0.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.4.1.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
 
 部署时在最终发布路径创建虚拟环境，并在该目录安装 wheel。安装器生成的启动脚本可能保存该环境中 Python 解释器的绝对路径。切换发布目录时，先在新目录创建环境、重新安装，再切换服务。任务数据库和宿主回执流水继续使用原持久化位置。
 
@@ -17,7 +17,7 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.4.0
+python -m pip install --no-index --find-links target/python-dist lunima==0.4.1
 ```
 
 ## 第一个运行时
@@ -59,6 +59,12 @@ asyncio.run(main())
 
 输出为 `a b`。可用普通函数或异步函数实现模型和工具。同步回调在线程中运行，异步回调使用宿主的事件循环。工具获得稳定的 `operation` 编号，可以用它记录和查询外部效果。
 
+安装 SDK 0.4.1 后，用 `await runtime.conversations(ctx)` 列出该身份可见的会话。以下命令在临时 SQLite 数据库中验证目录隔离、分页和标题，结果打印在终端。
+
+```console
+python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k conversation_directory -v
+```
+
 ## 带来源的上下文与文档检索
 
 通过 `Runtime(context_policy=ContextPolicy(...), ...)` 可以将已授权记忆、带来源的文档片段和早先对话纳入模型的证据预算。在仓库根目录执行 `python -m unittest discover -s sdk/python/tests -p test_retrieval.py -v` 检查纠错、遗忘与隔离。公开检索复验会将每个问题的全文与 pgvector 名次写到 `target/retrieval-acceptance.json`。[配置、测试数据库及复验命令](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/retrieval.zh-CN.md)
@@ -77,7 +83,7 @@ asyncio.run(main())
 | 定位首个工具派发延迟、设置任务限额 | `Runtime.metrics`、`Task.timing`、`ExecutionLimits`、`Task.set_limits` |
 | 提交、改要求、取消或等待 | `Runtime.submit`、`Task.steer`、`Task.cancel`、`Task.wait` |
 | 用户回复、交付批准、释放暂停点 | `Task.reply`、`Task.decide`、`Task.release` |
-| 恢复对话和订阅任务事件 | `Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
+| 列出会话、恢复对话和订阅任务事件 | `Runtime.conversations`、`Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
 | 调整计划、委派、按主题记忆、安排跟进 | `Decision.plan`、`Decision.delegate`、`Runtime.change_memory`、`Runtime.schedule` |
 
 宿主用 `scope="conversation"` 保存只在本次对话使用的事实，用 `scope="subject"` 保存用户明确希望跨对话使用的偏好。读取时为任务授予相应的话题。安装 wheel 后，从仓库根目录运行下列命令，终端会显示两种范围的授权、来源、纠正和遗忘测试结果。[带来源的上下文与文档检索](docs/retrieval.zh-CN.md)

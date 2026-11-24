@@ -112,6 +112,10 @@ pub enum ClientCommand {
         #[arg(long)]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         session_memory_topic: Vec<String>,
+        /// Enable owner-authorized conversational workspace functions on this turn.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workspace_actions: bool,
         text: String,
     },
     /// Save or correct a user-confirmed preference with its source message.
@@ -344,6 +348,8 @@ pub struct Endpoint {
     #[serde(default)]
     pub supports_scoped_memory: bool,
     #[serde(default)]
+    pub supports_workspace_actions: bool,
+    #[serde(default)]
     pub supports_steering: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -401,6 +407,17 @@ pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
 }
 
 fn call_endpoint(endpoint: Endpoint, command: ClientCommand) -> Result<serde_json::Value> {
+    if !endpoint.supports_workspace_actions
+        && matches!(
+            &command,
+            ClientCommand::Chat {
+                workspace_actions: true,
+                ..
+            }
+        )
+    {
+        return Err("请重启新版桌面执行器，再使用对话中的工作区工具。".into());
+    }
     if !endpoint.supports_scoped_memory
         && match &command {
             ClientCommand::Chat {

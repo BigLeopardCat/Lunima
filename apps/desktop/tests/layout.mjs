@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { checkSettingsLayout } from './connections.mjs'
 
-export async function testDesktopLayout(page, reopen, desktopPid) {
+export async function testDesktopLayout(page, reopen, desktopPid, shot) {
   const button = name => page.getByRole('button', { name, exact: true })
   const sidebar = () => page.getByRole('complementary', { name: '会话侧栏' })
   const separator = () => page.getByRole('separator', { name: '调整会话侧栏宽度' })
@@ -51,9 +51,26 @@ export async function testDesktopLayout(page, reopen, desktopPid) {
   const sizes = []
   const cdp = await page.context().newCDPSession(page)
   try {
-    for (const [w, h] of [[420, 620], [900, 500], [1440, 850]]) {
+    for (const [name, w, h] of [['portrait', 420, 1200], ['ultrawide', 2160, 900], ['standard', 1080, 740], ['short', 420, 410]]) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false })
+      await page.waitForFunction(([width, height]) => innerWidth === width && innerHeight === height, [w, h])
       const panel = await checkSettingsLayout(page)
+      const nav = page.getByRole('navigation', { name: '设置分类' })
+      const content = page.locator('.settings-scroll')
+      if (name === 'short') {
+        await button('关于 Lunima').scrollIntoViewIfNeeded()
+        assert.ok(await nav.evaluate(el => el.scrollTop > 0))
+        assert.equal(await content.evaluate(el => el.scrollTop), 0)
+      }
+      await button('添加模型服务').click()
+      await page.getByLabel('手动填写', { exact: true }).check()
+      assert.deepEqual(await page.getByRole('dialog', { name: '设置', exact: true }).boundingBox(), panel)
+      await shot(page, `settings-layout-${name}`)
+      if (name === 'short') {
+        await button('取消').scrollIntoViewIfNeeded()
+        assert.ok(await content.evaluate(el => el.scrollTop > 0))
+      }
+      await button('取消').click()
       sizes.push({ viewport: [w, h], panel: [Math.round(panel.width), Math.round(panel.height)] })
     }
     await button('关于 Lunima').click()

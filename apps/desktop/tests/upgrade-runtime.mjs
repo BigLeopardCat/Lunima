@@ -43,7 +43,7 @@ export function runtimeFixture(directory, workspace) {
       response.destroy()
       return true
     }
-    if (!payload.tools) return false
+    if (!payload.tools?.[0]?.function.parameters.properties.action.enum.includes('delegate')) return false
     const state = JSON.parse(user)
     let decision
     if (state.goal === active) {

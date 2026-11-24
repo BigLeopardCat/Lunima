@@ -16,10 +16,11 @@ interface Props {
   reviewControls?: ReviewControls
   showCall: (task: string, operation: string) => void
   restoreUnsent?: (turn: Turn) => void
+  inputChoices?: { request: string; disabled: boolean; select: (value: string) => void }
   saveMemory?: (turn: Turn) => void
 }
 
-export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent, saveMemory }: Props) {
+export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent, saveMemory, inputChoices }: Props) {
   return <div className="conversation chat-thread">{turns.map(turn => {
     const current = turn.id === task.id
     const pending = turn.state === 'running' || turn.state === 'accepted'
@@ -32,7 +33,7 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
     const timeline = [
       ...(turn.steering ?? []).map(steering => ({ kind: 'steering' as const, version: steering.version, sequence: 0, steering })),
       ...questions.flatMap(q => [
-        { kind: 'question' as const, version: q.version, sequence: q.question_sequence ?? 0, id: q.id, text: q.question },
+        { kind: 'question' as const, version: q.version, sequence: q.question_sequence ?? 0, id: q.id, text: q.question, choices: q.choices },
         ...(q.reply ? [{ kind: 'reply' as const, version: q.version, sequence: q.reply_sequence ?? q.question_sequence ?? 0,
           id: q.id, text: q.reply }] : []),
       ]),
@@ -60,6 +61,10 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
       {timeline.map(item => {
         if (item.kind === 'question') return <div className="clarification model-reply" key={item.id} aria-label="Lunima 的问题">
           <Suspense fallback={<div className="plain-reply">{item.text}</div>}><ChatMarkdown text={item.text}/></Suspense>
+          {current && inputChoices?.request === item.id && item.choices?.length ? <div className="input-choices" role="group" aria-label="回复选项">
+            {item.choices.map(choice => <button key={choice.value} type="button" disabled={inputChoices.disabled}
+              onClick={() => inputChoices.select(choice.value)}>{choice.label}</button>)}
+          </div> : null}
         </div>
         if (item.kind === 'reply') return <div className="user-message" key={item.id + '/reply'} aria-label="你的回复">
           <p className="bubble">{item.text}</p>

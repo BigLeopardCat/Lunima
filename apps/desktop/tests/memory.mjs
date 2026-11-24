@@ -17,6 +17,23 @@ export async function testMemory(page) {
   const topic = 'desktop.preferences'
   const conversationFact = value => ({ scope: 'conversation', topic, value })
   const sharedFact = { scope: 'subject', topic, value: sharedValue }
+  const explicit = '请替我留个备忘：面试先练自我介绍。'
+  const inferred = '每次练习我总是先挑短题，今天也想这样。'
+  const ambiguous = '刚才说的那个不需要留着了，忘了吧。'
+  const decline = '每周复盘时我好像更喜欢用表格。'
+  const directForget = '把面试先练自我介绍这条忘掉。'
+  const previous = '我下个月要搬去成都。'
+  const rememberPrevious = '以后在别的对话中也记住刚才这件事。'
+  const recentForget = '不用了，忘记刚保存的那条。'
+  const decisions = new Map([
+    [rememberPrevious, { action: 'remember', request: rememberPrevious, value: '下个月搬去成都', scope: 'subject', scope_request: '在别的对话中也记住' }],
+    [recentForget, { action: 'forget_memory', request: recentForget, recent: true }],
+    [explicit, { action: 'remember', request: explicit, value: '面试先练自我介绍' }],
+    [inferred, { action: 'suggest_memory', value: '先练短题', text: '今天可以先做一道短题。' }],
+    [ambiguous, { action: 'forget_memory', request: ambiguous }],
+    [decline, { action: 'suggest_memory', value: '复盘用表格' }],
+    [directForget, { action: 'forget_memory', request: directForget, reference: '面试先练自我介绍' }],
+  ])
   const calls = new Map()
   const response = text => '已完成：' + text
   const server = createServer(async (req, res) => {
@@ -27,7 +44,16 @@ export async function testMemory(page) {
     const text = payload.messages.at(-1).content
     calls.set(text, [...(calls.get(text) ?? []), payload])
     res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ choices: [{ message: { content: response(text) } }] }))
+    if (text === rememberPrevious) assert.ok(payload.messages.some(m => m.role === 'user' && m.content === previous))
+    let decision = decisions.get(text)
+    if (text.startsWith('{') && JSON.parse(text).latest_reply === '以后就只在咱们现在这段聊里用吧') {
+      assert.deepEqual(payload.tools[0].function.parameters.properties.action.enum, ['choose_memory'])
+      decision = { action: 'choose_memory', choice: '仅此对话', request: '只在咱们现在这段聊里用' }
+    }
+    const message = decision ? { content: null, tool_calls: [{ id: 'memory-call', type: 'function',
+      function: { name: 'lunima_decide', arguments: JSON.stringify(decision) } }] } : { content: response(text) }
+    res.end(JSON.stringify({ choices: [{ message }] }))
+
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -56,7 +82,7 @@ export async function testMemory(page) {
     const [payload, ...duplicates] = calls.get(text)
     assert.equal(duplicates.length, 0)
     assert.equal(payload.model, model)
-    assert.equal(payload.tools, undefined)
+    assert.ok(payload.tools[0].function.parameters.properties.action.enum.includes('remember'))
     const task = await ipc({ Show: { task: await currentTask() } })
     assert.equal(task.observations.filter(o => o.action.tool === 'model.reply').length, 1)
     assert.ok(task.grants.some(g => g.tool === 'memory.recall_conversation' && g.resource === topic))
@@ -175,9 +201,55 @@ export async function testMemory(page) {
     await close()
     assert.equal(calls.size, 6)
     assert.equal([...calls.values()].flat().length, 6)
-    console.log(JSON.stringify({ desktopMemory: 'saved, edited and forgotten from ordinary chat',
+    async function say(text) {
+      await input.fill(text)
+      await input.press('Enter')
+    }
+    const savedPrivate = '已保存记忆（仅此对话，修订 1）。'
+    await say(explicit)
+    await thread.getByText(savedPrivate, { exact: true }).waitFor()
+    const natural = await currentTask()
+    assert.equal((await saved(natural))[0].value, '面试先练自我介绍')
+    await say(previous)
+    await thread.getByText(response(previous), { exact: true }).waitFor()
+    await say(rememberPrevious)
+    await thread.getByText('已保存记忆（我的桌面对话，修订 1）。', { exact: true }).waitFor()
+    assert.equal((await saved(natural, 'subject'))[0].value, '下个月搬去成都')
+    await say(recentForget)
+    await thread.getByText('已忘记这条记忆（我的桌面对话，修订 2）。', { exact: true }).waitFor()
+    assert.deepEqual(await saved(natural, 'subject'), [])
+    assert.equal((await saved(natural)).length, 1)
+    await say(inferred)
+    await thread.getByText(/要记住「先练短题」吗/).waitFor()
+    assert.deepEqual(await saved(natural, 'subject'), [])
+    await thread.getByRole('button', { name: '我的桌面对话', exact: true }).click()
+    await thread.getByText('已保存记忆（我的桌面对话，修订 1）。', { exact: true }).nth(1).waitFor()
+    assert.equal((await saved(natural, 'subject'))[0].value, '先练短题')
+    await say(decline)
+    await thread.getByText(/要记住「复盘用表格」吗/).waitFor()
+    await thread.getByRole('button', { name: '不保存', exact: true }).click()
+    await thread.getByText('本次没有更改记忆。', { exact: true }).waitFor()
+    assert.equal((await saved(natural)).length, 1)
+    assert.equal((await saved(natural, 'subject')).length, 1)
+    await say(ambiguous)
+    const pick = thread.getByLabel('Lunima 的问题').filter({ hasText: '你想忘记哪一条' })
+    await pick.waitFor()
+    assert.equal((await saved(natural, 'subject')).length, 1)
+    await pick.getByRole('button', { name: '先练短题（我的桌面对话）', exact: true }).click()
+    await thread.getByText('已忘记这条记忆（我的桌面对话，修订 2）。', { exact: true }).nth(1).waitFor()
+    assert.deepEqual(await saved(natural, 'subject'), [])
+    await say(decline)
+    await thread.getByRole('button', { name: '仅此对话', exact: true }).waitFor()
+    await say('以后就只在咱们现在这段聊里用吧')
+    await thread.getByText(savedPrivate, { exact: true }).nth(1).waitFor()
+    assert.ok((await saved(natural)).some(e => e.value === '复盘用表格'))
+    await say(directForget)
+    await thread.getByText('已忘记这条记忆（仅此对话，修订 2）。', { exact: true }).waitFor()
+    assert.deepEqual((await saved(natural)).map(e => e.value), ['复盘用表格'])
+    assert.ok([...decisions.keys()].every(key => calls.get(key)?.length === (key === decline ? 2 : 1)))
+    console.log(JSON.stringify({ desktopMemory: 'explicit and proposed memories, scope choices, conversation references, edits and forgetting',
       revisions: [created.revision, changed.revision], privateRecallInOtherConversation: false,
-      explicitSharedRecallInOtherConversation: true, observedModelCalls: calls.size }))
+      explicitSharedRecallInOtherConversation: true, distinctInputs: calls.size, observedModelCalls: [...calls.values()].flat().length }))
   } finally {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))

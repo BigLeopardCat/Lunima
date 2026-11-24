@@ -335,6 +335,21 @@ pub struct ConversationPage {
     pub next_before: Option<String>,
 }
 
+/// Metadata for one visible conversation of the authenticated subject and agent.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConversationSummary {
+    pub conversation: String,
+    pub title: String,
+    pub state: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConversationDirectory {
+    pub conversations: Vec<ConversationSummary>,
+    /// Creation-order boundary for the next page. Later turns do not reorder a room.
+    pub next_before: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct PendingReceipt {
     pub operation: String,

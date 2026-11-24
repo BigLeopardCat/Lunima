@@ -16,6 +16,14 @@ const VISIBLE_TURNS: &str = "FROM task_context c JOIN tasks t ON t.id=c.task
 const TURN_ORIGIN: &str = "CASE WHEN b.published=1 THEN 'finding'
     WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END";
 
+fn opening_title(title: String, original: Option<String>) -> Result<String> {
+    if let Some(submission) = original {
+        let (goal, _): (String, serde::de::IgnoredAny) = serde_json::from_str(&submission)?;
+        return Ok(goal.chars().take(80).collect());
+    }
+    Ok(title)
+}
+
 pub(super) fn get(db: &Db, id: &str) -> Result<Option<TaskContext>> {
     db.optional(
         "SELECT tenant,subject,conversation,agent FROM task_context WHERE task=?1",
@@ -50,6 +58,45 @@ impl TaskContext {
 }
 
 impl Kernel {
+    /// List conversation metadata for a trusted host. A host controls which entries
+    /// reach a model. Listing never grants history access or authorizes delegation.
+    pub fn conversation_directory(
+        &self,
+        ctx: &TaskContext,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::ConversationDirectory> {
+        if !(1..=100).contains(&limit) || before == Some("") {
+            return Err("invalid conversation directory bounds".into());
+        }
+        let mut rows = self.db.all(
+            "WITH rooms AS (
+               SELECT c.conversation, MIN(t.rowid) AS created,
+                 MIN(CASE WHEN b.task IS NULL OR b.published=1 THEN t.rowid END) AS opening,
+                 MAX(CASE WHEN b.task IS NULL OR b.published=1 THEN t.rowid END) AS latest
+               FROM task_context c JOIN tasks t ON t.id=c.task
+               LEFT JOIN background_checks b ON b.task=t.id
+               WHERE c.tenant=?1 AND c.subject=?2 AND c.agent=?3 GROUP BY c.conversation
+             ), page AS (SELECT * FROM rooms WHERE opening IS NOT NULL AND
+               (?4='' OR created < (SELECT created FROM rooms WHERE conversation=?4 AND opening IS NOT NULL))
+               ORDER BY created DESC LIMIT ?5) SELECT page.conversation,
+               SUBSTR(CASE WHEN b.published=1 THEN first.artifact ELSE first.goal END,1,80),last.state,
+               CASE WHEN b.task IS NULL AND EXISTS(SELECT 1 FROM task_steering s WHERE s.task=first.id) THEN first.submission END
+               FROM page JOIN tasks first ON first.rowid=page.opening JOIN tasks last ON last.rowid=page.latest
+               LEFT JOIN background_checks b ON b.task=first.id ORDER BY page.created DESC",
+            params![ctx.tenant, ctx.subject, ctx.agent, before.unwrap_or_default(), limit as i64 + 1],
+            |r| Ok(crate::ConversationSummary {
+                conversation: r.get(0)?, title: opening_title(r.get(1)?, r.get(3)?)?, state: r.get(2)?,
+            }),
+        )?;
+        let next_before = (rows.len() > limit).then(|| rows[limit - 1].conversation.clone());
+        rows.truncate(limit);
+        Ok(crate::ConversationDirectory {
+            conversations: rows,
+            next_before,
+        })
+    }
+
     /// Publish a partial response for the current dispatched action. Partial text is never a completion receipt.
     pub fn report_progress(
         &mut self,
@@ -183,11 +230,12 @@ impl Kernel {
     }
     /// The same opening subject a host can present in a conversation picker.
     pub fn conversation_subject(&self, ctx: &TaskContext) -> Result<Option<String>> {
-        self.db.optional("SELECT SUBSTR(CASE WHEN b.published=1 THEN t.artifact ELSE t.goal END,1,80) FROM tasks t
+        self.db.optional("SELECT SUBSTR(CASE WHEN b.published=1 THEN t.artifact ELSE t.goal END,1,80),
+            CASE WHEN b.task IS NULL AND EXISTS (SELECT 1 FROM task_steering s WHERE s.task=t.id) THEN t.submission END FROM tasks t
             JOIN task_context c ON c.task=t.id LEFT JOIN background_checks b ON b.task=t.id
             WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
             AND (b.task IS NULL OR b.published=1) ORDER BY t.rowid LIMIT 1",
-            params![ctx.tenant,ctx.subject,ctx.conversation,ctx.agent], |r| r.get(0))
+            params![ctx.tenant,ctx.subject,ctx.conversation,ctx.agent], |r| opening_title(r.get(0)?, r.get(1)?))
     }
     /// Read a bounded history through an authorized task, oldest first.
     pub fn history_in_context(

@@ -134,6 +134,8 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .chat-thread .exchange { padding-block: 10px 20px; }
 .chat-thread .user-message { margin: 0 0 20px; }
 .chat-thread .clarification { margin-bottom: 12px; }
+.input-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.input-choices button { border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; max-width: 100%; overflow-wrap: anywhere; text-align: start; }
 .task-status-exchange { margin-bottom: 18px; }
 .steering-message small { display: block; margin-top: 4px; }
 .chat-thread .bubble { background: var(--soft); color: var(--ink); border: 0; border-radius: 16px; padding: 8px 15px; }

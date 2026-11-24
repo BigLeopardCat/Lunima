@@ -71,6 +71,10 @@ fn publish(text: &str) -> Decision {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Plan {
+    ListConversations {
+        before: Option<String>,
+        limit: Option<usize>,
+    },
     Wait,
     #[serde(rename = "update_plan")]
     Update {
@@ -214,6 +218,21 @@ pub(crate) fn next(
         .filter(|g| g.tool == "agent.delegate")
         .map(|g| serde_json::from_str::<AgentRoute>(&g.resource))
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    if task.version == 1
+        && task.delegates.is_empty()
+        && let Some(address) = task
+            .grants
+            .iter()
+            .find(|g| g.tool == crate::chat_directory::ADDRESSED)
+        && let Some(route) = routes.iter().find(|r| r.conversation == address.resource)
+        && let Some((_, _, question)) = crate::chat_directory::address_parts(&task.goal)?
+    {
+        return Ok(Decision::Delegate(vec![AgentQuestion {
+            conversation: route.conversation.clone(),
+            agent: route.agent.clone(),
+            question: question.into(),
+        }]));
+    }
     let model = task
         .grants
         .iter()
@@ -224,6 +243,18 @@ pub(crate) fn next(
         "observations":task.observations.iter().enumerate().filter(|(_,o)|o.action.tool!=PLAN).map(|(index,o)|json!({"index":index,"tool":o.action.tool,"resource":o.action.resource})).collect::<Vec<_>>(),
         "routes":routes.iter().map(|r|json!({"conversation":r.conversation,"agent":r.agent,"label":r.label})).collect::<Vec<_>>(),
         "peer_replies":task.delegates,"user_replies":task.input_requests,"allow_follow_up":follow.is_none() && task.grants.iter().any(|g|g.tool==FOLLOW),"scheduled":follow.map(|o|&o.output)});
+    if task.grants.contains(&crate::chat_directory::grant()) {
+        state["conversation_directory_guide"] = json!(crate::chat_directory::GUIDE);
+        let pages: Vec<_> = task
+            .observations
+            .iter()
+            .rev()
+            .filter(|o| o.action.tool == crate::chat_directory::TOOL)
+            .take(2)
+            .map(|o| serde_json::from_str::<Value>(&o.output))
+            .collect::<serde_json::Result<_>>()?;
+        state["conversation_pages"] = json!(pages);
+    }
     if task.grants.iter().any(|g| g.tool == crate::plugins::READ) {
         state["plugins"] = crate::plugins::catalog(task, plugins)?;
         state["plugin_guide"] = json!(PLUGIN_GUIDE);
@@ -355,6 +386,9 @@ fn decide(
     plan: Plan,
 ) -> Result<Decision> {
     Ok(match plan {
+        Plan::ListConversations { before, limit } => {
+            crate::chat_directory::propose(task, before, limit)?
+        }
         Plan::Wait if pending_peers(task) => Decision::AwaitPeers,
         Plan::DescribePlugin { plugin, operation } => {
             crate::plugins::propose(task, plugins, &plugin, operation, None)?

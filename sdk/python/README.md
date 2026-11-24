@@ -6,7 +6,7 @@ Lunima is an embeddable runtime for asynchronous agents. Your application suppli
 
 ## Installation
 
-Use Python 3.11 or later. Install a wheel for your platform in your project's virtual environment with `python -m pip install <path-to-wheel>`. Each platform wheel includes the native runtime. You can also install `lunima-0.4.0.tar.gz`. The source distribution includes the matching Core source, and pip uses Maturin to compile it locally.
+Use Python 3.11 or later. Install a wheel for your platform in your project's virtual environment with `python -m pip install <path-to-wheel>`. Each platform wheel includes the native runtime. You can also install `lunima-0.4.1.tar.gz`. The source distribution includes the matching Core source, and pip uses Maturin to compile it locally.
 
 Upgrade the Python package and its bundled executable together. Version 0.4.0 checks the native protocol at startup. Existing subject-scoped facts retain their revisions and command receipts. To verify conversation isolation, run `python -I -m unittest discover -s sdk/python/tests -p test_retrieval.py -v` from a checkout using the installed wheel. Results are printed to the terminal.
 
@@ -17,7 +17,7 @@ To build from a checkout, run the following commands at the repository root. Sou
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.4.0
+python -m pip install --no-index --find-links target/python-dist lunima==0.4.1
 ```
 
 ## Your first task
@@ -59,6 +59,12 @@ asyncio.run(main())
 
 The program prints `a b`. Both the model and the tool can be ordinary or async Python functions. The SDK runs synchronous callbacks in a thread and async callbacks on the host event loop. Each tool call carries a stable `operation` ID that the host can use to record and look up an external effect.
 
+With SDK 0.4.1 installed, use `await runtime.conversations(ctx)` to list the rooms visible to the authenticated identity. Run the following command from the repository root to check directory isolation, paging, and titles in a temporary SQLite database. Results appear in the terminal.
+
+```console
+python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k conversation_directory -v
+```
+
 ## Cited context and document retrieval
 
 Set `Runtime(context_policy=ContextPolicy(...), ...)` to include authorized memory, cited passages and previous turns in the model's evidence budget. From a checkout, run `python -m unittest discover -s sdk/python/tests -p test_retrieval.py -v` to check corrections, forgetting and isolation. The public retrieval replay writes per-question full-text and pgvector ranks to `target/retrieval-acceptance.json`. [Configuration, test database and replay commands](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/retrieval.md)
@@ -77,7 +83,7 @@ The cited-evidence and memory replay records passage ranking, the model's actual
 | Locate first-dispatch delays and set a task budget | `Runtime.metrics`, `Task.timing`, `ExecutionLimits`, `Task.set_limits` |
 | Submit a task, revise its goal, cancel it, or wait for a state | `Runtime.submit`, `Task.steer`, `Task.cancel`, `Task.wait` |
 | Answer a question, approve a delivery, or release a checkpoint | `Task.reply`, `Task.decide`, `Task.release` |
-| Reopen a conversation or subscribe to task events | `Runtime.history`, `Runtime.task`, `Task.snapshot`, `Task.events`, `Task.stream` |
+| List conversations, reopen a chat or subscribe to task events | `Runtime.conversations`, `Runtime.history`, `Runtime.task`, `Task.snapshot`, `Task.events`, `Task.stream` |
 | Revise a plan, delegate work, record memory by topic, or schedule a follow-up | `Decision.plan`, `Decision.delegate`, `Runtime.change_memory`, `Runtime.schedule` |
 
 Keep one runtime owner per database open for the lifetime of your application and share it across requests. Use `postgres=dsn` for PostgreSQL or `sqlite=path` for a local file. Your host handles authentication, channels, tool credentials, and business policy. [Public API and lifecycle](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/api.md) · [Writing and distributing extensions](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/extensions.md)

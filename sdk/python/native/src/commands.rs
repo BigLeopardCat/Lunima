@@ -40,6 +40,10 @@ pub enum Command {
         before: Option<String>,
         limit: usize,
     },
+    Conversations {
+        before: Option<String>,
+        limit: usize,
+    },
     Events {
         task: String,
         after: i64,
@@ -176,6 +180,7 @@ pub fn run(
         Command::History { before, limit } => {
             json!(k.conversation_history(ctx, before.as_deref(), limit)?)
         }
+        Command::Conversations { before, limit } => json!(k.conversation_directory(ctx, before.as_deref(), limit)?),
         Command::Events { task, after, limit } => {
             json!(k.event_page_in_context(ctx, &task, after, limit)?)
         }

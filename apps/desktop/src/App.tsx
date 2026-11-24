@@ -39,6 +39,7 @@ export default function App() {
   const [preferences, setPreferences] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState('')
   const [feedback, setFeedback] = useState('')
+  const [answeredChoice, setAnsweredChoice] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [doc, setDoc] = useState<DocumentData | null>(null)
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>())
@@ -309,6 +310,7 @@ export default function App() {
         return { Chat: { command_id: id, conversation, profile: activeProfile.id, model: modelId, text,
           anchor: room ? task?.id : undefined, coordinated: Boolean(collaboration), peer: collaboration?.peers ?? [], allow_follow_up: collaboration?.followUp ?? false,
           ...(work.info?.supports_scoped_memory && { memory_topic: ['desktop.preferences'], session_memory_topic: ['desktop.preferences'] }),
+          ...(work.info?.supports_workspace_actions && { workspace_actions: true }),
           attachment_ids: attachmentIds.length ? attachmentIds : undefined } }
       }, true, result => pendingSends.current.set(result.task, draft))
     }
@@ -389,6 +391,12 @@ export default function App() {
         approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
         {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall}
+          inputChoices={openInput && !readOnly && task.version === taskVersion ? { request: openInput.id,
+            disabled: busy || answeredChoice === openInput.id, select: value => {
+              void mutate(JSON.stringify(['reply', task.id, task.version, openInput.id, value]),
+                id => ({ Reply: { target: target(id), request: openInput.id, text: value } }), false,
+                () => setAnsweredChoice(openInput.id))
+            } } : undefined}
           saveMemory={!readOnly && work.info?.supports_scoped_memory ? turn =>
             setSettings({ tab: 'memory', memory: { task: turn.id, text: turn.original_goal ?? turn.goal } }) : undefined}
           restoreUnsent={canRestoreDraft && !draftInUse(draft) ? restoreUnsent : undefined}

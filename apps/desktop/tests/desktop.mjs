@@ -35,7 +35,7 @@ try {
   const start = performance.now()
   let page = await launch()
   const launchMs = Math.round(performance.now() - start)
-  page = await testDesktopLayout(page, async () => { await closeWindow(); return launch() }, () => desktop.process.pid)
+  page = await testDesktopLayout(page, async () => { await closeWindow(); return launch() }, () => desktop.process.pid, shot)
   const button = name => page.getByRole('button', { name, exact: true })
   const composer = () => page.getByRole('textbox', { name: '消息' })
   async function checkToolbar() {

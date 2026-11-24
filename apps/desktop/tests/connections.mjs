@@ -14,10 +14,11 @@ export async function checkSettingsLayout(page) {
   const geometry = async () => Promise.all([panel, page.locator('.settings-sidebar'), page.getByRole('button', { name: '关闭设置' }), page.locator('.settings-scroll')].map(el => el.boundingBox()))
   const before = await geometry()
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-  assert.ok(Math.abs(before[0].width / viewport.width - .86) < .015)
-  assert.ok(Math.abs(before[0].height / viewport.height - .86) < .015)
-  assert.ok(before[0].x > 0 && before[0].x + before[0].width < viewport.width)
-  assert.ok(before[0].y > 0 && before[0].y + before[0].height < viewport.height)
+  const { x, y, width, height } = before[0]
+  assert.ok(Math.abs(width - Math.min(viewport.width * .86, 900)) < 1)
+  assert.ok(Math.abs(height - Math.min(viewport.height * .86, 680)) < 1)
+  assert.ok(Math.abs(x - (viewport.width - x - width)) < 1)
+  assert.ok(Math.abs(y - (viewport.height - y - height)) < 1)
   assert.equal(await panel.getByRole('button', { name: '智能体', exact: true }).count(), 0)
   for (const name of ['记忆', '本轮协作', 'QQ 机器人', 'Gmail', '诊断日志', '关于 Lunima', '模型服务']) {
     await panel.getByRole('button', { name, exact: true }).click()

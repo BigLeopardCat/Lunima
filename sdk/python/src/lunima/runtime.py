@@ -24,6 +24,7 @@ from .contracts import (
     ContactReceipt,
     Context,
     ControlReceipt,
+    ConversationDirectory,
     ConversationPage,
     Decision,
     Event,
@@ -386,6 +387,14 @@ class Runtime:
         if not 1 <= limit <= 100:
             raise ValueError("history limit must be between 1 and 100")
         return await self._command("history", ctx, before=before, limit=limit)
+
+    async def conversations(
+        self, ctx: Context, *, before: str | None = None, limit: int = 20
+    ) -> ConversationDirectory:
+        """List visible room titles and states for this tenant, subject and agent, newest room first."""
+        if not 1 <= limit <= 100 or before == "":
+            raise ValueError("invalid conversation directory bounds")
+        return await self._command("conversations", ctx, before=before, limit=limit)
 
     async def metrics(self) -> RuntimeMetrics:
         """Sample this scheduler owner's capacity and cumulative callback counters."""

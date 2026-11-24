@@ -74,6 +74,17 @@ class ConversationPage(TypedDict):
     next_before: str | None
 
 
+class ConversationSummary(TypedDict):
+    conversation: str
+    title: str
+    state: TaskState
+
+
+class ConversationDirectory(TypedDict):
+    conversations: list[ConversationSummary]
+    next_before: str | None
+
+
 @dataclass(frozen=True)
 class Context:
     tenant: str

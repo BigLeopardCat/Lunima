@@ -21,6 +21,12 @@ Open a scheduler owner with `async with Runtime(model=..., tools=..., sqlite=...
 
 `Runtime(completion=policy, ...)` accepts a synchronous `(Snapshot, str) -> None` function or its async equivalent. It checks the candidate from `Decision.complete` and the proposed artifact from `Decision.request_delivery`. The default policy accepts an exact tool output from the current version. Controls can be acknowledged while validation runs. [Completion policy example](extensions.md#defining-when-a-task-is-complete)
 
+## Conversation directory
+
+`await runtime.conversations(ctx, limit=20)` lists visible conversations for the authenticated tenant, subject, and agent. Each entry contains the `conversation` ID, a `title` of up to 80 characters, and the `state` of the latest visible task. A room takes its title from the first visible turn's original goal or, for a published background finding, the finding text. Unpublished checks stay private.
+
+Rooms appear newest first by creation order. Continue under the same identity with `before=page["next_before"]`. The cursor is a conversation ID. A `None` cursor marks the end. Page size ranges from 1 to 100. An unknown or inaccessible cursor returns an empty page. Later turns update a room's state and preserve its position. The host selects entries for the model. History access and delegation retain their own context and permission checks.
+
 ## Resuming history and events
 
 | What to read | How to resume |

@@ -36,6 +36,127 @@ class RuntimeContract(unittest.IsolatedAsyncioTestCase):
             tools={READ.tool: Tool(execute, overlap, reconcile)},
         )
 
+    async def test_conversation_directory_is_scoped_and_stable_across_later_turns(self):
+        first, second = self.ctx, replace(self.ctx, conversation="travel")
+        async with self.host(lambda call: call.input) as rt:
+            await rt.submit(first, "first chat title", grants=[READ])
+            for outsider in (
+                replace(first, tenant="another-tenant"),
+                replace(first, subject=first.subject + "-other"),
+                replace(first, agent="another-agent"),
+            ):
+                await rt.submit(
+                    replace(outsider, conversation="private"),
+                    "private unrelated title",
+                    grants=[READ],
+                )
+            opening = await rt.submit(second, "second chat title", grants=[READ])
+            await opening.wait(timeout=10)
+            newest = await rt.conversations(first, limit=1)
+            [entry] = newest["conversations"]
+            self.assertEqual(set(entry), {"conversation", "title", "state"})
+            self.assertEqual(
+                (entry["conversation"], entry["title"]), ("travel", "second chat title")
+            )
+            self.assertEqual(newest["next_before"], second.conversation)
+            later = await rt.submit(
+                second,
+                "other turn content should stay private",
+                grants=[READ],
+                pause_before=READ.tool,
+            )
+            await later.wait(states=["waiting"], timeout=10)
+            self.assertEqual(
+                (await rt.conversations(first, limit=1))["conversations"][0],
+                {"conversation": "travel", "title": "second chat title", "state": "waiting"},
+            )
+            await later.cancel(version=1)
+            await rt.submit(replace(first, conversation="newest"), "new chat", grants=[READ])
+            older = await rt.conversations(first, before=newest["next_before"], limit=1)
+            self.assertIsNone(older["next_before"])
+            self.assertEqual([e["title"] for e in older["conversations"]], ["first chat title"])
+            self.assertNotIn("unrelated", repr(await rt.conversations(first)))
+            for inaccessible in ("private", "unknown-room"):
+                self.assertEqual(
+                    await rt.conversations(first, before=inaccessible),
+                    {"conversations": [], "next_before": None},
+                )
+            with self.assertRaises(ValueError):
+                await rt.conversations(first, limit=101)
+
+    async def test_conversation_directory_preserves_opening_title_after_steering(self):
+        opening = "🌙" * 80 + " omitted from the title"
+        async with self.host(lambda _: "result", model=lambda _: Decision.ask("Clarify")) as rt:
+            task = await rt.submit(self.ctx, opening, grants=[READ])
+            await task.wait(states=["waiting"], timeout=10)
+            await task.steer("private correction", version=1, replace=True)
+            await task.wait(states=["waiting"], timeout=10)
+            await task.cancel(version=2)
+        async with self.host(lambda _: "result") as rt:
+            self.assertEqual(
+                (await rt.conversations(self.ctx))["conversations"],
+                [{"conversation": self.ctx.conversation, "title": "🌙" * 80, "state": "cancelled"}],
+            )
+
+    async def test_conversation_directory_privacy_during_publication(self):
+        entered, publish = asyncio.Event(), asyncio.Event()
+        background = replace(self.ctx, conversation="research")
+
+        async def lookup(call):
+            if call.input == "Private background instructions":
+                entered.set()
+                await publish.wait()
+            return call.input
+
+        def model(task):
+            if task["background_check"] and task["observations"]:
+                return Decision.conclude(finding="update", message="Public finding", observation=0)
+            return choose(task)
+
+        async with self.host(lookup, model=model) as rt:
+            await rt.submit(self.ctx, "Oldest room", grants=[READ])
+            await rt.schedule(
+                background,
+                source="probe",
+                event_id="check",
+                due_at_ms=0,
+                goal="Private background instructions",
+                grants=[READ, Grant("conversation.notify", background.conversation)],
+                background=True,
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 10)
+                await rt.submit(replace(self.ctx, conversation="latest"), "Newest", grants=[READ])
+                page = await rt.conversations(self.ctx, limit=1)
+                self.assertEqual(page["next_before"], "latest")
+                self.assertEqual(
+                    [e["title"] for e in (await rt.conversations(self.ctx))["conversations"]],
+                    ["Newest", "Oldest room"],
+                )
+                self.assertEqual(
+                    (await rt.conversations(self.ctx, before=background.conversation))[
+                        "conversations"
+                    ],
+                    [],
+                )
+                await rt.submit(background, "Visible question in research", grants=[READ])
+                page = await rt.conversations(self.ctx, limit=2)
+                self.assertEqual(
+                    [e["conversation"] for e in page["conversations"]],
+                    ["latest", background.conversation],
+                )
+            finally:
+                publish.set()
+            async with asyncio.timeout(10):
+                while not any(e["kind"] == "finding_published" for e in await rt.inbox(background)):
+                    await asyncio.sleep(0.025)
+            older = await rt.conversations(self.ctx, before=page["next_before"])
+            self.assertEqual([e["title"] for e in older["conversations"]], ["Oldest room"])
+            self.assertEqual(
+                [e["title"] for e in (await rt.conversations(self.ctx))["conversations"]],
+                ["Newest", "Public finding", "Oldest room"],
+            )
+
     async def test_runtime_ownership_survives_concurrent_open_and_close(self):
         runtime = self.host(lambda call: call.input)
         opened = await asyncio.gather(

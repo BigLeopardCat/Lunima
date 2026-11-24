@@ -1,6 +1,6 @@
 .connections {
   --panel: #262628; --panel-nav: #2c2c2f; --selected: #3b3b3e;
-  width: 86vw; height: 86dvh; max-width: none; max-height: none;
+  width: 86vw; height: 86dvh; max-width: 900px; max-height: 680px;
   margin: auto; padding: 0; border: 1px solid var(--line); border-radius: 15px; background: var(--panel); color: var(--ink);
   box-shadow: 0 20px 70px #0006; overflow: hidden;
 }

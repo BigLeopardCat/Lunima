@@ -11,6 +11,8 @@ export async function testTeam(page, shot) {
   const arrivals = new Map()
   const controls = new Map()
   const calls = []
+  const listRooms = '我现在有哪些桌面对话？'
+  const addressed = '@「本轮只记录发票编号」 请再确认是否已经入账'
   let allowRouting
   const routeReady = new Promise(resolve => { allowRouting = resolve })
   let scheduled = false
@@ -29,7 +31,9 @@ export async function testTeam(page, shot) {
     let answer
     if(payload.messages[0]?.content.includes('主智能体')) {
       const plan=JSON.parse(last)
-      if (plan.goal === '先问我验收标准') {
+      if (plan.goal === addressed) {
+        answer = {action:'answer',text:'来自会计会话的复核：' + plan.peer_replies[0]?.reply}
+      } else if (plan.goal === '先问我验收标准') {
         const reply = plan.user_replies.find(r => r.state === 'answered')
         answer = reply ? {action:'answer', text:'记录的验收标准是' + reply.reply} : {action:'ask', text:'你希望按什么标准验收？'}
       } else if (plan.goal === '请已有对话核对发票。') {
@@ -46,6 +50,15 @@ export async function testTeam(page, shot) {
       else if(plan.allow_follow_up) {scheduled=true; answer={action:'follow_up',minutes:1,text:'核对协作后的最终进展'}}
       else answer={action:'answer',text:'已合并两份证据：'+plan.peer_replies.map(r=>r.reply).join('，')}
       answer=JSON.stringify(answer)
+    } else if (last === listRooms) {
+      const decision = {name:'lunima_decide', arguments:JSON.stringify({action:'list_conversations',limit:20})}
+      res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',
+        tool_calls:[{id:'directory-1',type:'function',function:decision}]}}]}))
+      return
+    } else if (last.startsWith(listRooms + '\n')) {
+      answer = last.includes('本轮只记录发票编号') ? '目录里有会计对话。' : '目录中未找到会计对话。'
+    } else if (last === '请再确认是否已经入账') {
+      answer = '会计会话确认已入账。'
     } else if(last.startsWith('独立核对事项')) {
       arrivals.set(last,performance.now())
       await new Promise(resolve=>controls.set(last,resolve))
@@ -173,6 +186,26 @@ export async function testTeam(page, shot) {
     assert.ok(calls.some(c => c.model === 'team-fixture' && c.messages.at(-1).content.includes('"label":"本轮只记录发票编号"')))
     assert.ok(!calls.some(c => c.model === 'team-fixture' && JSON.stringify(c.messages).includes('测试台账内部编号')))
 
+    await newChat()
+    await send(listRooms)
+    await page.getByText('目录里有会计对话。', {exact:true}).waitFor()
+    const lookup = await ipc({Show:{task:await selected()}})
+    assert.equal(lookup.delegates?.length ?? 0, 0)
+    const pages = lookup.observations.filter(o => o.action.tool === 'conversation.list').map(o => JSON.parse(o.output))
+    assert.equal(pages.length, 1)
+    assert.ok(pages[0].conversations.some(r => r.title === '本轮只记录发票编号'))
+    assert.ok(pages[0].conversations.every(r => Object.keys(r).sort().join(',') === 'conversation,state,title'))
+    assert.ok(!JSON.stringify(pages).includes('内部编号 47'))
+    await send(addressed)
+    await page.getByText('来自会计会话的复核：会计会话确认已入账。', {exact:true}).waitFor()
+    const consultation = await ipc({Show:{task:await selected()}})
+    assert.equal(consultation.delegates.length, 1)
+    assert.equal(consultation.delegates[0].conversation, ledgerParent.delegates[0].conversation)
+    const addressedCall = calls.find(c => c.messages.at(-1).content === '请再确认是否已经入账')
+    assert.equal(addressedCall.model, 'ledger-model')
+    assert.ok(!addressedCall.tools)
+    assert.ok(!calls.some(c => c.model === 'team-fixture' && JSON.stringify(c.messages).includes('内部编号 47')))
+
     controls.clear()
     await newChat()
     await collaborationSettings()
@@ -211,8 +244,20 @@ export async function testTeam(page, shot) {
     assert.doesNotMatch(JSON.stringify(remembered), /Asia\/Shanghai/)
     await ipc({Forget:{target:{...updated,revision:2,command_id:'forget-timezone'}}})
     assert.doesNotMatch(JSON.stringify((await memoryTurn('看一下第三个岗位。',['jobs'])).messages), /Europe\/Paris|Asia\/Shanghai/)
+    const archivedTitle = '归档前的私有会话标题'
+    const archived = await memoryTurn(archivedTitle)
+    await ipc({ManageConversation:{task:archived.task,action:'archive'}})
+    const ownerChat = text => ipc({Chat:{command_id:crypto.randomUUID(),conversation:crypto.randomUUID(),
+      profile,model:'team-fixture',text,workspace_actions:true}})
+    await assert.rejects(ownerChat('@「' + archivedTitle + '」 核对'), /找不到这个收件人/)
+    const listed = await ownerChat(listRooms)
+    await waitForIpc(page, async id => (await window.__TAURI_INTERNALS__.invoke('request',
+      {command:{Show:{task:id}}})).state === 'completed', listed.task)
+    const finalDirectory = (await ipc({Show:{task:listed.task}})).observations.find(o => o.action.tool === 'conversation.list')
+    assert.ok(finalDirectory)
+    assert.ok(!finalDirectory.output.includes(archivedTitle))
     console.log(JSON.stringify({parallelModelCalls:arrivals.size, reverseReplies:'correlated', replanned:true,
-      recipientModelAndHistory:'isolated', revisedInFlight:'old branches withdrawn', scheduledByAgent:true,
+      recipientModelAndHistory:'isolated', addressedChat:'delivered', archivedChat:'hidden', revisedInFlight:'old branches withdrawn', scheduledByAgent:true,
       proactiveConversation:'delivered once and read'}))
   } finally {
     allowRouting()
