@@ -63,7 +63,7 @@ if first["model_outcome"] == "timeout":
 | --- | --- |
 | `admitted_at_ms` → `worker_started_at_ms` | Time from accepting or changing the goal to the first worker database read for that goal version. Compare this with occupied slots and queue depth. A version waiting for a prior receipt can also spend time here. |
 | `worker_started_at_ms` → `model_started_at_ms` | Time from the worker starting to read this goal to entering its first model callback. Includes loading the persisted task snapshot and any preceding recovery or holds. Check the trace for those transitions. |
-| `model_elapsed_ms`, `model_outcome` | Monotonic elapsed time for the first callback and its classification, `returned`, `timeout`, or `error`. Python `TimeoutError` and Rust I/O `TimedOut` produce `timeout`. Includes SDK transport, context supplied by the host, and the model adapter's own work. |
+| `model_elapsed_ms`, `model_outcome` | Duration of the first model callback on a monotonic clock. A decision gives `returned`, an explicit `ModelRateLimited` gives `rate_limited`, and Python `TimeoutError` or Rust I/O `TimedOut` gives `timeout`. Other exceptions give `error`. The duration includes SDK transport, context assembly and the model adapter. |
 | `model_finished_at_ms` → `dispatched_at_ms` | Time from the first model return to the first committed tool dispatch. Further model turns, validation, approval, and task waits can occur here. |
 | `dispatched_at_ms` → `observed_at_ms` | Time to the first matching operation receipt. A late or reconciled receipt retains the original goal version. |
 
@@ -109,5 +109,36 @@ On 2026-11-24 the Windows debug wheel ran this workload with two workers, a dete
 | Loopback PostgreSQL | 8 | 459 | 406 | 16 | 60 | 11 |
 
 With eight clients, the largest part of the delay occurred before a worker started reading the task in both stores. This sample explains queue pressure on this host. A fairness change requires a workload that can identify a class of work repeatedly losing access to a worker.
+
+## Slow model calls and rate limits
+
+In Python, raise `lunima.ModelRateLimited("provider rate limit reached")` from the model adapter when the provider explicitly rejects the request for exceeding a limit. Rust model adapters can return `lunima_core::ModelRateLimited(String)`. This outcome is available in Core 0.4.1 and SDK 0.3.1. Earlier rows retain their recorded classification. An unhandled exception fails the active goal version before tool dispatch. The timing record contains only the classification and measurements.
+
+An application that wants to try a read-only planning call again can honor the provider's `Retry-After` with `Decision.wait_until(key, due_at_ms)`. Store the retry allowance in the plan or check `view.get("timers", [])` for that goal version before scheduling another wait. A callback that returns a wait records `returned` in first-call timing. Join later provider attempts by task ID and goal version to see the whole sequence. `Retry-After` is optional and can contain a delay in seconds or an HTTP date. The fixture uses seconds. [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) · [Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
+
+From the repository root with the SDK wheel installed, run the same HTTP workload on both stores. The JSON files include upstream attempts, control acknowledgments, first-dispatch milestones and tool operation IDs.
+
+```console
+python -I scripts/measure-model-pressure.py --report target/model-pressure/sqlite.json
+python -I scripts/test-postgres.py --bin <postgres-bin-directory> --measure-model-pressure --report target/model-pressure/postgres.json
+```
+
+The loopback server holds two model requests for one second after a third task queues. Both controls are acknowledged while the requests are open. A late 200 for the cancelled task and a late 429 for the superseded goal each produce zero dispatches. With one worker, a separate chat completes during a five-second cooldown. After restarting the runtime past the deadline, a transient limit produces two HTTP attempts and one tool receipt. A repeated limit produces two attempts and zero tool calls. These are single observations from the Windows debug wheel.
+
+| Store | Cancel acknowledgment | Goal change acknowledgment | Sibling admission to worker | Sibling first model callback |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 10 ms | 20 ms | 1,037 ms | 15 ms |
+| Loopback PostgreSQL 17.12 | 23 ms | 45 ms | 1,083 ms | 25 ms |
+
+To measure a live provider, run the following from a Windows Visual Studio developer shell with an authorized desktop profile. The probe uses the desktop HTTP adapter as a Core `Model` in a temporary SQLite runtime. It sends at most four synthetic requests and writes timings, numerical HTTP status and receipt counts. In the desktop chat itself, provider calls run as `model.reply` or `model.plan` tool operations and have a `model_transport` diagnostic.
+
+```powershell
+$env:LUNIMA_EVAL_MODEL_WORKSPACE = Join-Path $env:LOCALAPPDATA 'dev.lunima.desktop/workspace'
+$env:LUNIMA_EVAL_MODEL = 'deepseek-v4.1-flash'
+$env:LUNIMA_EVAL_REPORT = Join-Path $PWD 'target/model-pressure/live.json'
+cargo test --locked -p lunima-desktop assess_live_model_pressure -- --ignored
+```
+
+On November 24, 2026, all four hosted requests returned HTTP 200. Two requests overlapped for 7.251 s from send to response headers. The cancellation took 300 ms and the goal change 223 ms. Both acknowledgments preceded the respective provider responses. The independent chat received its tool receipt 10.016 s before the cancelled request received headers. The independent chat and the revised goal each dispatched once. They spent 7,260 ms and 8,716 ms waiting for a worker, then 3 ms and 2 ms from model return to first dispatch. Sampling a natural 429 and its retry advice remains open.
 
 [Task and event API](api.md) · [Trace contract tests](../tests/test_trace.py) · [Metrics and limits contract tests](../tests/test_runtime_metrics.py) · [Behavior evaluation](evaluation.md)

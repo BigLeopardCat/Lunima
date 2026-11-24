@@ -2,7 +2,10 @@ use super::{
     Kernel, StepNotice,
     storage::{Value, params},
 };
-use crate::{CommandError, Decision, FirstDispatchTiming, Model, Result, Snapshot, TaskContext};
+use crate::{
+    CommandError, Decision, FirstDispatchTiming, Model, ModelRateLimited, Result, Snapshot,
+    TaskContext,
+};
 use std::{collections::HashSet, time::Instant};
 
 impl Kernel {
@@ -26,6 +29,7 @@ impl Kernel {
         if recorded {
             let outcome = match &decision {
                 Ok(_) => "returned",
+                Err(error) if error.is::<ModelRateLimited>() => "rate_limited",
                 Err(error)
                     if error
                         .downcast_ref::<std::io::Error>()

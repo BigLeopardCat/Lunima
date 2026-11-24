@@ -20,6 +20,10 @@ class NotFound(LunimaError):
     """No matching record is visible in the supplied context."""
 
 
+class ModelRateLimited(LunimaError):
+    """Raise from a model adapter when its provider explicitly rejects a call for rate limiting."""
+
+
 TaskState = Literal["accepted", "running", "waiting", "completed", "failed", "cancelled"]
 
 
@@ -116,7 +120,7 @@ class FirstDispatchTiming(TypedDict):
     model_started_at_ms: int | None
     model_finished_at_ms: int | None
     model_elapsed_ms: int | None
-    model_outcome: Literal["returned", "timeout", "error"] | None
+    model_outcome: Literal["returned", "rate_limited", "timeout", "error"] | None
     dispatched_at_ms: int | None
     observed_at_ms: int | None
 

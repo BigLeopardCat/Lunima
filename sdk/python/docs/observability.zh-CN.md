@@ -63,7 +63,7 @@ if first["model_outcome"] == "timeout":
 | --- | --- |
 | `admitted_at_ms` → `worker_started_at_ms` | 接受或更改目标，到执行器首次从数据库读取该目标版本。结合槽位和队列深度查看排队情况。若改目标后须先核实旧回执，这段时间也可能包含等待。 |
 | `worker_started_at_ms` → `model_started_at_ms` | 执行器首次开始读取此版本，到首次进入模型回调。包含读取持久化任务快照和回调前的恢复或等待，可结合任务轨迹细分。 |
-| `model_elapsed_ms`、`model_outcome` | 首次模型回调按单调时钟计算的时长，以及 `returned`、`timeout` 或 `error` 分类。Python 的 `TimeoutError` 和 Rust I/O 的 `TimedOut` 会记作 `timeout`。耗时包含 SDK 传输、宿主提供上下文和模型适配器内部工作。 |
+| `model_elapsed_ms`、`model_outcome` | 首次模型回调按单调时钟计算的时长。返回决策记为 `returned`，显式上报 `ModelRateLimited` 记为 `rate_limited`，Python 的 `TimeoutError` 或 Rust I/O 的 `TimedOut` 记为 `timeout`，其他异常记为 `error`。耗时包含 SDK 传输、上下文组装和模型适配器的工作。 |
 | `model_finished_at_ms` → `dispatched_at_ms` | 首次模型返回到首个工具派发提交。期间可能有后续模型轮次、校验、审批及其他任务等待。 |
 | `dispatched_at_ms` → `observed_at_ms` | 首次派发至对应操作回执入库。迟到或经核实找回的回执仍归原目标版本。 |
 
@@ -109,5 +109,36 @@ python -I scripts/test-postgres.py --bin <postgres-bin-directory> --measure-runt
 | 本机 PostgreSQL | 8 | 459 | 406 | 16 | 60 | 11 |
 
 八个客户端并发时，两种存储的延迟都主要出现在工作槽首次读取任务前。这次结果解释了该宿主上的排队现象。若要判断是否调整公平性，还需要能识别某类任务反复排不上槽位的负载。
+
+## 慢模型调用与限流
+
+服务商明确因限流拒绝请求时，Python 模型适配器可以抛出 `lunima.ModelRateLimited("provider rate limit reached")`，Rust 模型适配器可以返回 `lunima_core::ModelRateLimited(String)`。Core 0.4.1 和 SDK 0.3.1 支持这项分类，旧记录保留原有值。异常直接上抛时，当前目标版本在派发工具前失败。时间线只记录分类和耗时。
+
+如果宿主允许重试只读规划请求，可以根据服务商的 `Retry-After` 返回 `Decision.wait_until(key, due_at_ms)`。将重试额度记在计划中，或在安排下一次冷却前检查本目标版本的 `view.get("timers", [])`。回调返回等待决策时，首次回调记为 `returned`。按任务 ID 和目标版本关联后续的上游请求，即可还原整个过程。`Retry-After` 是可选响应头，值可以是秒数或 HTTP 日期，此处测试使用秒数。[HTTP 429](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) · [Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)
+
+安装 wheel 后，在仓库根目录执行以下命令可用同一组 HTTP 请求验证两种存储。JSON 报告包含上游请求、控制回执、首次派发各阶段时间及工具操作 ID。
+
+```console
+python -I scripts/measure-model-pressure.py --report target/model-pressure/sqlite.json
+python -I scripts/test-postgres.py --bin <postgres-bin-directory> --measure-model-pressure --report target/model-pressure/postgres.json
+```
+
+第三个任务入队后，回环服务将前两次模型请求挂起一秒。取消和改目标都在请求返回前得到确认。取消后迟到的 200 和改目标后迟到的 429 均未派发工具。切到单槽后，另一对话能在五秒冷却期间交付。跨过期限重启运行时，临时限流任务共发出两次 HTTP 请求，取得一个工具回执。持续限流任务在第二次请求后结束，工具调用为零。下表为 Windows 调试版 wheel 的单次观测。
+
+| 存储 | 取消确认 | 改目标确认 | 独立任务入队至取得槽位 | 独立任务首次模型回调 |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 10 ms | 20 ms | 1,037 ms | 15 ms |
+| 本机 PostgreSQL 17.12 | 23 ms | 45 ms | 1,083 ms | 25 ms |
+
+在 Windows 的 Visual Studio 开发者终端中，可使用桌面端已授权的模型配置复验真实服务。验收宿主在临时 SQLite 运行时中，将桌面 HTTP 适配器接为 Core 的 `Model`，最多发送四次合成请求，记录耗时、HTTP 状态码和回执数。桌面对话本身通过 `model.reply` 或 `model.plan` 工具调用模型，传输耗时见 `model_transport` 日志。
+
+```powershell
+$env:LUNIMA_EVAL_MODEL_WORKSPACE = Join-Path $env:LOCALAPPDATA 'dev.lunima.desktop/workspace'
+$env:LUNIMA_EVAL_MODEL = 'deepseek-v4.1-flash'
+$env:LUNIMA_EVAL_REPORT = Join-Path $PWD 'target/model-pressure/live.json'
+cargo test --locked -p lunima-desktop assess_live_model_pressure -- --ignored
+```
+
+2026 年 11 月 24 日，四次真实请求均返回 HTTP 200。从发起请求到收到响应头，两次请求实际重叠 7.251 秒。取消在 300 毫秒后确认，改目标在 223 毫秒后确认，两次确认均早于各自的上游响应。独立对话拿到工具回执后，被取消的旧请求又过了 10.016 秒才收到响应头。独立对话和修改后的任务各派发一次，分别排队 7,260 毫秒和 8,716 毫秒，模型返回到派发只用了 3 毫秒和 2 毫秒。真实服务商自然返回 429 时的等待建议仍待采样。
 
 [任务与事件 API](api.zh-CN.md) · [可执行的轨迹验收](../tests/test_trace.py) · [指标与限额验收](../tests/test_runtime_metrics.py) · [行为评测](evaluation.zh-CN.md)

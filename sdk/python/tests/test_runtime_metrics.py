@@ -14,6 +14,7 @@ from lunima import (
     Decision,
     ExecutionLimits,
     Grant,
+    ModelRateLimited,
     NotFound,
     Reconciliation,
     Runtime,
@@ -132,18 +133,29 @@ class RuntimeMetricsContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await rt.task(self.ctx, first.id).timing(), final)
             self.assertEqual((await rt.metrics())["model_calls"], 0)
 
-    async def test_model_timeout_is_distinguishable_from_queueing(self):
-        def slow(view):
-            raise TimeoutError("private timeout message")
+    async def test_first_callback_classifies_explicit_provider_errors(self):
+        for error, outcome in (
+            (TimeoutError("private timeout message"), "timeout"),
+            (ModelRateLimited("private provider limit"), "rate_limited"),
+            (ValueError("private text mentions HTTP 429"), "error"),
+        ):
+            with self.subTest(outcome=outcome):
 
-        async with self.host(slow) as rt:
-            task = await rt.submit(self.ctx, "query", grants=[RECORD])
-            self.assertEqual((await task.wait(timeout=10))["state"], "failed")
-            timing = await task.timing()
-            self.assertEqual(timing["model_outcome"], "timeout")
-            self.assertIsNotNone(timing["model_elapsed_ms"])
-            self.assertIsNone(timing["dispatched_at_ms"])
-            self.assertNotIn("private", str(timing))
+                def reject(view):
+                    raise error
+
+                async with self.host(reject) as rt:
+                    task = await rt.submit(self.ctx, "query", grants=[RECORD])
+                    self.assertEqual((await task.wait(timeout=10))["state"], "failed")
+                    timing = await task.timing()
+                    self.assertEqual(timing["model_outcome"], outcome)
+                    self.assertIsNotNone(timing["model_elapsed_ms"])
+                    self.assertIsNone(timing["dispatched_at_ms"])
+                    self.assertNotIn("private", str(timing))
+                    self.assertEqual((await rt.metrics())["model_calls"], 1)
+
+                async with self.host() as rt:
+                    self.assertEqual(await rt.task(self.ctx, task.id).timing(), timing)
 
     async def test_budget_survives_steering_cancellation_restart_and_submit_replay(self):
         calls = []

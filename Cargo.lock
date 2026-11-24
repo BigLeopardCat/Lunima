@@ -2439,7 +2439,7 @@ version = "0.1.0"
 
 [[package]]
 name = "lunima-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fs2",
  "jsonschema",
@@ -2461,6 +2461,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "fs2",
+ "lunima-core",
  "lunima-local",
  "lunima-qq-plugin",
  "mail-builder",

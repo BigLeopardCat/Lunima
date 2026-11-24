@@ -29,7 +29,7 @@ Products choose the topics an agent may follow and the tone of a notification. R
 
 ## Embed Core in a web backend
 
-Core 0.4.0 and Python SDK 0.3.0 add structured tool contracts, deadlines within a running task, per-task execution limits, cited retrieval and consent-based proactive contact. To exercise a provider's parameter repair and receipt checks with an installed wheel, run `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v` from the repository root. The terminal shows each provider test result. [Two-host acceptance and upgrade results](docs/host-validation.md) · [Cited context and retrieval](sdk/python/docs/retrieval.md)
+Core 0.4.1 and Python SDK 0.3.1 support structured tool contracts, deadlines within a running task, per-task execution limits, cited retrieval and consent-based proactive contact. To exercise a provider's parameter repair and receipt checks with an installed wheel, run `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v` from the repository root. The terminal shows each provider test result. [Two-host acceptance and upgrade results](docs/host-validation.md) · [Cited context and retrieval](sdk/python/docs/retrieval.md)
 
 In Python, open one `Runtime` during the application lifecycle and share it among request coroutines on the same event loop. Submit with an authenticated user context and return the task ID. A later request can change the goal, cancel it using the observed version, or read progress after an event cursor. A multi-process web application can route work for a database to its runtime owner. [Python SDK](sdk/python/README.md) · [Async support example](sdk/python/examples/support.py)
 
@@ -45,6 +45,8 @@ The default crate exposes the common types and model and tool interfaces. With s
 Existing Rust projects that import `lunima` may keep that dependency name and specify `package = "lunima-core"` and the appropriate storage feature. Local host types are available from `lunima_local::executor`, `lunima_local::protocol`, and `lunima_local::sample`.
 
 With the Python wheel installed, run `python -I scripts/measure-runtime.py --report target/runtime-stability.json` to exercise mixed task lengths, in-flight controls, and a host restart on SQLite. The same workload runs against PostgreSQL and writes a JSON report with queue and control latency distributions. [Workload and PostgreSQL command](docs/coordination.md#measuring-sustained-concurrency)
+
+With SDK 0.3.1, run `python -I scripts/measure-model-pressure.py --report target/model-pressure/sqlite.json` to cancel and revise two in-flight model requests, then restart through a provider cooldown. The report ties each HTTP attempt to its task, goal version and tool receipt. The same workload runs on PostgreSQL. A separate four-request Windows check uses your configured model and records real upstream timings. [Commands and measured results](sdk/python/docs/observability.md#slow-model-calls-and-rate-limits)
 
 The support example uses one worker for two tickets. The first asks for payment details. While it waits, the second finishes with `support`. After the host submits the reply with the authenticated context, task ID, goal version, and question ID, the first finishes with `billing`. Point `DATABASE_URL` at a dedicated example database and run the following command. [Rust example](crates/lunima-core/examples/embedded.rs) · [Execution and storage](docs/adr/0001-local-runtime.md)
 

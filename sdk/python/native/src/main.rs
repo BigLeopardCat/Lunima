@@ -4,7 +4,8 @@ mod commands;
 
 use bridge::{Bridge, FRAME_LIMIT, respond};
 use lunima_core::{
-    CompletionPolicy, Database, Kernel, ObservedOutput, Result, Runtime, TaskContext, ToolRegistry,
+    CompletionPolicy, Database, Kernel, ModelRateLimited, ObservedOutput, Result, Runtime,
+    TaskContext, ToolRegistry,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -151,6 +152,9 @@ fn serve(input: &mut impl BufRead, mut config: Config) -> Result<()> {
             let result = match msg["error"].as_str() {
                 Some(reason) if msg["error_kind"] == "timeout" => {
                     Err(io::Error::new(io::ErrorKind::TimedOut, reason.to_owned()).into())
+                }
+                Some(reason) if msg["error_kind"] == "rate_limited" => {
+                    Err(ModelRateLimited(reason.to_owned()).into())
                 }
                 Some(reason) => Err(reason.to_owned().into()),
                 None => Ok(msg["value"].clone()),

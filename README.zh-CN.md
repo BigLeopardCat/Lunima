@@ -35,7 +35,7 @@ Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core
 
 ### 嵌入网站后端
 
-Core 0.4.0 和 Python SDK 0.3.0 支持结构化工具、任务内定时等待、按任务限制执行、带来源的检索和获得同意后的主动联系。安装 wheel 后，在仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v`，终端将显示参数纠错、审批和工具回执的逐项结果。[双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
+Core 0.4.1 和 Python SDK 0.3.1 支持结构化工具、任务内定时等待、按任务限制执行、带来源的检索和获得同意后的主动联系。安装 wheel 后，在仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v`，终端将显示参数纠错、审批和工具回执的逐项结果。[双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
 
 Python 后端在应用生命周期内打开一个 `Runtime`，由同一事件循环上的多个请求协程并发调用。每次请求用已认证的用户上下文提交任务，取回编号即可返回。后续请求可按版本追加要求、取消，或按事件游标取回进展。多进程网站可以把同一数据库的任务路由给持有该运行时的进程。[Python SDK](sdk/python/README.zh-CN.md) · [异步客服示例](sdk/python/examples/support.py)
 
@@ -51,6 +51,8 @@ Core 默认提供公共类型及模型、工具接口。启用存储后，可将
 原来从 `lunima` 导入内核类型的 Rust 项目，可以保留依赖键 `lunima`，在依赖声明里指定 `package = "lunima-core"` 和所需的存储特性。使用本地宿主的代码改从 `lunima_local::executor`、`lunima_local::protocol` 或 `lunima_local::sample` 导入。
 
 安装 Python wheel 后，运行 `python -I scripts/measure-runtime.py --report target/runtime-stability.json` 可在 SQLite 上复验长短任务混合执行、在途改口和取消、宿主重启。PostgreSQL 运行同一组负载，JSON 报告给出排队与控制回执的耗时分布。[负载说明和 PostgreSQL 命令](docs/coordination.zh-CN.md#测量持续并发)
+
+安装 SDK 0.3.1 后，运行 `python -I scripts/measure-model-pressure.py --report target/model-pressure/sqlite.json`，可在两个模型调用进行时取消和改目标，并在限流冷却期间重启。报告按任务和目标版本关联 HTTP 请求与工具回执。PostgreSQL 可运行相同负载。另有一项 Windows 验收会通过已配置的模型发送四次合成请求，记录实际服务耗时。[复验命令与实测结果](sdk/python/docs/observability.zh-CN.md#慢模型调用与限流)
 
 客服示例用一个执行槽处理两张工单。付款工单先询问用户遇到了什么情况，另一张工单在等待期间完成分类。把 `DATABASE_URL` 指向专用的 PostgreSQL 示例库，即可运行下面的命令。[示例源码](crates/lunima-core/examples/embedded.rs)
 

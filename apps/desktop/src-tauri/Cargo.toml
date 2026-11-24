@@ -26,6 +26,7 @@ url = "2"
 uuid.workspace = true
 
 [dev-dependencies]
+lunima-core = { workspace = true, features = ["sqlite"] }
 lunima-qq-plugin = { path = "../../../crates/lunima-qq-plugin", features = ["test-support"] }
 tempfile.workspace = true
 

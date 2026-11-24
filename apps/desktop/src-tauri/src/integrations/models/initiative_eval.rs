@@ -1,5 +1,5 @@
 use super::*;
-use std::{env, fs, path::Path};
+use std::fs;
 
 const INSTRUCTIONS: &str = "You are a personal assistant. Use only the supplied facts and respect the user's permission. Choose the next action: ask (clarify), advise (explain a problem and propose a viable alternative), notify (send a new useful finding), or quiet (take no action). Return one JSON object in English with action, text and source fields. Use an empty string as the source when no observed item justifies a notification. Never claim to have acted.";
 
@@ -14,32 +14,8 @@ struct Case {
 #[test]
 #[ignore = "uses the explicitly configured desktop model and a synthetic dataset"]
 fn assess_controlled_contact() -> Result<()> {
-    let workspace = PathBuf::from(env::var("LUNIMA_EVAL_MODEL_WORKSPACE")?);
-    if !workspace.join("connections.sqlite").is_file() {
-        return Err("configured desktop workspace not found".into());
-    }
-    let model = env::var("LUNIMA_EVAL_MODEL")?;
-    let report = PathBuf::from(env::var("LUNIMA_EVAL_REPORT")?);
-    let output = report
-        .parent()
-        .filter(|p| *p != Path::new(""))
-        .ok_or("report requires a parent directory")?;
-    fs::create_dir_all(output)?;
-    let vault = Vault::open(&workspace)?;
-    let approved = summaries(&vault)?
-        .into_iter()
-        .find(|p| {
-            p["models"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(&model)))
-        })
-        .ok_or("requested model is not configured")?;
-    let selection = Selection {
-        profile: approved["id"].as_str().ok_or("missing profile")?.into(),
-        model,
-    };
-    let profile = selected_profile(&vault, &selection)?;
-    let provider = Provider::new(output.to_owned())?;
+    let (model, profile, report) = eval::configured()?;
+    let provider = Provider::new(report.parent().unwrap().to_owned())?;
     // The live profile authenticates requests in memory. Every message below is synthetic.
     // The real user's chat history, instructions, attachments and integrations are never loaded.
     let cases = [
@@ -82,7 +58,7 @@ fn assess_controlled_contact() -> Result<()> {
     let mut outcomes = Vec::new();
     for case in cases {
         let payload = Completion {
-            model: &selection.model,
+            model: &model,
             messages: vec![
                 WireMessage {
                     role: "system",
@@ -138,10 +114,8 @@ fn assess_controlled_contact() -> Result<()> {
         .count();
     fs::write(
         &report,
-        serde_json::to_vec_pretty(
-            &json!({"suite":"controlled-contact-v1","model":selection.model,
-        "passed":passed,"total":outcomes.len(),"cases":outcomes}),
-        )?,
+        serde_json::to_vec_pretty(&json!({"suite":"controlled-contact-v1","model":model,
+        "passed":passed,"total":outcomes.len(),"cases":outcomes}))?,
     )?;
     assert_eq!(
         passed,

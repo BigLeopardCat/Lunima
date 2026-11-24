@@ -77,7 +77,7 @@ fn executor_fixture() -> Result<()> {
     serve_desktop(&root, 2, Arc::new(Provider::new(root.clone())?))
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Value> {
+pub(super) fn read_request(stream: &mut TcpStream) -> Result<Value> {
     stream.set_read_timeout(Some(Duration::from_secs(4)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -151,6 +151,74 @@ fn missing_profile_fails_the_turn_and_cannot_arm_a_new_reminder() -> Result<()> 
     .unwrap_err();
     assert!(error.to_string().contains("设置中配置模型 API"));
     assert_eq!(call(root.path(), ClientCommand::FollowUps)?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn http_429_is_typed_for_models_and_persists_a_single_rejected_chat_reply() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (origin, requests) = crate::integrations::tests::responses([
+        (
+            "429 Too Many Requests",
+            r#"{"error":{"message":"tools unsupported"}}"#,
+        ),
+        (
+            "429 Too Many Requests",
+            r#"{"error":{"message":"stream unsupported"}}"#,
+        ),
+    ]);
+    let vault = Vault::open(root.path())?;
+    save(
+        &vault,
+        None,
+        "Local quota fixture",
+        &format!("{origin}/v1"),
+        None,
+        Some(vec!["limited".into()]),
+    )?;
+    let selection = Selection {
+        profile: vault.model_ids()?.remove(0),
+        model: "limited".into(),
+    };
+    let room = Uuid::new_v4().to_string();
+    let provider = Provider::new(root.path().into())?;
+    let error = provider
+        .complete_plan(
+            &room,
+            &selection,
+            &[Message {
+                role: "user",
+                content: "Synthetic probe".into(),
+            }],
+        )
+        .unwrap_err();
+
+    let _worker = Worker::start(root.path())?;
+    let command = json!({"Chat":{"command_id":"limited-turn","conversation":room,"profile":selection.profile,
+        "model":selection.model,"text":"Synthetic chat"}});
+    let task = call(root.path(), serde_json::from_value(command.clone())?)?["task"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let turn = wait_turn(root.path(), &task)?;
+    let replay = call(root.path(), serde_json::from_value(command)?)?;
+    let [(_, _, plan), (_, _, reply)] = requests.join().unwrap();
+    assert!(plan.get("tools").is_some() && reply.get("tools").is_none() && reply["stream"] == true);
+    assert!(error.is::<lunima_core::ModelRateLimited>());
+    assert_eq!(replay["task"], task);
+    assert_eq!(turn["state"], "failed");
+    assert_eq!(turn["problem"], "model.reply failed: 模型服务返回 HTTP 429");
+    let receipts = rusqlite::Connection::open_with_flags(
+        root.path().join("model-receipts.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let rejected = receipts
+        .prepare("SELECT success, value FROM replies")?
+        .query_map([], |row| {
+            Ok((row.get::<_, bool>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(rejected, [(false, "模型服务返回 HTTP 429".into())]);
     Ok(())
 }
 

@@ -2,7 +2,10 @@ use super::vault::Vault;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lunima_local::{
     Result,
-    chat::{Attachment, ChatProvider, Message, MessageAttachments, Rejected, Selection},
+    chat::{
+        Attachment, ChatProvider, Message, MessageAttachments, ModelRateLimited, Rejected,
+        Selection,
+    },
     diagnostics::{self as diag, Domain, Event, Level, Record, Status},
 };
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -21,7 +24,11 @@ use uuid::Uuid;
 #[cfg(all(test, windows))]
 mod attachment_test;
 #[cfg(all(test, windows))]
+mod eval;
+#[cfg(all(test, windows))]
 mod initiative_eval;
+#[cfg(all(test, windows))]
+mod pressure_eval;
 
 #[derive(Serialize, Deserialize)]
 struct Profile {
@@ -586,6 +593,9 @@ impl Provider {
                 break response;
             }
             let mut reason = format!("模型服务返回 HTTP {}", status.as_u16());
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                return Err(ModelRateLimited(reason).into());
+            }
             if let Ok(body) = json_body(response) {
                 if payload.tools.is_some()
                     && matches!(status.as_u16(), 400 | 422)

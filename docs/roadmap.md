@@ -4,7 +4,7 @@ English · [简体中文](roadmap.zh-CN.md)
 
 ## Current capabilities and next steps
 
-The embeddable alpha pairs Rust Core 0.4.0 with Python SDK 0.3.0. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
+The embeddable alpha pairs Rust Core 0.4.1 with Python SDK 0.3.1. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
 
 | Capability | Current behavior | Where to verify it |
 | --- | --- | --- |
@@ -28,8 +28,8 @@ A messaging integration illustrates both directions. An inbound message is an ev
 
 ## Next validation work
 
-1. Exercise long model calls and actual provider rate limits under the embedding application's traffic. Correlate control acknowledgments, queue time and the first model call with the same workload before changing scheduling policy. [Runtime measurements](../sdk/python/docs/observability.md)
-2. Expand the six public retrieval questions with independently labeled articles and a larger distractor corpus. Track tool dispatch, raw-query recall and query rewriting separately. [Current retrieval comparison](../sdk/python/docs/retrieval.md)
+1. Expand the six public retrieval questions with independently labeled articles and a larger distractor corpus. Track tool dispatch, raw-query recall and query rewriting separately. [Current retrieval comparison](../sdk/python/docs/retrieval.md)
+2. Capture a naturally occurring provider rate limit under normal host traffic, including its retry advice if supplied. The four-request hosted sample confirmed cancellation, revision and sibling delivery during slow inference. Both stores passed a loopback HTTP 429 workload with bounded recovery. Keep the scheduling policy until a workload identifies starvation or delay the scheduler could avoid. [Model pressure measurements](../sdk/python/docs/observability.md#slow-model-calls-and-rate-limits)
 3. Extend upgrade and receipt testing to longer soaks and additional providers. A host that needs scheduler failover must specify ownership transfer, stale-owner fencing and operational recovery before claiming that deployment mode. [Host acceptance](host-validation.md)
 
 ### Decisions to make before expanding scope

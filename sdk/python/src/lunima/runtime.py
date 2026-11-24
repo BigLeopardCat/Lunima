@@ -33,6 +33,7 @@ from .contracts import (
     Interest,
     LunimaError,
     Model,
+    ModelRateLimited,
     NotFound,
     Peer,
     Reconciliation,
@@ -327,7 +328,14 @@ class Runtime:
                 msg["callback"], str(error) or "Python callback timed out", kind="timeout"
             )
         except Exception as error:
-            await self._callback_error(msg["callback"], str(error) or type(error).__name__)
+            kind = (
+                "rate_limited"
+                if msg["method"] == "model" and isinstance(error, ModelRateLimited)
+                else None
+            )
+            await self._callback_error(
+                msg["callback"], str(error) or type(error).__name__, kind=kind
+            )
 
     async def _callback_error(
         self, callback: int, message: str, *, kind: str | None = None

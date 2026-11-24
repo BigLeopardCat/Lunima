@@ -408,6 +408,20 @@ pub trait Model {
     fn next(&self, task: &Snapshot) -> Result<Decision>;
 }
 
+/// The host's model provider explicitly rejected the call due to a rate limit.
+/// Returning this error records `rate_limited` in first-call timing. A host can
+/// choose a bounded `Decision::WaitUntil` when it intends to retry instead.
+#[derive(Debug)]
+pub struct ModelRateLimited(pub String);
+
+impl std::fmt::Display for ModelRateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ModelRateLimited {}
+
 /// Judge a proposed artifact against a snapshot of the current goal. Validation may run again
 /// after recovery. It runs outside storage transactions and must have no external side effects.
 /// A rejection fails only the proposing goal version.
@@ -532,7 +546,7 @@ pub struct FirstDispatchTiming {
     pub model_started_at_ms: Option<i64>,
     pub model_finished_at_ms: Option<i64>,
     pub model_elapsed_ms: Option<i64>,
-    /// `returned`, `timeout`, or `error` when the first callback returned.
+    /// `returned`, `rate_limited`, `timeout`, or `error` when the first callback returned.
     pub model_outcome: Option<String>,
     pub dispatched_at_ms: Option<i64>,
     pub observed_at_ms: Option<i64>,

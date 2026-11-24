@@ -22,6 +22,7 @@ pub const MAX_ATTACHMENT_BYTES: usize = crate::attachment_reader::MAX_ATTACHMENT
 pub use chat_attachments::{
     Attachment, AttachmentRef, stage as stage_attachment, stage_bytes as stage_attachment_bytes,
 };
+pub use lunima_core::ModelRateLimited;
 
 #[derive(Serialize, Deserialize)]
 pub struct Selection {
@@ -625,6 +626,11 @@ impl Host for LocalTools {
                     None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
                 })
         });
+        // A provider refusal settles a model tool operation with a known negative receipt.
+        let response = match response {
+            Err(e) if e.is::<ModelRateLimited>() => Err(Rejected(e.to_string()).into()),
+            response => response,
+        };
         let saved = self.record_response(
             call.operation,
             response.map(|text| {
