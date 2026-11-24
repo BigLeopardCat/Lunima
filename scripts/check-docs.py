@@ -86,13 +86,13 @@ def main():
             else page.with_suffix(CHINESE)
         )
         lines = list(prose(page))
-        switch = lines[1][0] if len(lines) > 1 else 0
+        switch = lines[1][0] if len(lines) > 1 and sibling in pages else 0
         targets = (
             [local_target(page, link)[0] for link in LINK.findall(lines[1][1])]
             if switch
             else []
         )
-        if sibling not in pages or sibling not in targets:
+        if (not chinese or sibling in pages) and sibling not in targets:
             errors.append(
                 f"{page.relative_to(ROOT)}: missing linked translation below the title"
             )
@@ -124,9 +124,7 @@ def main():
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print(
-        f"Checked {len(pages) // 2} documentation pairs and {links} repository links."
-    )
+    print(f"Checked {len(pages)} documentation pages and {links} repository links.")
     return 0
 
 

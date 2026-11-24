@@ -1,6 +1,6 @@
 # Lunima
 
-English · [简体中文](README.zh-CN.md)
+English · [简体中文（当前开发文档）](README.zh-CN.md)
 
 Lunima is an embeddable, asynchronous agent runtime and a Windows desktop app built on it. Its product goal is an AI companion with **a point of view and a sense of when to act**. An agent should remember what matters to you, explain its judgment, and change its mind when you give it better evidence.
 

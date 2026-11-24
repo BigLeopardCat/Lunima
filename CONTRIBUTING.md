@@ -21,9 +21,7 @@ In the pull request, describe how the behavior is triggered, what the user sees,
 
 ## Documentation languages
 
-English is the primary documentation language. Keep the English page at its conventional path (for example, `README.md`) and its Simplified Chinese counterpart next to it (`README.zh-CN.md`). Include a language switch under both titles. Link to the reader’s language when a translation exists. Keep the two versions aligned when commands, APIs, runtime contracts, or acceptance criteria change. Preserve exact fixture inputs and current UI labels when readers need them to reproduce a result.
-
-Run `python -I scripts/check-docs.py` to check translation pairs, repository links, and section references. CI runs the same check.
+当前阶段以页首的简体中文贡献指南为准，英文文档将在项目稳定后更新。
 
 ## Code style and implementation
 

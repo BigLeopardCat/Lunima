@@ -4,7 +4,7 @@ English · [简体中文](AGENTS.zh-CN.md)
 
 Start with the project scope and the current roadmap. Check which parts already work in the repository before choosing the next independently verifiable change. [README](README.md) · [Current capabilities and next steps](docs/roadmap.md#current-capabilities-and-next-steps)
 
-Use English Conventional Commits for all subjects, bodies, and footers. Write project documentation in English at the default path and maintain its Simplified Chinese sibling. Code style, test selection, and local checks are documented in the [contribution guide](CONTRIBUTING.md).
+Use English Conventional Commits for all subjects, bodies, and footers. 当前阶段只编写和更新简体中文项目文档，项目稳定后再同步英文版。 Code style, test selection, and local checks are documented in the [contribution guide](CONTRIBUTING.md).
 
 - When changing task state, authorization, recovery, or dispatch, check concurrent ordering and failure paths. The same contracts should hold with different tools and models. [Task lifecycle](docs/task-lifecycle.md)
 - When implementing scheduling, parallelism, or messaging, verify that calls overlap in flight, a wait affects only its own branch, and messages reach the authorized recipient. [Coordination acceptance tests](docs/coordination.md)
