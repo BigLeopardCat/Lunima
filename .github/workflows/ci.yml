@@ -135,11 +135,11 @@ jobs:
         run: |
           docker exec ${{ job.services.postgres.id }} createdb -U postgres lunima_pressure
           "$RUNNER_TEMP/lunima-pg-host/bin/python" -I scripts/measure-model-pressure.py --backend postgres --report target/model-pressure/postgres.json
-      - name: Replay cited answers and memory revisions through both runtime stores
+      - name: Check memory revisions and isolation across runtime restarts
         env:
           LUNIMA_TEST_DATABASE_URL: postgres://postgres:lunima-ci@127.0.0.1:5432/lunima_evidence?sslmode=disable
         run: |
           docker exec ${{ job.services.postgres.id }} createdb -U postgres lunima_evidence
           source "$RUNNER_TEMP/lunima-pg-host/bin/activate"
-          python -m pip install --find-links target/python-dist "lunima[retrieval-postgres]"
-          python -I sdk/python/evals/evidence.py --lexical-only --report target/evidence-evaluation/ci.json
+          python -I sdk/python/evals/memory_lifecycle.py --backend sqlite --report target/memory/sqlite.json
+          python -I sdk/python/evals/memory_lifecycle.py --backend postgres --report target/memory/postgres.json
