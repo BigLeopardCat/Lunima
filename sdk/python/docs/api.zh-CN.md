@@ -12,6 +12,23 @@
 
 `Runtime(context_policy=ContextPolicy(...), ...)` 会为模型组装有预算限制的 `ModelInput["context_items"]` 数组。任务可以分别授权记忆主题、当前对话历史和指定文档集合。每项证据均包含当前修订与来源内位置。[带来源的上下文与文档检索](retrieval.zh-CN.md)
 
+## 在模型回调中发现工具
+
+`ToolCatalog.from_task(task)` 使用本次模型回调已获授权的结构化工具构造快照。搜索默认返回至多 5 个候选，可以将 `limit` 设为 1 至 20。每条摘要包含工具标识、简短说明和读写性质。
+
+```python
+from lunima import ToolCatalog
+
+catalog = ToolCatalog.from_task(task)
+matches = catalog.search("搜索当前文件夹里的文档", limit=3)
+if len(matches) == 1:
+    contract = catalog.describe(matches[0]["id"])
+```
+
+候选为空或不足以判断时，可以用 `page = catalog.names(limit=20)` 浏览当前可见的工具标识，选择相关标识展开，也可以按任务当前步骤重新搜索。名称按标识排序。用非空页的最后一个标识 `after=page[-1]` 继续翻页。读到末尾或游标未知时返回空页。
+
+没有匹配时搜索返回空列表。按标识展开可得到完整说明、精确的输入 JSON Schema、读写性质和回执含义，未知标识返回 `None`。两步都仅读取本地元数据，并省略资源标识。宿主需要执行时，通过 `Decision.call` 提交选定工具、获准资源与参数，由 Core 在派发前核对当前任务、授权和参数。
+
 ## 控制与阶段状态
 
 - `await task.snapshot()` 返回类型化的 `Snapshot`，包括当前版本、观察、交付结果和事件游标。存在计划、协作者、进展或等待原因时会包含相应字段。模型根据快照返回下一项决定。
@@ -26,6 +43,26 @@
 `await runtime.conversations(ctx, limit=20)` 列出当前租户、用户和 Agent 的可见会话。每条记录包含 `conversation`、`title` 和最后一个可见任务的 `state`。标题最多 80 个字符，取自首个可见回合的原始目标。如果首个可见回合是已发布的后台发现，则取发现正文。未发布的后台检查对目录不可见。
 
 目录按会话创建顺序从新到旧排列。继续翻页时，在同一身份下传入 `before=page["next_before"]`。游标是会话编号，`None` 表示已读完。页长范围为 1 至 100。游标指向未知或不可见会话时返回空页。追加回合会更新状态，已有会话的次序保持不变。宿主决定哪些目录项可以展示给模型。读取历史和委派工作各自使用对应的上下文和授权。
+
+## 跨会话消息与回执
+
+宿主可以为主人指定的收件会话登记 `Grant("conversation.send", "owner-directed")`。该授权允许向同一租户、主体和 Agent 的可见会话投递。宿主应在调用前核对主人选定的目标与正文。工具输入是仅含 `destination`（会话编号）和 `text`（原文）的 JSON 对象。目录读取与普通委派各自使用独立授权。
+
+```python
+import json
+
+
+async def deliver(call):
+    message = json.loads(call.input)
+    return await runtime.send_conversation_message(
+        call.context, call.task, version=call.version, operation=call.operation,
+        destination=message["destination"], text=message["text"],
+    )
+```
+
+返回值是收件会话的回合编号。Core 核对已派发动作、任务版本及正文，原子写入已完成的回合与回执。同一操作重放取得原编号。宿主恢复时可以调用 `await runtime.conversation_message_receipt(ctx, task_id, operation=operation_id)` 查询已提交的回合。尚无回执时返回 `None`。
+
+目标会话历史中，该回合的 `origin` 为 `"message"`，`goal` 为正文，`received_at_ms` 为数据库记录的 Unix 毫秒时间。来源会话仍可见时附有 `source_conversation`。接收消息无需执行模型。现有任务继续原来的工作。宿主展示来源，并按来自其他会话的内容处理正文。用户在收件会话继续说话时使用正常的 `submit`。
 
 ## 恢复历史和事件
 

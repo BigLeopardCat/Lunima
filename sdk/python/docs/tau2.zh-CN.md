@@ -85,6 +85,22 @@ $env:LITELLM_LOCAL_MODEL_COST_MAP = 'True'
 
 ### 11 月 25 日航空对照结果
 
-原计划固定 SDK 0.3.2 和 DeepSeek V4.1 Flash。200 个位置均仅登记一次，177 场取得评分。其余 23 场包括 12 场运行失败、6 场进程中断、5 场因服务商停因结束。单场 429 恢复探测取得评分，未评分位置保留原记录，运行器以数据不完整的退出码结束。
+原计划固定 SDK 0.3.2 和 DeepSeek V4.1 Flash。200 场各登记一次，177 场取得评分。其余 23 场中，12 场运行失败，6 场进程中断，5 场因服务商返回停止信号而结束。遇到 429 后，单场恢复探测取得了评分。未评分场次保留原记录，运行器以表示数据不完整的退出码结束。
 
 同题同轮且双方均有评分的 87 对中，双方都通过 50 对、都失败 30 对，仅 Lunima 通过 3 对、仅上游通过 4 对。两组两轮均有评分的 38 题上，单次平均成功率均为 61.8%，两轮都成功的分别为 20/38 和 22/38。完整航空域的两轮成功率缺少数据。本地报告目录为 `target/tau2-bench/hosted/`。
+
+### 离线复验工具发现
+
+在上面的虚拟环境中，使用缓存的官方航空工具定义和两份已评分轨迹。每场奖励为 1 的仿真取模拟用户第一条非空原话作为查询，运行当前 SDK 的词法检索并展开排名第一条。按助手调用和工具回执的同一编号找出首个实际执行工具。脚本在本地生成报告，保留输入指纹，不调用模型和航空工具。
+
+```powershell
+$previousPythonPath = $env:PYTHONPATH
+try {
+    $env:PYTHONPATH = (Resolve-Path 'sdk/python/src').Path
+    & $tauPython -X utf8 -B sdk/python/evals/tau2_lunima/catalog_replay.py --upstream-root "$tau/upstream" --upstream-archive "$tau/upstream.zip" --results-dir "$tau/hosted" --output target/tool-discovery-comparison/comparison.json
+} finally {
+    $env:PYTHONPATH = $previousPythonPath
+}
+```
+
+14 个工具的完整 OpenAI schema 为 10,365 UTF-8 紧凑 JSON 字节。常驻全部工具名称为 322 字节。最多五条摘要加展开排名第一条，在 109 场的平均尺寸为 1,463.19 字节，中位数 1,221 字节，平均比完整 schema 少 85.88%。历史首工具进入前五的有 34/109 场，其中上游 18/56、Lunima 16/53。该比例只衡量与历史工具行为的一致性。报告按两组给出分母、候选和字节分布，字节统计以工具定义与发现结果为范围。[离线脚本](../evals/tau2_lunima/catalog_replay.py)

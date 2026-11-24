@@ -67,3 +67,19 @@ Full-domain pass¹ and pass² require scores for the entire arm. The matched rep
 The original 200-position plan used SDK 0.3.2 and DeepSeek V4.1 Flash for both arms. All positions were claimed once, 177 were scored. The remaining 23 comprise 12 failed simulations, 6 process interruptions and 5 provider stops. The runner retained these records and returned an incomplete-score exit status. The unknown-429 probe was scored successfully.
 
 Across the 87 same-task, same-seed pairs with both scores, both passed 50, both failed 30, only Lunima passed 3, and only the reference passed 4. On the 38 tasks with both trials scored for both arms, estimated single-trial success was 61.8% for each. Lunima passed both trials for 20/38 and the reference for 22/38. The full-domain two-trial result is unavailable. Local artifacts are under `target/tau2-bench/hosted/`.
+
+### Replay tool discovery offline
+
+Use the virtual environment above, the cached official Airline tool definitions, and the two scored transcript files. The replay queries the current SDK's lexical catalog with the first nonempty simulated user utterance from each reward-one simulation, then expands the top result. It matches assistant call IDs to recorded tool responses to identify the first executed tool. Everything runs locally using the saved benchmark traces.
+
+```powershell
+$previousPythonPath = $env:PYTHONPATH
+try {
+    $env:PYTHONPATH = (Resolve-Path 'sdk/python/src').Path
+    & $tauPython -X utf8 -B sdk/python/evals/tau2_lunima/catalog_replay.py --upstream-root "$tau/upstream" --upstream-archive "$tau/upstream.zip" --results-dir "$tau/hosted" --output target/tool-discovery-comparison/comparison.json
+} finally {
+    $env:PYTHONPATH = $previousPythonPath
+}
+```
+
+The eager OpenAI schema for 14 tools occupies 10,365 bytes of compact UTF-8 JSON. Keeping all 14 names available takes 322 bytes. Across 109 simulations, up to five summaries plus one expanded result averaged 1,463.19 bytes and had a median of 1,221 bytes. The average was 85.88% smaller than the full schema. The recorded first tool appeared in the top five for 34/109 simulations, including 18/56 upstream and 16/53 Lunima. That proportion measures agreement with recorded behavior. The report records denominators, candidate IDs, and payload byte distributions for each arm. [Offline replay script](../evals/tau2_lunima/catalog_replay.py)

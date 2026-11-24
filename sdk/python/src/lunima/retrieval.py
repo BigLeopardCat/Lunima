@@ -6,27 +6,16 @@ import hashlib
 import importlib
 import json
 import math
-import re
 from collections.abc import Mapping, Sequence
 from typing import Protocol
 
+from ._lexical import terms as _terms
 from .context import CollectionScope, Passage, RetrievalRequest
 from .contracts import Conflict
 
 
 class Encoder(Protocol):
     def __call__(self, texts: Sequence[str], *, query: bool) -> Sequence[Sequence[float]]: ...
-
-
-def _terms(text: str) -> list[str]:
-    """Index Han character bigrams and other Unicode words using the same query tokenizer."""
-    terms: list[str] = []
-    for i, part in enumerate(re.split(r"([\u3400-\u4dbf\u4e00-\u9fff]+)", text.casefold())):
-        if i % 2:
-            terms.extend(part[j : j + 2] for j in range(max(1, len(part) - 1)))
-        else:
-            terms.extend(re.findall(r"[^\W_]+", part))
-    return terms
 
 
 def _key(scope: CollectionScope) -> str:

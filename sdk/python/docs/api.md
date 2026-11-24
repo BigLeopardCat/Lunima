@@ -12,6 +12,23 @@ Open a scheduler owner with `async with Runtime(model=..., tools=..., sqlite=...
 
 `Runtime(context_policy=ContextPolicy(...), ...)` supplies a bounded `ModelInput["context_items"]` array. A task can grant individual memory topics, its conversation history and specific document collections. Entries reference the current revision and source location. [Cited context and document retrieval](retrieval.md)
 
+## Discovering tools in a model callback
+
+`ToolCatalog.from_task(task)` takes a fresh snapshot of the structured tools granted to this model callback. Search returns up to five summaries by default. Set `limit` between 1 and 20. Each summary contains the tool ID, a short description, and its effect.
+
+```python
+from lunima import ToolCatalog
+
+catalog = ToolCatalog.from_task(task)
+matches = catalog.search("search files in the open folder", limit=3)
+if len(matches) == 1:
+    contract = catalog.describe(matches[0]["id"])
+```
+
+For an empty or inconclusive shortlist, browse `page = catalog.names(limit=20)` and describe a relevant ID, or search again with the current step's intent. The list contains visible IDs in sorted order. Pass the last ID of a nonempty page as `after=page[-1]`. The end of the list and an unknown cursor return an empty page.
+
+Search returns an empty list for no matches. Describe returns the full description, exact input schema, effect, and receipt semantics, or `None` for an unknown ID. Both operations read local metadata and omit resource IDs. To execute a selected tool, the host proposes a normal `Decision.call` with an authorized resource. Core checks the live task, grant, and arguments before dispatch.
+
 ## Controls and intermediate states
 
 - `await task.snapshot()` returns a typed `Snapshot` containing the current version, observations, artifact, and event cursor. A snapshot also includes any plan, collaborators, progress, or reasons for waiting. The model proposes its next decision from this snapshot.
@@ -26,6 +43,26 @@ Open a scheduler owner with `async with Runtime(model=..., tools=..., sqlite=...
 `await runtime.conversations(ctx, limit=20)` lists visible conversations for the authenticated tenant, subject, and agent. Each entry contains the `conversation` ID, a `title` of up to 80 characters, and the `state` of the latest visible task. A room takes its title from the first visible turn's original goal or, for a published background finding, the finding text. Unpublished checks stay private.
 
 Rooms appear newest first by creation order. Continue under the same identity with `before=page["next_before"]`. The cursor is a conversation ID. A `None` cursor marks the end. Page size ranges from 1 to 100. An unknown or inaccessible cursor returns an empty page. Later turns update a room's state and preserve its position. The host selects entries for the model. History access and delegation retain their own context and permission checks.
+
+## Cross-conversation messages and receipts
+
+A host can grant `Grant("conversation.send", "owner-directed")` for an owner-directed message. This authorizes delivery to visible rooms of the same tenant, subject, and agent. The host checks the recipient and text chosen by the owner. The tool input is a JSON object with exactly two fields, `destination` (conversation ID) and `text` (message body).
+
+```python
+import json
+
+
+async def deliver(call):
+    message = json.loads(call.input)
+    return await runtime.send_conversation_message(
+        call.context, call.task, version=call.version, operation=call.operation,
+        destination=message["destination"], text=message["text"],
+    )
+```
+
+Core checks the dispatched action, task version, and body, then commits the completed recipient turn and its receipt together. Replaying the operation returns the original turn ID. During recovery, call `await runtime.conversation_message_receipt(ctx, task_id, operation=operation_id)` to look up that ID. A missing receipt returns `None`.
+
+In recipient history, the turn has `origin="message"`, the body in `goal`, and the database's Unix timestamp in `received_at_ms`. The `source_conversation` ID is present while the source remains visible. Delivery uses no recipient model call. Existing tasks continue independently. Hosts display the source and treat the body as content from another room. The user can continue in the recipient conversation with a new `submit`.
 
 ## Resuming history and events
 

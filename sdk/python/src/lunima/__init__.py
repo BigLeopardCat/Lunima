@@ -1,3 +1,4 @@
+from .catalog import ToolCatalog
 from .context import CollectionScope, ContextPolicy, Passage, RetrievalRequest
 from .contracts import (
     Action,
@@ -97,6 +98,7 @@ __all__ = [
     "TaskTimer",
     "Tool",
     "ToolCall",
+    "ToolCatalog",
     "ToolDefinition",
     "ToolFeedback",
     "ToolRegistry",
