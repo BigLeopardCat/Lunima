@@ -4,7 +4,7 @@ English · [简体中文](roadmap.zh-CN.md)
 
 ## Current capabilities and next steps
 
-The embeddable alpha pairs Rust Core 0.5.0 with Python SDK 0.4.0. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
+The embeddable alpha pairs Rust Core 0.5.2 with Python SDK 0.4.2. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
 
 | Capability | Current behavior | Where to verify it |
 | --- | --- | --- |
@@ -15,6 +15,23 @@ The embeddable alpha pairs Rust Core 0.5.0 with Python SDK 0.4.0. One scheduler 
 | Proactive contact | Hosts register a topic and contact policy. Core records the decision to publish or suppress a finding with its evidence, checks consent and handles quiet hours and duplicates. | [Contact policy and real-model evaluation](../sdk/python/docs/initiative.md) |
 
 The earlier sustained workload used 4,096 tasks per profile on each store. With four workers and a rolling window of 16 clients, acceptance-to-first-dispatch P95 was 268 ms on SQLite and 347 ms on PostgreSQL over loopback. Each profile cancelled 512 and delivered 3,584 tasks. [Workload and commands](coordination.md#measuring-sustained-concurrency)
+
+## Release priorities for Web developers
+
+As of 2026-11-25, Core and the Python SDK are embeddable alpha software. An independently deployed Web host has exercised single-owner concurrency, restart recovery and idempotent writeback. The SDK exposes tools, resource grants, system instructions, approvals, execution limits and context policies. A wheel runs the two-conversation example. Integrators still translate provider responses into `Decision` objects, derive `Context` and grants from authenticated identities, and implement idempotency and reconciliation for their own business writes. These steps account for much of the difference between integrating an existing backend and quickly starting a new domain agent. [Deployed host](host-validation.md) · [Runnable example](../sdk/python/examples/support.py) · [Policy API](../sdk/python/docs/policies.md)
+
+| Priority | Deliverable | Acceptance |
+| --- | --- | --- |
+| Verified desktop regression | Resolve a target and the owner's subsequent intent across desktop turns. Distinguish directory lookup, message delivery and delegation. Surface delivered, awaiting information and unable to execute as distinct outcomes. | Replay a greeting request, a target link and permission to choose the wording. Deliver once to the intended recipient. Revoked and foreign targets receive nothing. |
+| Verified SDK baseline | Ship a replaceable reference model adapter covering instructions, discovery, structured calls, field repair, receipts and final delivery. Demonstrate a minimal domain configuration using the public APIs. | Install a wheel into a clean environment. Change two tools, instructions and identity-derived grants to run a second domain with the same model loop, without changing Rust or copying the desktop planner. |
+| Verified Web example | Ship a runnable Python Web host demonstrating runtime lifespan, identity binding, submission, streaming task events, steering, approval and reconnect. | Run two users on SQLite and PostgreSQL. Exercise read, denial, approved write, restart and reconciliation by operation ID. A reconnect resumes the same task. |
+| P0, independent onboarding | A developer who did not implement the example integrates a third domain from the public guides. | Use their model, two new tools, resource grants and a review policy. Record every point that required consulting or copying internal code, and fix the public interfaces and instructions accordingly. |
+| P1, release and model behavior | Exercise clean installs and upgrades. Record provider limits, timeouts, time to first useful operation, tool selection errors and task success. | Reproduce install and migration. Compare discovery strategies under the same model and tasks. Cover field repair and crash recovery deterministically. Disclose missing hosted episodes. |
+| P2, demand-driven extensions | Add scoped and revocable cross-conversation evidence references, richer memory retrieval and plugins. Design scheduler failover separately when needed. | Identify a host requirement that existing interfaces cannot fulfill and verify isolation, provenance and recovery. |
+
+Core changes should address guarantees that multiple hosts need to share, such as durable waits, version and receipt conflicts, or dispatch after authorization changes. Evaluate selection, clarification and domain configuration in the SDK/harness first. The host owns authentication, HTTP/SSE, business resource ownership, billing and service deployment. Trace a desktop failure to its responsible layer before changing Core.
+
+**Current status.** Desktop 0.6.10 passed multi-turn greeting, duplicate delivery and in-place upgrade tests from 0.6.9. The SDK 0.4.2 candidate includes the replaceable Chat Completions adapter. The installed wheel ran both the equipment and editorial domains through real HTTP with SQLite and PostgreSQL. The tests exercised cross-identity denial, reconnect, pending approval across restart and exactly one sample ledger write after replayed approval. A loopback service supplied model responses. The next release gate is an independent developer integrating a third domain and their own model from the public guide, including a real provider's behavior under field correction, latency, rate limits and steering. Prioritize SDK integration and diagnostics at this stage. [Web example and reproduction](../sdk/python/examples/web_host/README.md)
 
 ## Architecture boundaries
 
@@ -39,6 +56,14 @@ A messaging integration illustrates both directions. An inbound message is an ev
 | Who advances a plan? | Keep model-directed decisions and authorized parallel delegation. | A reproducible workflow needs named nodes that resume, retry and join independently across a crash. Specify node semantics before adding a graph API. |
 | What may become long-term memory or trigger contact? | Save explicit preferences. Let the agent propose inferred interests and let the host capture the user's choice. Scope notification frequency and quiet hours to that choice. | A trial shows the user can inspect, correct, revoke and understand inferred preferences and their notifications. |
 | Which retrieval store should a host use? | Keep SQLite and PostgreSQL as first-class runtime stores. Evaluate PostgreSQL with optional pgvector for web retrieval alongside a lexical baseline. | Measured recall, citation accuracy, isolation and latency justify a mandatory retrieval dependency for a particular host. |
+
+### Discovering desktop capabilities
+
+[Proposed contract and acceptance cases](adr/0005-tool-discovery.md)
+
+Desktop currently gives the planner a catalog of permitted plugin operations, a few descriptions of common reads and an on-demand describe operation. The SDK composes registered tools and enumerates connected MCP providers. A next acceptance case is to search for tools by intent across providers, return a bounded list from the current grants, load one schema and complete a scoped workspace edit with verification. The desktop host supplies the filesystem operations. Core enforces the task grants and records execution receipts. [Desktop plugin catalog](../crates/lunima-local/src/plugins.rs) · [SDK tool registry](../sdk/python/src/lunima/registry.py)
+
+A host can also deliver an owner-authorized message to a visible conversation through an in-flight operation. The recipient gets the source conversation and the time of delivery. Reading additional history from that source requires separate authorization. [Python API](../sdk/python/docs/api.md)
 
 ## First long-term memory scenario
 

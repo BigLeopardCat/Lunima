@@ -29,6 +29,10 @@ Products choose the topics an agent may follow and the tone of a notification. R
 
 ## Embed Core in a web backend
 
+For an HTTP service, start the sample with `python -m uvicorn app:create_app --factory --app-dir sdk/python/examples/web_host --workers 1` after installing the wheel and configuring the model and test identities. Submit a task, observe its SSE stream and read the result from the task snapshot. The same host can run an equipment assistant or an editorial assistant. [Configuration, requests and output](sdk/python/examples/web_host/README.md)
+
+Python hosts can build a task-scoped tool directory with `ToolCatalog.from_task(task)`, search short descriptions and expand a selected schema. With the current wheel installed, run `python -I -m unittest discover -s sdk/python/tests -p test_catalog.py -v` from the repository root. The terminal reports the scoped search and schema checks. [Tool discovery design](docs/adr/0005-tool-discovery.md)
+
 Core 0.5.0 and Python SDK 0.4.0 support structured tool contracts, deadlines within a task, execution limits and cited retrieval. A host that has already received an authorized event can submit the observation and an optional finding. Core applies the contact policy and records the decision and inbox entry together. With the candidate wheel installed, run `python -I -m unittest discover -s sdk/python/tests -p test_initiative.py -v` from the repository root for per-case results. [Contact and replay contract](sdk/python/docs/initiative.md) · [Host acceptance](docs/host-validation.md) · [Cited retrieval](sdk/python/docs/retrieval.md)
 
 To check generic function calling, install the optional Inspect evaluator and download the pinned Berkeley BFCL data wheel. Run `python -X utf8 -I sdk/python/evals/bfcl.py --data-wheel target/bfcl-wheel/bfcl_eval-2026.3.23-py3-none-any.whl` to replay the fixed public cases through the SDK and native runtime. Inspect logs in `target/bfcl-inspect/` show tool proposals, scores and actual dispatches. The default uses recorded test answers. [Dependencies, real-model mode and scoring scope](sdk/python/docs/bfcl.md)
@@ -94,7 +98,9 @@ Drag the empty part of the title bar to move the window. Use `Ctrl+K` to search 
 
 With a model that supports native tool calls, tell Lunima “remember this” to save a preference for this conversation. Say “use this in my other desktop chats too” to share it, or “forget the one you just saved” to remove it. When Lunima suggests a memory, the chat offers scope choices before saving. You can still use **Save to memory** (保存为记忆), including to set a preference for a particular QQ account, and review or edit saved items in **Settings → Memory**.
 
-Ask “which chats do I have?” to see active chat titles and task states. To consult a chat, send `@「完整会话标题」` followed by your question. For duplicate titles, use `@{conversation-id}` from the directory. The recipient answers with its own model and scoped history, and its reply returns to the originating chat. Run `./scripts/check.ps1 -Desktop` on Windows to exercise discovery, delegation, memory and panel layout in WebView2.
+Ask “which chats do I have?” to see active chat titles and states. Ask Lunima to send a greeting to a named chat, or copy a conversation link from its sidebar menu and paste it into the instruction. A received message includes a link back to its source. Duplicate names prompt a recipient choice. Use `@「完整会话标题」` followed by a question to consult the recipient’s model and scoped history. Expand the activity record to check individual operations.
+
+Hover over or focus the ring beside the model picker to see context use. Click it to select an 8K–512K window for the conversation. The default is 512K. The indicator distinguishes reported prompt tokens from estimates and includes a separate estimate for an unsent draft. The gateway compacts older history to fit its input budget. The provider may impose a smaller window. Run `./scripts/check.ps1 -Desktop` on Windows to exercise the chat controls in WebView2.
 
 Open **…** on a chat, or right-click its title, to pin, archive, or delete the entire conversation. Pinned chats appear above recent chats. Open **Archived** (已归档) at the bottom of the list to read or restore a chat. Search also finds archived chats by title. Archiving keeps background work running. Deletion asks for confirmation and removes the chat history and its stored attachments. Finish or stop active tasks before deleting. Deleting the chat also clears its conversation-scoped memories. Workspace files, subject-scoped preferences, and copies already delivered to other chats remain available to their owners.
 
@@ -122,6 +128,14 @@ The bell opens **Notifications and follow-ups** (通知与跟进). Schedule or c
 To try concurrency, start a slow request in each of two chats. Send `?` in one to see its latest confirmed status while both requests are still in flight. Cancel one and the other can still deliver. When the provider streams a reply, text appears as it arrives, including the answer from a tool-enabled planner. Run `./scripts/check.ps1 -Desktop` on Windows to exercise this with a controlled endpoint in WebView2 and print the test result to the terminal. [Desktop parallel test](apps/desktop/tests/parallel.mjs)
 
 The default workspace is `%LOCALAPPDATA%\dev.lunima.desktop\workspace`. Historical private drafts are under `drafts/` and approved copies under `shared/`. To use another workspace, run `./scripts/desktop.ps1 -Workspace D:\LunimaTrial`. The client and executor share an executable, and the app starts the executor automatically. The chat styling originated in the [泠月喵 chat interface](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/frontend/public/live2d-widgets/chat-ui.css).
+
+### Search and read web pages with DeepSeek
+
+Web access starts disabled. In Desktop's model service settings, save the official `https://api.deepseek.com/v1` service with its own API key. Edit the saved service and enable web search and reading. New chat turns can discover the `deepseek_web` operations `search` and `fetch` while using any configured chat model. DeepSeek receives the query or target URL. Search returns five summaries by default, up to ten. Fetch returns the source URL, title, up to 12,000 Markdown characters, and a truncation flag.
+
+DeepSeek runs both standalone APIs. Its rates on November 25, 2026 were $0.75 per thousand successful requests with results. If a receipt is lost, Lunima asks the host to check the provider's records. Disabling access or changing the credential invalidates existing task grants. [DeepSeek Search and Fetch API guide and billing](https://api-docs.deepseek.com/guides/search/)
+
+On Windows, run `cargo test --locked -p lunima-desktop metered_web_tools_` from the repository root. The loopback test uses temporary credentials and checks the actual requests, source URLs, truncation, and withdrawal. The result appears in the terminal.
 
 ## What Core and the host each own
 

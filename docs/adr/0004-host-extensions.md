@@ -16,6 +16,17 @@ Lunima Core provides bounded parallel execution, versioned tasks, authorization,
 
 A host can implement `Host` directly. To combine independent providers, register them by tool name in `ToolRegistry`. One provider may serve several names. Registration rejects duplicate names. The running host uses the registry supplied at startup. Installation and authorization are separate decisions. Every dispatch of a registered tool still requires a grant for its resource.
 
+## Harness and kernel boundaries
+
+The harness calls the model, supplies evidence and proposes the next step. The SDK provides replaceable components. Assign each behavior according to the guarantee that must survive a change of model or host.
+
+| Core enforces | SDK defaults or extension points | Web or desktop host supplies |
+| --- | --- | --- |
+| Task versions and transitions, concurrent dispatch, waiting and cancellation, checkpoints, stable operation IDs, receipts and recovery | Model protocol translation, context assembly, tool discovery and schema budgets, field repair, clarification and replies | Authentication, identity-to-resource mapping, credentials, providers, business tools and completion criteria |
+| Resource-scoped dispatch, durable action approvals, message recipient scope and execution state of plans and dependencies | Proposing plans and next actions, choosing collaborators and identifying observations worth sharing | Ownership of business objects, approval policy, background and notification consent, HTTP/SSE, deployment and external reconciliation |
+
+For an equipment loan, the model proposes a request and the SDK translates it into an action. Core checks the grant and approval, then dispatches with a stable ID. The business tool commits or reconciles the record using that ID. A host can replace the whole planner while preserving the dispatch checks. Deciding what “that conversation” refers to is dialogue policy. Authorized recipients and replay-safe delivery are kernel contracts.
+
 ## From proposal to recovery
 
 1. The model proposes an `Action` containing a tool name, resource and input. Before dispatch, Core verifies that the task is still running, the goal version matches, the applicable grants and delivery approval are valid, and the host supports the action. If a newly proposed action lacks an implementation, the task records a failure and the tool receives zero calls.
