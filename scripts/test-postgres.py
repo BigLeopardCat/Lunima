@@ -18,6 +18,8 @@ def main():
                       help="run only the mixed workload in the isolated cluster, passing the remaining arguments to measure-runtime.py")
     runs.add_argument("--measure-model-pressure", nargs=argparse.REMAINDER, metavar="ARG",
                       help="run the model pressure workload in the isolated cluster, passing the remaining arguments to measure-model-pressure.py")
+    runs.add_argument("--evaluate-evidence", nargs=argparse.REMAINDER, metavar="ARG",
+                      help="run the cited retrieval and memory replay on SQLite and this new PostgreSQL cluster")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     binaries = args.bin.resolve(strict=True)
@@ -40,6 +42,15 @@ def main():
         pg("pg_ctl", "-D", data, "-l", base / "postgres.log", "-o", f"-h 127.0.0.1 -p {port}", "-w", "start")
         try:
             env = {**os.environ, "LUNIMA_TEST_DATABASE_URL": f"postgres://lunima_test:{password}@127.0.0.1:{port}/postgres?sslmode=disable"}
+            if args.evaluate_evidence is not None:
+                env["LUNIMA_RETRIEVAL_TEST_URL"] = env["LUNIMA_TEST_DATABASE_URL"]
+                if "--lexical-only" not in args.evaluate_evidence:
+                    import psycopg
+                    with psycopg.connect(env["LUNIMA_RETRIEVAL_TEST_URL"]) as db:
+                        db.execute("CREATE EXTENSION vector")
+                subprocess.run([sys.executable, "-I", "sdk/python/evals/evidence.py", *args.evaluate_evidence],
+                               check=True, env=env, cwd=root)
+                return
             for script, arguments in (("measure-runtime.py", args.measure_runtime),
                                       ("measure-model-pressure.py", args.measure_model_pressure)):
                 if arguments is not None:

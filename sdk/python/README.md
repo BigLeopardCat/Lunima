@@ -61,6 +61,8 @@ The program prints `a b`. Both the model and the tool can be ordinary or async P
 
 Set `Runtime(context_policy=ContextPolicy(...), ...)` to include authorized memory, cited passages and previous turns in the model's evidence budget. From a checkout, run `python -m unittest discover -s sdk/python/tests -p test_retrieval.py -v` to check corrections, forgetting and isolation. The public retrieval replay writes per-question full-text and pgvector ranks to `target/retrieval-acceptance.json`. [Configuration, test database and replay commands](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/retrieval.md)
 
+The cited-evidence and memory replay records passage ranking, the model's actual context, citation support, and granted recall after restart. [Reproduction and measured results](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/evidence.md)
+
 ## Integrating with an application
 
 | What the host needs to do | Public API |

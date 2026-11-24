@@ -61,6 +61,8 @@ asyncio.run(main())
 
 通过 `Runtime(context_policy=ContextPolicy(...), ...)` 可以将已授权记忆、带来源的文档片段和早先对话纳入模型的证据预算。在仓库根目录执行 `python -m unittest discover -s sdk/python/tests -p test_retrieval.py -v` 检查纠错、遗忘与隔离。公开检索复验会将每个问题的全文与 pgvector 名次写到 `target/retrieval-acceptance.json`。[配置、测试数据库及复验命令](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/retrieval.zh-CN.md)
 
+证据与记忆复验记录片段排序、模型实际收到的上下文、引用依据，以及重启后有授权的记忆召回。[复现方法和实测结果](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/evidence.zh-CN.md)
+
 ## 接入自己的项目
 
 | 需求 | 公共接口 |

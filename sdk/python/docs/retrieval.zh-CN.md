@@ -79,3 +79,5 @@ python -m unittest discover -s sdk/python/tests -p test_retrieval.py -v
 ```
 
 报告记录两种名次、客服派发基线、软件版本、模型和语料摘要。保留公开语料缓存即可离线复验。若文章内容变化，需显式使用 `--allow-corpus-change` 才会对新摘要生成报告。任务记忆用例默认使用 SQLite，指定 `LUNIMA_TEST_DATABASE_URL` 则会使用 PostgreSQL。若要单独验证全文索引，将 `LUNIMA_FTS_TEST_URL` 指向另一个没有安装 vector 扩展的临时 PostgreSQL 数据库。
+
+证据评测可用保存的快照另行复验八道外部留出题，记录片段排序、上下文纳入、答案依据和拒答，并附有已部署客服 worker 的独立基线。[评测结果与复现命令](evidence.zh-CN.md)

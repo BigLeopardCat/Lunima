@@ -79,3 +79,5 @@ python -m unittest discover -s sdk/python/tests -p test_retrieval.py -v
 ```
 
 The report records both rankings, the router baseline, the software versions and the model and corpus digests. A cached corpus supports offline replays. Changed articles require `--allow-corpus-change` to produce a report with a new digest. The task memory tests use SQLite by default, or PostgreSQL with `LUNIMA_TEST_DATABASE_URL`. Point `LUNIMA_FTS_TEST_URL` at a second disposable PostgreSQL database without the vector extension to test standalone full-text indexing.
+
+The cited-evidence replay uses the saved snapshot for a separate eight-question external cohort. It compares passage ranking, context admission, answer support, and abstention, with an independent baseline from the deployed worker. [Evaluation results and commands](evidence.md)

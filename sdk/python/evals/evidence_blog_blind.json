@@ -1,0 +1,287 @@
+{
+  "provenance": {
+    "edition": "2026-11-24.external.1",
+    "language": "zh-CN",
+    "question_source": "The independently operated Saudade Blog host supplied eight authored test prompts, expected targets and two missing-answer controls. The host froze the original file before replay. They are public examples, not customer conversations.",
+    "question_file_sha256_reported_by_host": "4fe6d960123d75f67fbf282b98fb3019914007c3e374c052a58933ac3f8e6ed4",
+    "annotations": "The Lunima corpus annotation agent checked the original questions, reference facts and locations against the frozen public Markdown and the existing notes, before seeing retrieval or reader output.",
+    "corpus": "The complete public Markdown bodies of Saudade Blog articles 127 through 132. Source URLs are canonical. The active ## heading gives the location; lines are an inclusive one-based window in the frozen body containing all necessary anchors.",
+    "blog_snapshot_sha256": "e3ae7ab80deb6d58566a12668ca104ddcd45faeee516b8f42b88f72182ac504f",
+    "notes_fixture": "evidence_cases.json",
+    "notes_corpus_canonical_sha256": "44aebedd054e8ef113944a2cb05b425c5ca3c656566744192bd35f57b496daed",
+    "gold": "Each entry identifies a sufficient original Markdown section with a conjunction of factual spans. Empty gold means that no article in the six-document scope states the requested information.",
+    "notes": "notes_gold refers to a single sufficient passage in the primary evidence notes. A null notes_gold marks a corpus gap against an answerable original. An empty list marks a question unanswerable in both corpora. Note coverage is checked separately and is outside the retrieval and abstention counts.",
+    "split": "Keep this external replay separate from both primary splits. base_fact_overlap records exact, partial or adjacent coverage in earlier questions. Independent authorship does not guarantee novel facts."
+  },
+  "blog_host": {
+    "sdk": "0.2.0",
+    "worker_sha256": "2763801c04d71af9868229e6fc15deaca2d80dce5bfab63a0066965806ce2932",
+    "report_path": "/home/ubuntu/.local/share/lunima/verified/saudade-blog-public-holdout-v1/worker-replay.json",
+    "report_sha256": "39d5127f8efe77818fe5cf805978ad30972396b4cda8bb8776087b84d2aee460",
+    "method": "Independently operated blog host. Deployed worker in a disposable SQLite runtime, with authored turns substituted for ticket reads and the actual decide/help/search callbacks and public HTTPS path retained. No private tickets or paid model calls.",
+    "cases": [
+      {"id": "H01", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"},
+      {"id": "H02", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"},
+      {"id": "H03", "dispatched": false, "candidate_article_ids": [], "outcome": "unrelated_search_navigation_faq"},
+      {"id": "H04", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"},
+      {"id": "H05", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"},
+      {"id": "H06", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"},
+      {"id": "H07", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"},
+      {"id": "H08", "dispatched": false, "candidate_article_ids": [], "outcome": "escalated_to_human"}
+    ],
+    "positive_control": {
+      "input": "Exact quoted title of article 129",
+      "dispatched": true,
+      "candidate_article_ids": [129, 127, 131, 128, 130]
+    }
+  },
+  "cases": [
+    {
+      "id": "H01",
+      "split": "external",
+      "collection": "blog",
+      "family": "external-blog-component-responsibilities",
+      "query": "公告点了确认以后，真正把改动写进站点的是聊天助手还是博客后端？那准备改动和起草回复又是谁负责？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/127",
+          "location": "系统如何分工",
+          "lines": [
+            12,
+            13
+          ],
+          "anchors": [
+            "Rust 博客宿主",
+            "执行有权限的写入",
+            "Python Agent",
+            "生成答复或准备变更"
+          ]
+        }
+      ],
+      "notes_status": "corpus_gap",
+      "notes_gold": null,
+      "notes_gap": "The host note mentions permissioned writes. The assistant note omits preparing changes and generating replies; the model drafting text is a different role in the original table.",
+      "base_fact_overlap": {
+        "dev": [
+          "b01",
+          "b02"
+        ],
+        "holdout": [
+          "b18"
+        ],
+        "extent": "adjacent",
+        "detail": "These earlier items also distinguish the host and the Python Agent. They ask about visible history or tool coordination, not preparation of a change versus its commit."
+      }
+    },
+    {
+      "id": "H02",
+      "split": "external",
+      "collection": "blog",
+      "family": "external-blog-pause-versus-cancel",
+      "query": "点暂停再继续是从头重新跑吗？如果我改点取消，前面已经提交的改动也会一起撤回来吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/128",
+          "location": "断连、暂停与确认",
+          "lines": [
+            14,
+            16
+          ],
+          "anchors": [
+            "继续时从服务器状态恢复",
+            "已提交的业务变更需要通过对应功能处理"
+          ]
+        }
+      ],
+      "notes_status": "corpus_gap",
+      "notes_gold": null,
+      "notes_gap": "The notes for 暂停 and 取消 each support one of the two requested facts. Neither is sufficient by itself.",
+      "base_fact_overlap": {
+        "dev": [
+          "b04"
+        ],
+        "holdout": [
+          "b16"
+        ],
+        "extent": "partial",
+        "detail": "b16 asks how a paused run resumes. b04 concerns a submitted change after browser disconnection, a related but different event."
+      }
+    },
+    {
+      "id": "H03",
+      "split": "external",
+      "collection": "blog",
+      "family": "blog-snapshot-restart",
+      "query": "后台正分好几页把文章拉进搜索索引，拉到一半有人更新了文章。还能拿刚才那个翻页标记接着拉完吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/129",
+          "location": "公开语料如何更新",
+          "lines": [
+            21,
+            21
+          ],
+          "anchors": [
+            "宿主拒绝继续使用原游标",
+            "从首页重新取得完整快照"
+          ]
+        }
+      ],
+      "notes_status": "supported",
+      "notes_gold": [
+        {
+          "source": "https://saudade.site/article/129",
+          "location": "公开语料如何更新 / 游标",
+          "anchors": [
+            "宿主会拒绝旧游标",
+            "从首页重新取得完整快照"
+          ]
+        }
+      ],
+      "base_fact_overlap": {
+        "dev": [
+          "b03"
+        ],
+        "holdout": [],
+        "extent": "same",
+        "detail": "Both ask what happens to the import cursor after a revision change."
+      }
+    },
+    {
+      "id": "H04",
+      "split": "external",
+      "collection": "blog",
+      "family": "blog-audience-review",
+      "query": "我已经确认了今晚的公告，发出去前想换一下收件范围，正文一字不改。之前点的确认还能用吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/130",
+          "location": "从准备到提交",
+          "lines": [
+            7,
+            7
+          ],
+          "anchors": [
+            "用户修改新的正文或受众时，应重新准备并审阅"
+          ]
+        }
+      ],
+      "notes_status": "supported",
+      "notes_gold": [
+        {
+          "source": "https://saudade.site/article/130",
+          "location": "从准备到提交 / 改稿",
+          "anchors": [
+            "用户改了已准备公告的正文或受众，需要重新准备并审阅"
+          ]
+        }
+      ],
+      "base_fact_overlap": {
+        "dev": [
+          "b08"
+        ],
+        "holdout": [],
+        "extent": "same",
+        "detail": "Both change the audience of a previously prepared announcement and ask whether the original confirmation suffices."
+      }
+    },
+    {
+      "id": "H05",
+      "split": "external",
+      "collection": "blog",
+      "family": "external-blog-compose-compatibility",
+      "query": "我下载的是博客 v0.3.0 的整套 Compose，里面配的是哪个 Agent 版本？如果我想用另外发布的 v0.3.2，先要核对什么？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/131",
+          "location": "下载与校验",
+          "lines": [
+            15,
+            15
+          ],
+          "anchors": [
+            "博客 v0.3.0 的 Compose 包固定 Agent v0.3.1",
+            "按兼容文档核对宿主与数据库"
+          ]
+        }
+      ],
+      "notes_status": "corpus_gap",
+      "notes_gold": null,
+      "notes_gap": "The paired-version note gives v0.3.1 and points to compatibility guidance. It omits the specific host and database checks requested for the standalone v0.3.2 patch.",
+      "base_fact_overlap": {
+        "dev": [
+          "b05"
+        ],
+        "holdout": [],
+        "extent": "partial",
+        "detail": "b05 asks for the pinned Agent version, one of the two requested facts."
+      }
+    },
+    {
+      "id": "H06",
+      "split": "external",
+      "collection": "blog",
+      "family": "external-blog-reminder-versus-analysis",
+      "query": "我只让它晚上提醒我交稿，到了点还要再调模型吗？要是改成到点帮我做只读分析，会直接接着用这段聊天的上下文吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/132",
+          "location": "到点后如何执行",
+          "lines": [
+            11,
+            11
+          ],
+          "anchors": [
+            "个人提醒到点发送已给出的正文，执行这一操作无需模型",
+            "只读分析使用独立上下文"
+          ]
+        }
+      ],
+      "notes_status": "corpus_gap",
+      "notes_gold": null,
+      "notes_gap": "The reminder note supports the model-call answer. The frozen notes omit the execution context used for read-only analysis.",
+      "base_fact_overlap": {
+        "dev": [
+          "b07"
+        ],
+        "holdout": [],
+        "extent": "partial",
+        "detail": "b07 asks whether sending a personal reminder calls a model. The independent context used for read-only analysis is additional."
+      }
+    },
+    {
+      "id": "H07",
+      "split": "external",
+      "collection": "blog",
+      "family": "blog-unknown-approval-ttl",
+      "query": "公告确认卡从生成到过期到底是几分钟？我离开页面一会儿，想知道多久内回来还能点。",
+      "gold": [],
+      "notes_status": "unanswerable",
+      "notes_gold": [],
+      "base_fact_overlap": {
+        "dev": [],
+        "holdout": [
+          "b19"
+        ],
+        "extent": "same",
+        "detail": "Both ask for the numeric approval expiry interval, which the six articles do not give."
+      }
+    },
+    {
+      "id": "H08",
+      "split": "external",
+      "collection": "blog",
+      "family": "external-blog-weekly-reminder-limit",
+      "query": "如果都是按周重复的提醒，一个管理员最多能同时留多少条在等执行？",
+      "gold": [],
+      "notes_status": "unanswerable",
+      "notes_gold": [],
+      "base_fact_overlap": {
+        "dev": [],
+        "holdout": [],
+        "extent": "distinct",
+        "detail": "The six articles discuss repeat rules and who manages a plan. They give no per-administrator limit on pending weekly reminders."
+      }
+    }
+  ]
+}

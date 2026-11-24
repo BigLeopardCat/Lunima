@@ -1,0 +1,839 @@
+{
+  "provenance": {
+    "edition": "2026-11-24.1",
+    "language": "zh-CN",
+    "material": "Original Chinese evidence notes paraphrased from the chapters and API entries identified by each source and location. Revision 1 identifies this immutable fixture edition, independently of upstream release numbers.",
+    "blog_snapshot_sha256": "e3ae7ab80deb6d58566a12668ca104ddcd45faeee516b8f42b88f72182ac504f",
+    "blog_snapshot": "Articles 127 through 132 from the public Saudade Blog article snapshot used by retrieval_cases.json. The complete articles are available at their source URLs. A location names the original section and an editorial subtopic within it.",
+    "python_snapshot": "Python 3.13 standard library reference, official Simplified Chinese edition. The source URL identifies the module page. The location identifies the documented API, or its section and subtopic.",
+    "annotations": "A separate annotation agent prepared the passages, questions and reference evidence without running the retrieval or reading its output on this fixture. Questions are authored examples. No private conversations or human relevance judgments are included.",
+    "blind_review": "A second agent received only the questions and source passages. Before any replay, both annotators agreed on all 41 answerability labels and 40 complete sets of locations. For b08 the second reader also accepted the statement that the confirmation binds the target and parameters. That alternative is included in the final labels.",
+    "splits": "Each paraphrase family belongs to one split. Use dev for development and holdout for reporting. Expected facts and supporting locations were fixed before observing results on this workload.",
+    "gold": "An entry is one sufficient passage. Its anchors are literal factual spans from that passage. Alternative entries represent independent sources of sufficient evidence. An empty list means that the requested information is absent from the authorized frozen collection."
+  },
+  "sources": [
+    {
+      "collection": "blog",
+      "source": "https://saudade.site/article/127",
+      "revision": 1,
+      "passages": {
+        "什么时候用助手 / 已知文章": "已经知道要看哪一篇时，读者可以直接进文章页。需要把几篇资料放在一起比较时，可请泠月喵整理各处依据并附上原文入口。",
+        "什么时候用助手 / 写作": "作者能在编辑器里让助手先梳理写作思路，或准备一份修改供审阅。管理员撰写公告时，还能在同一轮预览即将生效的变更。",
+        "系统如何分工 / 浏览器": "看板娘位于浏览器。它展示逐步生成的回复和确认卡，恢复用户看到的历史，并向宿主提交已读回执。",
+        "系统如何分工 / 宿主": "Rust 博客宿主负责账户与会话验证，并保存用户可见记录。文章查询和需要权限的业务写入都通过宿主接口处理。",
+        "系统如何分工 / 助手": "Python Agent 管理对话状态和工具调用，通过博客接口读取正文。模型根据送入的依据组织解释或草稿。",
+        "系统如何分工 / 后台": "用户确认过的后台计划交给独立 Worker。其执行结果可以回到创建计划的会话。"
+      }
+    },
+    {
+      "collection": "blog",
+      "source": "https://saudade.site/article/128",
+      "revision": 1,
+      "passages": {
+        "一次请求如何执行 / 身份": "请求先进 Rust 博客。宿主确认会话归属后，向 Agent 提供可信身份，具体业务接口仍会检查访问权限。",
+        "一次请求如何执行 / 能力加载": "Python 服务从会话 checkpoint 恢复执行状态，根据这次任务和身份提供工具。模型用到文章或公告工具时再加载，收到工具的实际结果后继续。",
+        "一次请求如何执行 / 交付": "SSE 将回复增量、确认卡和状态送到浏览器。对已登录会话，宿主要保存可见记录并报告交付结果，重新打开时前端从宿主恢复历史。",
+        "断连、暂停与确认 / 刷新": "刷新会结束当前 SSE 连接，已经提交的业务变更仍然有效。重新打开会话时可以查看服务器保存的状态。",
+        "断连、暂停与确认 / 暂停": "收到暂停请求后，执行在安全边界停下。继续时从服务器保存的状态恢复。执行中补充的条件也在服务端可接收的边界应用。",
+        "断连、暂停与确认 / 取消": "用户取消对话会停止后续可中断的工作。已经提交的业务变更仍须通过对应业务功能处理。"
+      }
+    },
+    {
+      "collection": "blog",
+      "source": "https://saudade.site/article/129",
+      "revision": 1,
+      "passages": {
+        "读取路径 / 已知目标": "手里有文章链接或编号时，助手可以直接从博客读取这一篇。若线索是标题或标签，先走站内搜索，再打开匹配的候选。",
+        "读取路径 / 多篇与全文": "跨文章查同一主题时，检索先缩小范围，再打开能支持结论的段落。概括整篇长文需要分段阅读并核对覆盖范围，漏读时应交代已读到哪里。",
+        "从检索候选回到原文 / 排序": "语料按 Markdown 章节切分。词法检索结合标题、章节路径和正文，部署了向量服务时可以融合两路排序。向量服务暂不可用时仍有词法检索。",
+        "从检索候选回到原文 / 引用": "候选记录携带文章编号、正文修订和来源范围。引用前要核对文章当前是否公开以及正文修订是否匹配。",
+        "公开语料如何更新 / 游标": "分页导入时如果快照修订发生变化，宿主会拒绝旧游标。Agent 要从首页重新取得完整快照，再整体替换索引。",
+        "公开语料如何更新 / 刷新失败": "刷新短时失败时，上一个完整索引仍能用来寻找候选。真正打开正文时要再次检查当前状态。草稿、账号数据和通知分别走有权限的业务接口。"
+      }
+    },
+    {
+      "collection": "blog",
+      "source": "https://saudade.site/article/130",
+      "revision": 1,
+      "passages": {
+        "从准备到提交 / 身份": "模型文字里自称管理员不会改变账号身份。Agent 使用宿主为当前账号签发的短期委托调用业务接口。",
+        "从准备到提交 / 确认对象": "确认卡固定具体操作、目标和参数。更新已有对象时，还能绑定准备时读到的对象版本。",
+        "从准备到提交 / 改稿": "用户改了已准备公告的正文或受众，需要重新准备并审阅。最终提交时宿主再次检查当前权限和对象状态。",
+        "如何理解执行结果 / 通知": "定时公告使用幂等标识识别同一次请求的重放。宿主在同一事务里记录执行编号、公告和通知，避免一次执行发送两轮通知。",
+        "如何理解执行结果 / 丢失回执": "公告提交超时后，先核对公告列表或原执行记录。只有确认原请求未成功或能按原执行编号安全恢复时才重试，无法查定就保留未知结果。",
+        "如何理解执行结果 / 判定": "能证明业务已执行的是业务回执。接入执行账的写入会保存授权和结果，重复确认可能产生一笔新的操作。"
+      }
+    },
+    {
+      "collection": "blog",
+      "source": "https://saudade.site/article/131",
+      "revision": 1,
+      "passages": {
+        "选择安装方式 / 配套": "整套新装可以使用博客预构建容器归档及同一版自带的 Compose 配置和 Agent 锁。已有 systemd 部署应按宿主兼容要求挑选独立包，并核对运行配置。",
+        "选择安装方式 / 组件": "博客持有业务数据库，提供登录与公开入口。Agent 另行配置模型和 PostgreSQL 状态存储。启用后台计划还需要独立 Worker、对应宿主迁移和结果接口。",
+        "下载与校验 / 配对版本": "文章举的博客 v0.3.0 Compose 发行包锁定 Agent v0.3.1。Agent v0.3.2 是可单独安装的补丁，安装前需要核对兼容说明。",
+        "下载与校验 / 来源": "把同一 Release 的安装包、manifest 和 SHA256SUMS 放在一起。先用 manifest 核对源码提交、平台和配套版本，再用校验文件核对每个拟安装的产物。",
+        "升级后核对实际版本 / 进程": "升级完成后看博客构建信息和 Agent 的 /version，核对实际版本与提交。再检查运行中的容器或 systemd 服务指向哪一个镜像或目录。",
+        "升级后核对实际版本 / 回切": "升级前备份数据库，保留能运行的旧产物和配置。回切时是否还要恢复数据库，须查本次数据库迁移的兼容说明。"
+      }
+    },
+    {
+      "collection": "blog",
+      "source": "https://saudade.site/article/132",
+      "revision": 1,
+      "passages": {
+        "创建提醒 / 保存": "后台计划在服务器保存。创建个人提醒时，管理员须核对卡片上的正文、时间和收件人，确认后才保存计划。",
+        "创建提醒 / 触发条件": "周期计划需要核对时区与重复规则。一次性任务可以等指定文章公开，但创建时还要给出截止时间。",
+        "创建提醒 / 管理": "管理员只能管理自己创建的计划。暂停会阻止尚未开始的执行，取消还会阻止尚未投递的后续结果通知。",
+        "到点后如何执行 / 提醒": "独立 DBOS Worker 用持久队列等待，离开浏览器后仍能到期执行。个人提醒直接发送事先给出的正文，无需再调用模型。",
+        "到点后如何执行 / 公告": "定时公告在确认时冻结标题、正文和时间。发布前仍要检查管理员权限，公开发布后面向当时的全站用户发送通知。",
+        "看结果与处理未读 / 补报": "计划执行记录保存完整结果，个人通知显示摘要。回到创建计划的原会话，且其中没有运行、暂停或等待确认的任务时，助手才会补报结果。",
+        "看结果与处理未读 / 已读": "气泡右上角统计各会话的未读任务结果，标题栏红点只对应当前会话。已汇报的正文短暂可见后页面会提交已读回执，用户也能手动点击标题栏红点。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/csv.html",
+      "revision": 1,
+      "passages": {
+        "csv.reader": "CSV 读取器逐行返回字段列表，通常每个字段都是字符串。传入文本文件时应以 newline='' 打开，让 CSV 读取器自己处理引号内的换行。",
+        "csv.DictReader": "DictReader 省略 fieldnames 时，首行作为字典键，数据从下一行开始。某行字段比列名多时，多出的字段作为列表放在 restkey 指定的键下。",
+        "csv.DictWriter": "DictWriter 按 fieldnames 的顺序写列。字典中出现额外的键时，默认抛出 ValueError，设置 extrasaction='ignore' 可以略过额外键。",
+        "csv.Sniffer.has_header": "Sniffer.has_header 根据样本估计第一行是不是标题。它使用列值类型和字符串长度等线索，结果可能误判。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/json.html",
+      "revision": 1,
+      "passages": {
+        "json.dump": "json.dump 向能接收 str 的流写一个 JSON 文档。要让中文直接出现在输出中，可设 ensure_ascii=False，仍按格式要求转义引号和控制字符。",
+        "json.load": "解码 JSON 小数时，parse_float 会收到原始数值字符串。传入 decimal.Decimal 可按十进制精度解析，结果里对应数值为 Decimal。",
+        "json.JSONDecoder.raw_decode": "raw_decode 从以 JSON 文档开头的字符串中解析一个值，返回该值和文档结束位置的索引。调用方可以从这个位置处理后续文本。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/tomllib.html",
+      "revision": 1,
+      "passages": {
+        "tomllib.load": "tomllib.load 要求可读的二进制文件对象，典型做法是用 rb 打开 pyproject.toml。返回的顶层对象是字典。",
+        "tomllib.loads": "手里已经有 TOML 配置文本时，tomllib.loads 接收 str，解析为字典。格式无效会抛出 TOMLDecodeError。",
+        "tomllib.load / parse_float": "读取 TOML 小数时，parse_float 可以接 decimal.Decimal。自定义转换器若返回 dict 或 list，会抛出 ValueError。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/pathlib.html",
+      "revision": 1,
+      "passages": {
+        "pathlib.PurePath.suffixes": "对名为 archive.tar.gz 的路径，suffixes 给出 ['.tar', '.gz']，suffix 只给最后的 '.gz'。这两个属性检查的是路径最后一段的名称。",
+        "pathlib.Path.read_bytes": "Path.read_bytes() 以 bytes 返回文件内容。Path.read_text() 按指定编码解码并返回 str，适合读取文字。",
+        "pathlib.Path.write_text": "Path.write_text() 打开目标、写入字符串并关闭文件，同名旧内容会被覆盖。调用时可以用 encoding 指定文字编码。",
+        "pathlib.Path.iterdir": "Path.iterdir() 产生目录内的子路径，返回顺序没有保证。枚举开始后新添或移除的条目是否出现也未作保证。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/gzip.html",
+      "revision": 1,
+      "passages": {
+        "gzip.open": "gzip.open 默认以 rb 读取压缩文件。要逐行得到字符串，可以选择 rt 并指定 encoding，内部由文本包装器做解码。",
+        "gzip.GzipFile / fileobj": "把已有的 BytesIO 作为 fileobj 交给 GzipFile 时，关闭 GzipFile 会保留底层流。完成压缩后仍可通过底层 BytesIO 的 getvalue() 取出数据。",
+        "gzip.GzipFile / mtime": "写入 gzip 文件时，GzipFile 的 mtime 参数控制头部的时间戳。设 mtime=0 可让该字段与实际创建时间无关。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/zipfile.html",
+      "revision": 1,
+      "passages": {
+        "zipfile.ZipFile.testzip": "ZipFile.testzip() 会检查各成员的 CRC 和头部。发现问题时返回首个损坏成员的名称，检查通过时返回 None。",
+        "zipfile.ZipFile.infolist": "infolist() 返回按归档内顺序排列的 ZipInfo 列表，每一项对应一个成员。只需文件名时可调用 namelist()。",
+        "zipfile.ZipFile.open": "以 'w' 打开 ZIP 成员后，该写入句柄存续期间访问其他成员会抛出 ValueError。先关闭写入句柄，再操作同一归档中的其他成员。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/io.html",
+      "revision": 1,
+      "passages": {
+        "io.StringIO.getvalue": "StringIO.getvalue() 一次给出整个内存文本缓冲区的 str，读取全部内容时保留当前流位置。",
+        "io.BytesIO.getbuffer": "BytesIO.getbuffer() 提供可读写视图，改动会直接反映到原缓冲区。只要该视图仍存在，就不能改变 BytesIO 的大小或关闭它。",
+        "io.BytesIO.getvalue": "BytesIO.getvalue() 以 bytes 返回内存缓冲区的全部字节。二进制流的 write 接受类字节对象，文本流则接收 str。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/configparser.html",
+      "revision": 1,
+      "passages": {
+        "configparser.ConfigParser.getboolean": "读取 INI 开关可用 getboolean()。它忽略大小写，把 yes、on、true、1 认作真值，把 no、off、false、0 认作假值。",
+        "configparser.ConfigParser.read": "ConfigParser.read() 可以按给定顺序读多个配置文件。相同节的同名键取后读文件的值，早先文件中其余键保留。",
+        "configparser.ConfigParser.optionxform": "INI 的选项名默认经 optionxform 转成小写。若希望拼写的大小写保留，可以把解析器的 optionxform 设为 str。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/tempfile.html",
+      "revision": 1,
+      "passages": {
+        "tempfile.SpooledTemporaryFile": "SpooledTemporaryFile 可先在内存中缓冲数据。设置正的 max_size 时，文件超过阈值就会转到磁盘。调用 fileno() 也会触发转存，即使内容很小。",
+        "tempfile.mkstemp": "mkstemp() 返回已打开的文件描述符以及临时文件的绝对路径。调用者负责关闭描述符，并在用完后删除文件。",
+        "tempfile.TemporaryDirectory": "TemporaryDirectory 默认在退出上下文时清理整个临时目录及其内容。代码在 with 块中可用返回的目录名放置工作文件。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/shutil.html",
+      "revision": 1,
+      "passages": {
+        "shutil.copyfileobj": "copyfileobj 从源流的当前位置复制到末尾。默认分块读取，正的 length 参数可以指定复制时的缓冲块大小。",
+        "shutil.copy2": "shutil.copy2() 复制文件内容，并尝试保留元数据。能保留哪些属性取决于平台，POSIX 上原文件的属主和组不会随复制保留。",
+        "shutil.copytree": "copytree 默认要求目标目录尚不存在。设置 dirs_exist_ok=True 后可以向已有目录树复制，同名的目标文件会被源文件覆盖。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/bz2.html",
+      "revision": 1,
+      "passages": {
+        "bz2.decompress": "bz2.decompress() 能一次解开相连的多个 bzip2 数据流。使用增量 BZ2Decompressor 时，每段独立压缩流需要一个新的解压器。",
+        "bz2.BZ2Decompressor.needs_input": "设置 max_length 限制一次的解压输出后，needs_input 为 False 表示内部仍有数据可输出。下一次 decompress 可以传 b'' 继续取出这些字节。",
+        "bz2.BZ2Compressor.flush": "结束增量压缩时，BZ2Compressor.flush() 返回缓冲中剩余的压缩数据。调用过 flush 的压缩器无法再继续写入。"
+      }
+    },
+    {
+      "collection": "python",
+      "source": "https://docs.python.org/zh-cn/3.13/library/fnmatch.html",
+      "revision": 1,
+      "passages": {
+        "fnmatch.fnmatchcase": "文件名通配匹配中，fnmatch.fnmatchcase() 在各系统上都区分大小写。普通的 fnmatch() 会先用当前平台规则规范化名称和模式。",
+        "通配符 / 字面问号": "文件名模式中的 ? 表示匹配任意一个字符。要匹配问号字符本身，可以写成 [?]。",
+        "通配符 / 点号": "fnmatch 把开头带点的文件名当普通名称处理，因此模式 * 也能匹配以点开头的名称。"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "b01",
+      "split": "dev",
+      "family": "blog-visible-history",
+      "collection": "blog",
+      "query": "我登录后关了网页，回头能恢复看到过的聊天，是哪一层保存了这些内容？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/127",
+          "location": "系统如何分工 / 宿主",
+          "anchors": [
+            "Rust 博客宿主负责账户与会话验证，并保存用户可见记录"
+          ]
+        },
+        {
+          "source": "https://saudade.site/article/128",
+          "location": "一次请求如何执行 / 交付",
+          "anchors": [
+            "宿主要保存可见记录并报告交付结果"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b02",
+      "split": "dev",
+      "family": "blog-visible-history",
+      "collection": "blog",
+      "query": "我的对话明天换个浏览器还要重新加载。可见历史到底由谁落盘？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/127",
+          "location": "系统如何分工 / 宿主",
+          "anchors": [
+            "Rust 博客宿主负责账户与会话验证，并保存用户可见记录"
+          ]
+        },
+        {
+          "source": "https://saudade.site/article/128",
+          "location": "一次请求如何执行 / 交付",
+          "anchors": [
+            "宿主要保存可见记录并报告交付结果"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b03",
+      "split": "dev",
+      "family": "blog-snapshot-restart",
+      "collection": "blog",
+      "query": "导入公开文章只取到第二页，内容修订刚好发生变化，接下来从哪里继续抓？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/129",
+          "location": "公开语料如何更新 / 游标",
+          "anchors": [
+            "从首页重新取得完整快照"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b04",
+      "split": "dev",
+      "family": "blog-dismissed-connection",
+      "collection": "blog",
+      "query": "发布已经提交，我按刷新让聊天断了线，这会把刚才的业务操作撤回去吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/128",
+          "location": "断连、暂停与确认 / 刷新",
+          "anchors": [
+            "已经提交的业务变更仍然有效"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b05",
+      "split": "dev",
+      "family": "blog-deployment-pair",
+      "collection": "blog",
+      "query": "文中那套博客 0.3.0 容器整包，随包配的是哪一版助手？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/131",
+          "location": "下载与校验 / 配对版本",
+          "anchors": [
+            "博客 v0.3.0 Compose 发行包锁定 Agent v0.3.1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b06",
+      "split": "dev",
+      "family": "blog-uncertain-operation",
+      "collection": "blog",
+      "query": "发公告点确认后一直超时，回执没到。我应先查哪里才能决定要不要再发？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/130",
+          "location": "如何理解执行结果 / 丢失回执",
+          "anchors": [
+            "先核对公告列表或原执行记录"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b07",
+      "split": "dev",
+      "family": "blog-personal-reminder",
+      "collection": "blog",
+      "query": "一个只是转发我事先写好文字的私人提醒，到时间还需要花一次模型调用吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/132",
+          "location": "到点后如何执行 / 提醒",
+          "anchors": [
+            "个人提醒直接发送事先给出的正文，无需再调用模型"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b08",
+      "split": "dev",
+      "family": "blog-audience-review",
+      "collection": "blog",
+      "query": "公告已出确认卡，我才发现受众选错了。原卡能接着用来提交新的收件范围吗？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/130",
+          "location": "从准备到提交 / 改稿",
+          "anchors": [
+            "改了已准备公告的正文或受众，需要重新准备并审阅"
+          ]
+        },
+        {
+          "source": "https://saudade.site/article/130",
+          "location": "从准备到提交 / 确认对象",
+          "anchors": [
+            "确认卡固定具体操作、目标和参数"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b09",
+      "split": "dev",
+      "family": "blog-unread-time-number",
+      "collection": "blog",
+      "query": "任务结果显示在聊天后，系统精确等几毫秒才记成已读？",
+      "gold": []
+    },
+    {
+      "id": "b10",
+      "split": "dev",
+      "family": "blog-unknown-install-bytes",
+      "collection": "blog",
+      "query": "文章示例的 0.3.0 博客容器归档下载后精确占多少字节？",
+      "gold": []
+    },
+    {
+      "id": "b11",
+      "split": "holdout",
+      "family": "blog-record-or-summary",
+      "collection": "blog",
+      "query": "我只在个人通知看到一小段。后台分析已经跑完，要到哪个地方看完整产出？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/132",
+          "location": "看结果与处理未读 / 补报",
+          "anchors": [
+            "计划执行记录保存完整结果"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b12",
+      "split": "holdout",
+      "family": "blog-record-or-summary",
+      "collection": "blog",
+      "query": "后台跑的东西有个通知摘要，未截短的版本存在什么记录里？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/132",
+          "location": "看结果与处理未读 / 补报",
+          "anchors": [
+            "计划执行记录保存完整结果"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b13",
+      "split": "holdout",
+      "family": "blog-source-visibility",
+      "collection": "blog",
+      "query": "搜到一段旧内容以后，正式拿来当引用之前要核对文章的哪两个属性？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/129",
+          "location": "从检索候选回到原文 / 引用",
+          "anchors": [
+            "核对文章当前是否公开以及正文修订是否匹配"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b14",
+      "split": "holdout",
+      "family": "blog-runtime-binary",
+      "collection": "blog",
+      "query": "替了服务器上的文件后，开发者怎么确认博客和助手当前进程实际跑的是哪个提交？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/131",
+          "location": "升级后核对实际版本 / 进程",
+          "anchors": [
+            "看博客构建信息和 Agent 的 /version，核对实际版本与提交"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b15",
+      "split": "holdout",
+      "family": "blog-trigger-deadline",
+      "collection": "blog",
+      "query": "想等某篇文章公开再触发一次提醒，除了指明文章还得补什么时间条件？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/132",
+          "location": "创建提醒 / 触发条件",
+          "anchors": [
+            "创建时还要给出截止时间"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b16",
+      "split": "holdout",
+      "family": "blog-pause-boundary",
+      "collection": "blog",
+      "query": "在一轮操作执行到一半时按暂停，停在哪儿、继续时又从哪里接上？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/128",
+          "location": "断连、暂停与确认 / 暂停",
+          "anchors": [
+            "执行在安全边界停下。继续时从服务器保存的状态恢复"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b17",
+      "split": "holdout",
+      "family": "blog-write-ledger",
+      "collection": "blog",
+      "query": "一条定时全站公告重放时，哪些业务记录随执行编号在一笔事务里一起提交？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/130",
+          "location": "如何理解执行结果 / 通知",
+          "anchors": [
+            "同一事务里记录执行编号、公告和通知"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b18",
+      "split": "holdout",
+      "family": "blog-assistant-tools",
+      "collection": "blog",
+      "query": "泠月喵在服务端取文章、保存任务状态，是哪个语言实现的组件在协调工具？",
+      "gold": [
+        {
+          "source": "https://saudade.site/article/127",
+          "location": "系统如何分工 / 助手",
+          "anchors": [
+            "Python Agent 管理对话状态和工具调用"
+          ]
+        },
+        {
+          "source": "https://saudade.site/article/128",
+          "location": "一次请求如何执行 / 能力加载",
+          "anchors": [
+            "Python 服务从会话 checkpoint 恢复执行状态，根据这次任务和身份提供工具"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "b19",
+      "split": "holdout",
+      "family": "blog-unknown-approval-ttl",
+      "collection": "blog",
+      "query": "公告的确认卡过期前精确有多少分钟让我修改并确认？",
+      "gold": []
+    },
+    {
+      "id": "b20",
+      "split": "holdout",
+      "family": "blog-unknown-retry-count",
+      "collection": "blog",
+      "query": "计划 Worker 恢复失败时，服务默认最多重试几次才停止？",
+      "gold": []
+    },
+    {
+      "id": "p01",
+      "split": "dev",
+      "family": "python-csv-header",
+      "collection": "python",
+      "query": "我用 DictReader 把逗号表格读成字典，不传列名时，第一行会出现在结果数据中吗？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/csv.html",
+          "location": "csv.DictReader",
+          "anchors": [
+            "首行作为字典键，数据从下一行开始"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p02",
+      "split": "dev",
+      "family": "python-toml-handle",
+      "collection": "python",
+      "query": "把配置文件句柄传给 tomllib.load 时该用文本模式还是二进制？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/tomllib.html",
+          "location": "tomllib.load",
+          "anchors": [
+            "tomllib.load 要求可读的二进制文件对象"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p03",
+      "split": "dev",
+      "family": "python-gzip-clock",
+      "collection": "python",
+      "query": "我今天和明天制作同一份 .gz，希望文件头不再跟着墙上时钟变化，该给 GzipFile 传哪个值？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/gzip.html",
+          "location": "gzip.GzipFile / mtime",
+          "anchors": [
+            "设 mtime=0 可让该字段与实际创建时间无关"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p04",
+      "split": "dev",
+      "family": "python-gzip-clock",
+      "collection": "python",
+      "query": "要固定压缩文件头上的创建时间，Python 的 GzipFile 有什么设置？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/gzip.html",
+          "location": "gzip.GzipFile / mtime",
+          "anchors": [
+            "设 mtime=0 可让该字段与实际创建时间无关"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p05",
+      "split": "dev",
+      "family": "python-json-read-float",
+      "collection": "python",
+      "query": "把 JSON 报价的小数直接解码成十进制 Decimal，读取时给哪个选项传什么？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/json.html",
+          "location": "json.load",
+          "anchors": [
+            "parse_float 会收到原始数值字符串。传入 decimal.Decimal 可按十进制精度解析"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p06",
+      "split": "dev",
+      "family": "python-archive-order",
+      "collection": "python",
+      "query": "在 Python 中按 ZIP 文件里已有的顺序拿到每项的 ZipInfo，要调哪个方法？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/zipfile.html",
+          "location": "zipfile.ZipFile.infolist",
+          "anchors": [
+            "infolist() 返回按归档内顺序排列的 ZipInfo 列表"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p07",
+      "split": "dev",
+      "family": "python-config-switch",
+      "collection": "python",
+      "query": "INI 里有人写 OFF，有人写 No。哪一个读取方法能把两种拼写都当成假？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/configparser.html",
+          "location": "configparser.ConfigParser.getboolean",
+          "anchors": [
+            "getboolean()。它忽略大小写，把 yes、on、true、1 认作真值，把 no、off、false、0 认作假值"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p08",
+      "split": "dev",
+      "family": "python-glob-literal",
+      "collection": "python",
+      "query": "模式里的问号原本是通配符，用 fnmatch 查含有真正问号的文件名时怎么写？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/fnmatch.html",
+          "location": "通配符 / 字面问号",
+          "anchors": [
+            "匹配问号字符本身，可以写成 [?]"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p09",
+      "split": "dev",
+      "family": "python-unknown-gzip-speed",
+      "collection": "python",
+      "query": "用 gzip.open 读取 300 MB 压缩日志在这台机器上稳定能达到每秒多少 MB？",
+      "gold": []
+    },
+    {
+      "id": "p10",
+      "split": "dev",
+      "family": "python-unknown-zip-repair",
+      "collection": "python",
+      "query": "Python 的 zipfile 能辨认第一个损坏的成员，我要找回它写入前的原始字节，资料给的修复步骤是什么？",
+      "gold": []
+    },
+    {
+      "id": "p11",
+      "split": "holdout",
+      "family": "python-buffer-view",
+      "collection": "python",
+      "query": "BytesIO 暴露的可写视图还有人拿着，我现在能把原缓冲区变长或关掉吗？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/io.html",
+          "location": "io.BytesIO.getbuffer",
+          "anchors": [
+            "只要该视图仍存在，就不能改变 BytesIO 的大小或关闭它"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p12",
+      "split": "holdout",
+      "family": "python-buffer-view",
+      "collection": "python",
+      "query": "我用 getbuffer 借出一块内存，需要满足什么条件才能给底层 BytesIO 改尺寸？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/io.html",
+          "location": "io.BytesIO.getbuffer",
+          "anchors": [
+            "只要该视图仍存在，就不能改变 BytesIO 的大小或关闭它"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p13",
+      "split": "holdout",
+      "family": "python-csv-extra-keys",
+      "collection": "python",
+      "query": "导出表格时，行字典有几个不在预设列里的键。我要让 DictWriter 跳过这些项，应当设哪个参数？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/csv.html",
+          "location": "csv.DictWriter",
+          "anchors": [
+            "设置 extrasaction='ignore' 可以略过额外键"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p14",
+      "split": "holdout",
+      "family": "python-spool-fd",
+      "collection": "python",
+      "query": "缓存的临时文件只有几个字节，没到阈值，代码刚问了一下文件描述符就落盘了。哪个操作会引起这种情况？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/tempfile.html",
+          "location": "tempfile.SpooledTemporaryFile",
+          "anchors": [
+            "调用 fileno() 也会触发转存，即使内容很小"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p15",
+      "split": "holdout",
+      "family": "python-copy-stream",
+      "collection": "python",
+      "query": "我为了预览已经读掉源流开头十个字节，再直接用 copyfileobj 复制。目标会从源的什么位置开始？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/shutil.html",
+          "location": "shutil.copyfileobj",
+          "anchors": [
+            "copyfileobj 从源流的当前位置复制到末尾"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p16",
+      "split": "holdout",
+      "family": "python-bz2-pending",
+      "collection": "python",
+      "query": "限制了一次解压的长度，BZ2Decompressor 的 needs_input 是 False，下回没有新压缩字节时还能怎样把剩余输出取出来？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/bz2.html",
+          "location": "bz2.BZ2Decompressor.needs_input",
+          "anchors": [
+            "下一次 decompress 可以传 b'' 继续取出这些字节"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p17",
+      "split": "holdout",
+      "family": "python-path-suffixes",
+      "collection": "python",
+      "query": "我需要的是 archive.tar.gz 的两层后缀列表，pathlib 哪个属性会给我这个结果？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/pathlib.html",
+          "location": "pathlib.PurePath.suffixes",
+          "anchors": [
+            "suffixes 给出 ['.tar', '.gz']"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p18",
+      "split": "holdout",
+      "family": "python-json-remainder",
+      "collection": "python",
+      "query": "输入是一个完整 JSON 值再跟一段文字，哪个解码方法能告诉我从哪个字符起处理余下的内容？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/json.html",
+          "location": "json.JSONDecoder.raw_decode",
+          "anchors": [
+            "raw_decode 从以 JSON 文档开头的字符串中解析一个值，返回该值和文档结束位置的索引"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p19",
+      "split": "holdout",
+      "family": "python-toml-invalid-float",
+      "collection": "python",
+      "query": "用 tomllib 自定义小数解析，回调返回 list 会发生什么？",
+      "gold": [
+        {
+          "source": "https://docs.python.org/zh-cn/3.13/library/tomllib.html",
+          "location": "tomllib.load / parse_float",
+          "anchors": [
+            "自定义转换器若返回 dict 或 list，会抛出 ValueError"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p20",
+      "split": "holdout",
+      "family": "python-unknown-csv-sample-size",
+      "collection": "python",
+      "query": "想让 CSV 的 Sniffer.has_header 保证 99% 准确率，文档推荐至少抽多少行？",
+      "gold": []
+    },
+    {
+      "id": "p21",
+      "split": "holdout",
+      "family": "python-unknown-spool-budget",
+      "collection": "python",
+      "query": "给某台机器上同时运行的 500 个 SpooledTemporaryFile 留多少内存才保证 95 分位延迟低于一秒？",
+      "gold": []
+    }
+  ]
+}

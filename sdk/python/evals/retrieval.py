@@ -31,10 +31,10 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def public_corpus(cache, ids):
+def public_corpus(cache, ids, *, fetch_missing=True):
     if cache.is_file():
         notes = json.loads(cache.read_text(encoding="utf-8"))
-    else:
+    elif fetch_missing:
         notes = {}
         for article in ids:
             with urlopen(f"{BASE}/api/public/notes/{article}", timeout=20) as response:
@@ -47,9 +47,18 @@ def public_corpus(cache, ids):
                 raise ValueError(f"article {article} is unavailable as a public note")
             notes[str(article)] = {"title": data["noteTitle"], "body": data["noteContent"]}
         write(cache, notes)
+    else:
+        raise ValueError(f"provide the saved public article cache: {cache}")
     if set(notes) != {str(i) for i in ids}:
         raise ValueError("cached public article IDs do not match the evaluation set")
     return notes
+
+
+def corpus_hashes(notes):
+    articles = {
+        article: sha(note["title"] + "\n" + note["body"]) for article, note in notes.items()
+    }
+    return articles, sha(json.dumps(articles, sort_keys=True))
 
 
 class ChineseEncoder:
@@ -126,8 +135,7 @@ def main():
     fixture = json.loads((HERE / "retrieval_cases.json").read_text(encoding="utf-8"))
     cases = fixture["cases"]
     notes = public_corpus(args.cache, [c["article"] for c in cases])
-    hashes = {article: sha(note["title"] + "\n" + note["body"]) for article, note in notes.items()}
-    corpus_id = sha(json.dumps(hashes, sort_keys=True))
+    hashes, corpus_id = corpus_hashes(notes)
     if corpus_id != fixture["corpus_sha256"] and not args.allow_corpus_change:
         raise ValueError(
             "public articles differ from the reference corpus; use its saved cache "

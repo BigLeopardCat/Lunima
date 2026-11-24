@@ -26,6 +26,8 @@ mod attachment_test;
 #[cfg(all(test, windows))]
 mod eval;
 #[cfg(all(test, windows))]
+mod evidence_eval;
+#[cfg(all(test, windows))]
 mod initiative_eval;
 #[cfg(all(test, windows))]
 mod pressure_eval;

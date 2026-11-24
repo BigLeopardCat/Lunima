@@ -31,6 +31,8 @@ Products choose the topics an agent may follow and the tone of a notification. R
 
 Core 0.4.1 and Python SDK 0.3.1 support structured tool contracts, deadlines within a running task, per-task execution limits, cited retrieval and consent-based proactive contact. To exercise a provider's parameter repair and receipt checks with an installed wheel, run `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v` from the repository root. The terminal shows each provider test result. [Two-host acceptance and upgrade results](docs/host-validation.md) · [Cited context and retrieval](sdk/python/docs/retrieval.md)
 
+With the wheel installed, run `python -I sdk/python/evals/evidence.py --check-fixture` to print the frozen question counts and hashes. The retrieval and memory replay writes per-task evidence reports under `target/evidence-evaluation/`. [Replay setup, commands, and results](sdk/python/docs/evidence.md)
+
 In Python, open one `Runtime` during the application lifecycle and share it among request coroutines on the same event loop. Submit with an authenticated user context and return the task ID. A later request can change the goal, cancel it using the observed version, or read progress after an event cursor. A multi-process web application can route work for a database to its runtime owner. [Python SDK](sdk/python/README.md) · [Async support example](sdk/python/examples/support.py)
 
 For a Rust website, enable `postgres-store`. If the two repositories share a parent directory, add the following dependency to your application.

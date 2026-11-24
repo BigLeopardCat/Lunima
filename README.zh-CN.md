@@ -37,6 +37,8 @@ Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core
 
 Core 0.4.1 和 Python SDK 0.3.1 支持结构化工具、任务内定时等待、按任务限制执行、带来源的检索和获得同意后的主动联系。安装 wheel 后，在仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v`，终端将显示参数纠错、审批和工具回执的逐项结果。[双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
 
+安装 wheel 后，运行 `python -I sdk/python/evals/evidence.py --check-fixture` 可查看冻结题集的数量和摘要。检索与记忆复验将逐任务证据报告写入 `target/evidence-evaluation/`。[复验环境、命令与结果](sdk/python/docs/evidence.zh-CN.md)
+
 Python 后端在应用生命周期内打开一个 `Runtime`，由同一事件循环上的多个请求协程并发调用。每次请求用已认证的用户上下文提交任务，取回编号即可返回。后续请求可按版本追加要求、取消，或按事件游标取回进展。多进程网站可以把同一数据库的任务路由给持有该运行时的进程。[Python SDK](sdk/python/README.zh-CN.md) · [异步客服示例](sdk/python/examples/support.py)
 
 网站后端可直接依赖 `lunima-core`，推荐启用 `postgres-store`。例如，业务仓库与 Lunima 在同一父目录时，在业务项目的 `Cargo.toml` 中加入下面的依赖。
