@@ -24,6 +24,8 @@ use uuid::Uuid;
 #[cfg(all(test, windows))]
 mod attachment_test;
 #[cfg(all(test, windows))]
+mod bfcl_eval;
+#[cfg(all(test, windows))]
 pub(super) mod eval;
 #[cfg(all(test, windows))]
 mod evidence_eval;
