@@ -52,4 +52,4 @@ cargo test --locked -p lunima-desktop configured_desktop_tau2_airline -- --ignor
 | `runtime/*.sqlite` | 隔离的 Lunima 任务、对话记录和工具回执。 |
 | `provider.jsonl` | 桌面代理的配额读数、请求耗时、状态，以及服务商返回的费用数据。 |
 
-一组内的所有题目和轮次都有分数后，才会输出该组的官方 pass¹ 和 pass²。pass² 计算两轮均成功的题目比例。提前结束时，报告会给出已评分的配对结果，以及已经确认成功的仿真占全部计划的比例。配额消耗和实际扣款分别记录，缺少费用数据时不填合计。[上游指标实现](https://github.com/sierra-research/tau2-bench/blob/f8de30c298689cbe0117d76a378e7315a17e5bd8/src/tau2/metrics/agent_metrics.py) · [OpenCode 费用字段](https://opencode.ai/docs/console/api/inference#cost)
+一组内的所有题目和轮次都有分数后，才会输出该组的全域官方 pass¹ 和 pass²。pass² 计算两轮均成功的题目比例。若有缺失分数，报告仍提供已评分的配对结果，以及已经确认成功的仿真占全部计划的比例。另有一项配对子集指标，仅纳入两组的两轮都已评分的题目，并记录题号、分母和该子集的 pass¹、pass²。配额消耗和实际扣款分别记录，缺少费用数据时不填合计。[上游指标实现](https://github.com/sierra-research/tau2-bench/blob/f8de30c298689cbe0117d76a378e7315a17e5bd8/src/tau2/metrics/agent_metrics.py) · [OpenCode 费用字段](https://opencode.ai/docs/console/api/inference#cost)

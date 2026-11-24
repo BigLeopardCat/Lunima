@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tau2.data_model.simulation import Results, SimulationRun
 from tau2.data_model.tasks import Task
-from tau2.metrics.agent_metrics import compute_metrics, is_successful
+from tau2.metrics.agent_metrics import compute_metrics, is_successful, pass_hat_k
 from tau2.run import get_info
 
 from tau2_lunima.ledger import Ledger
@@ -144,6 +144,33 @@ def provider_report(path: Path) -> dict | None:
     }
 
 
+def matched_repeat_metrics(
+    task_ids: list[str], trials: int, arm_scores: dict[str, dict[tuple[str, int], bool]]
+) -> dict:
+    complete = [
+        task
+        for task in task_ids
+        if all((task, trial) in scores for scores in arm_scores.values() for trial in range(trials))
+    ]
+    metrics = {}
+    if complete:
+        for arm, scores in arm_scores.items():
+            successes = [sum(scores[task, trial] for trial in range(trials)) for task in complete]
+            metrics[arm] = {
+                f"pass_hat_{k}": statistics.mean(
+                    pass_hat_k(trials, count, k) for count in successes
+                )
+                for k in range(1, trials + 1)
+            }
+    return {
+        "eligible_task_count": len(complete),
+        "planned_task_count": len(task_ids),
+        "eligible_task_ids": complete,
+        "trials_per_task": trials,
+        "metrics_by_arm": metrics,
+    }
+
+
 def write_reports(output: Path, ledger: Ledger, plan: dict, tasks: list[Task]) -> dict:
     records = list(ledger.records())
     expected = len(tasks) * len(plan["seeds"])
@@ -205,6 +232,11 @@ def write_reports(output: Path, ledger: Ledger, plan: dict, tasks: list[Task]) -
         "arms": summaries,
         "provider": provider_report(output / "provider.jsonl"),
         "matched_scored_outcomes": dict(paired),
+        "matched_complete_task_metrics": (
+            matched_repeat_metrics(plan["task_ids"], len(plan["seeds"]), arm_scores)
+            if not plan["smoke"]
+            else None
+        ),
         "cases": cases,
     }
     write_json(output / "summary.json", summary)
