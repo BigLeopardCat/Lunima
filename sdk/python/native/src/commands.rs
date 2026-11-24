@@ -1,6 +1,6 @@
 use lunima_core::{
-    AgentRoute, ApprovalRule, Control, ExecutionLimits, FollowUp, Grant, Kernel, MemoryChange,
-    Result, Scheduler, TaskContext, TaskOptions,
+    AgentRoute, ApprovalRule, Control, ExecutionLimits, Finding, FollowUp, Grant, Kernel,
+    MemoryChange, Observation, Result, Scheduler, TaskContext, TaskOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -104,6 +104,13 @@ pub enum Command {
         revision: i64,
         event_id: String,
         due_at_ms: i64,
+    },
+    RecordInterestObservation {
+        topic: String,
+        revision: i64,
+        event_id: String,
+        observation: Observation,
+        finding: Option<Finding>,
     },
     ContactReceipt {
         topic: String,
@@ -238,6 +245,24 @@ pub fn run(
             let state = k.schedule_interest(ctx, &topic, revision, &event_id, due_at_ms)?;
             scheduler.wake_follow_ups();
             json!(state)
+        }
+        Command::RecordInterestObservation {
+            topic,
+            revision,
+            event_id,
+            observation,
+            finding,
+        } => {
+            let receipt = k.record_interest_observation(
+                ctx,
+                &topic,
+                revision,
+                &event_id,
+                observation,
+                finding,
+            )?;
+            scheduler.changed();
+            json!(receipt)
         }
         Command::ContactReceipt { topic, event_id } => {
             json!(k.contact_receipt(ctx, &topic, &event_id)?)

@@ -2,7 +2,7 @@
 
 English · [简体中文](initiative.zh-CN.md)
 
-A host may remember that a person wants to hear about a topic, check a source when new data arrives, and put a finding in the original conversation. The host authenticates the person, records their choice and supplies the research tools. The model judges whether a finding is relevant. Core checks consent and evidence when it commits the inbox event.
+A host may remember that a person wants to hear about a topic, check a source when new data arrives, and put a finding in the original conversation. The host authenticates the person, records their choice and supplies the research tools. A model can judge the evidence in a scheduled check, and a trusted host can submit evidence it has already acquired. Core checks consent and evidence when it commits the inbox event.
 
 ## Register an interest
 
@@ -38,6 +38,36 @@ Use a stable event ID and UTC Unix milliseconds. Retrying that ID with its origi
 
 The model reads the source first. To keep a check private, return `Decision.conclude()`. A useful finding returns, for example, `Decision.conclude(finding="listing-481-v2", message="The listing now includes the EU shift.", observation=0)`. The observation must exist in the current task version. Assign a stable key to the underlying finding. Core also compares the producing tool, resource and exact output bytes, so different queries yielding identical evidence cannot notify twice. Normalize volatile fields, such as query timestamps, in the host's read result.
 
+## Record evidence acquired by the host
+
+With SDK 0.3.2 and Core 0.4.2, a trusted host can record evidence from an authenticated source event or a read it has already performed. Resolve the `Context` from the host's authenticated tenant, subject, conversation and agent. Pass the current interest revision and a stable event ID. The observation's tool and resource must match a saved grant exactly. Use a distinct event ID for this check if the host has already scheduled another check for the same interest.
+
+```python
+receipt = await runtime.record_interest_observation(
+    context,
+    "remote-roles",
+    revision=saved["revision"],
+    event_id="directory-update-482",
+    observation={
+        "action": {
+            "tool": "directory.read",
+            "resource": "public",
+            "input": "listing 482",
+        },
+        "output": "Listing 482 now includes the EU shift.",
+    },
+    finding={
+        "key": "listing-482-v2",
+        "message": "Listing 482 now supports European hours.",
+        "observation": 0,
+    },
+)
+```
+
+This host API records one `Observation` and an optional `Finding`. Use `observation=0` in the finding to cite the supplied evidence. Omit the finding to record a private `no_finding` decision. Core completes the check and records its receipt in one transaction, applying the same duplicate, quiet-hour and contact interval rules as a scheduled check. No model or tool is invoked. The method is available to the trusted application and has no model or MCP tool entry point.
+
+An exact retry returns the same receipt and task, including after a restart or withdrawal. Reusing the event ID with a different revision, observation or finding raises `Conflict`. A new event requires active consent at the supplied revision.
+
 ## Read or withdraw
 
 ```python
@@ -47,7 +77,7 @@ await runtime.set_interest(context, "remote-roles", None, expected_revision=save
 
 The receipt identifies the task, interest revision, decision time and evidence observation index. During execution its decision follows the occurrence or task state. Completed checks report `published`, `no_finding`, `duplicate_evidence`, `duplicate_finding`, `quiet_hours` or `minimum_interval`. Suppressed checks finish privately. A later event can recheck the source. Withdrawal records `revoked` on outstanding checks, while editing consent records `policy_changed`. An already published event keeps its original receipt. Individual occurrence cancellation records `cancelled`. If a callback was already running, withdrawing consent prevents its result from publishing.
 
-`Runtime.inbox(context)` returns the authenticated subject's inbox across their conversations in one tenant. Each `finding_published` event identifies the originating conversation and agent. Operating-system notifications and third-party delivery are host decisions. The Rust equivalents are `Kernel::{interest,set_interest,schedule_interest,contact_receipt}`. Wake the scheduler with `wake_follow_ups()` after scheduling or editing consent from Rust.
+`Runtime.inbox(context)` returns the authenticated subject's inbox across their conversations in one tenant. Each `finding_published` event identifies the originating conversation and agent. Operating-system notifications and third-party delivery are host decisions. Rust exposes the same operations on `Kernel`, including `record_interest_observation`. Wake the scheduler with `wake_follow_ups()` after scheduling or editing consent from Rust.
 
 ## Reproduce the acceptance tests
 

@@ -666,12 +666,147 @@ fn contract(db: &Database) -> Result<()> {
     memory(db, &ctx)?;
     plans(db, &ctx)?;
     checks(db, &ctx)?;
+    host_observation_contract(db, &ctx)?;
     live_check(db, &ctx)?;
     live_steering(db, &ctx, true, 2)?;
     live_steering(db, &ctx, true, 1)?;
     live_steering(db, &ctx, false, 2)?;
     steer_peers(db, &ctx)?;
     approval::contract(db, &ctx)
+}
+
+fn host_observation_contract(db: &Database, original: &TaskContext) -> Result<()> {
+    use lunima_core::{ContactPolicy, Interest, Observation};
+    let ctx = TaskContext {
+        conversation: "host-reports".into(),
+        ..original.clone()
+    };
+    let mut kernel = Kernel::session(db)?;
+    let topic = "platform-events";
+    let setting = Interest {
+        goal: "Evaluate host evidence".into(),
+        grants: vec![read()],
+        contact: ContactPolicy::default(),
+    };
+    let revision = kernel
+        .set_interest(&ctx, topic, 0, Some(&setting))?
+        .revision;
+    let observed = |resource: &str| Observation {
+        action: Action {
+            tool: read().tool,
+            resource: resource.into(),
+            input: "platform event".into(),
+        },
+        output: "original evidence".into(),
+    };
+    let finding = |message: &str| {
+        Some(Finding {
+            key: "observation-1".into(),
+            observation: 0,
+            message: message.into(),
+        })
+    };
+    assert!(
+        kernel
+            .record_interest_observation(
+                &ctx,
+                topic,
+                revision,
+                "1",
+                observed("other"),
+                finding("hello")
+            )
+            .is_err()
+    );
+    assert!(kernel.contact_receipt(&ctx, topic, "1").is_err());
+    let record = |kernel: &mut Kernel| {
+        kernel.record_interest_observation(
+            &ctx,
+            topic,
+            revision,
+            "1",
+            observed("fixture"),
+            finding("hello"),
+        )
+    };
+    let start = Barrier::new(2);
+    let (first, second) = std::thread::scope(|scope| -> Result<_> {
+        let other = scope.spawn(|| -> Result<_> {
+            let mut k = Kernel::session(db)?;
+            start.wait();
+            record(&mut k)
+        });
+        start.wait();
+        let first = record(&mut kernel)?;
+        Ok((first, other.join().unwrap()?))
+    })?;
+    assert_eq!(first, second);
+    assert_eq!(first.decision, "published");
+    assert!(
+        kernel
+            .record_interest_observation(
+                &ctx,
+                topic,
+                revision,
+                "1",
+                observed("fixture"),
+                finding("changed")
+            )
+            .is_err()
+    );
+    let duplicate = kernel.record_interest_observation(
+        &ctx,
+        topic,
+        revision,
+        "2",
+        observed("fixture"),
+        finding("another draft"),
+    )?;
+    assert_eq!(duplicate.decision, "duplicate_evidence");
+    let unseen = TaskContext {
+        subject: "other-owner".into(),
+        ..ctx.clone()
+    };
+    assert!(kernel.contact_receipt(&unseen, topic, "1").is_err());
+    let racing = std::thread::scope(|scope| -> Result<_> {
+        let revoke = scope.spawn(|| -> Result<_> {
+            let mut k = Kernel::session(db)?;
+            start.wait();
+            k.set_interest(&ctx, topic, revision, None)
+        });
+        start.wait();
+        let mut different = observed("fixture");
+        different.output = "another source observation".into();
+        let proposal = Some(Finding {
+            key: "next-finding".into(),
+            observation: 0,
+            message: "second finding".into(),
+        });
+        let result =
+            kernel.record_interest_observation(&ctx, topic, revision, "race", different, proposal);
+        revoke.join().unwrap()?;
+        Ok(result)
+    })?;
+    match racing {
+        Ok(receipt) => {
+            assert_eq!(receipt.decision, "published");
+            assert_eq!(kernel.contact_receipt(&ctx, topic, "race")?, receipt);
+        }
+        Err(error) => {
+            assert!(matches!(
+                error.downcast_ref::<lunima_core::CommandError>(),
+                Some(lunima_core::CommandError::Conflict(_))
+            ));
+            assert!(kernel.contact_receipt(&ctx, topic, "race").is_err());
+        }
+    }
+    assert!(
+        kernel
+            .record_interest_observation(&ctx, topic, revision, "3", observed("fixture"), None)
+            .is_err()
+    );
+    assert_eq!(record(&mut kernel)?, first);
+    Ok(())
 }
 #[cfg(feature = "sqlite")]
 #[test]

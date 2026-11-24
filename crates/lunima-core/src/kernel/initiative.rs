@@ -193,33 +193,122 @@ impl Kernel {
             }
             return super::follow_up::receipt(&tx, &key);
         }
-        let current = state(&tx, &scope)?;
+        let check = Self::interest_check(&tx, ctx, &scope, revision, source, event_id, due_at_ms)?;
+        let result = Self::register_interest(&tx, &scope, revision, &key, &check)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn interest_check(
+        tx: &Db,
+        ctx: &TaskContext,
+        scope: &str,
+        revision: i64,
+        source: String,
+        event_id: &str,
+        due_at_ms: i64,
+    ) -> Result<FollowUp> {
+        let current = state(tx, scope)?;
         if current.revision != revision {
             return Err(CommandError::Conflict("interest revision changed".into()).into());
         }
         let interest = current.interest.ok_or(CommandError::NotFound)?;
+        let mut grants = interest.grants;
+        grants.push(ctx.notification_grant());
+        Ok(FollowUp {
+            source,
+            event_id: event_id.into(),
+            due_at_ms,
+            goal: interest.goal,
+            grants,
+        })
+    }
+
+    fn register_interest(
+        tx: &Db,
+        scope: &str,
+        revision: i64,
+        key: &str,
+        check: &FollowUp,
+    ) -> Result<FollowUpState> {
         if tx.exists("SELECT 1 FROM follow_ups WHERE event_key=?1", params![key])? {
             return Err(CommandError::Conflict(
                 "occurrence already registered independently".into(),
             )
             .into());
         }
-        let mut grants = interest.grants;
-        grants.push(ctx.notification_grant());
-        let check = FollowUp {
-            source,
-            event_id: event_id.into(),
-            due_at_ms,
-            goal: interest.goal,
-            grants,
-        };
-        let result = Self::register_occurrence(&tx, &key, &check, true)?;
+        let result = Self::register_occurrence(tx, key, check, true)?;
         tx.execute(
             "INSERT INTO interest_checks(event_key,scope,revision) VALUES(?1,?2,?3)",
             params![key, scope, revision],
         )?;
-        tx.commit()?;
         Ok(result)
+    }
+
+    /// Record one authenticated host observation and its proposed finding. The host
+    /// owns the evidence acquisition; this operation performs no external dispatch.
+    /// The saved interest must cover the observed resource. Publication, policy
+    /// checks, the receipt and replay fingerprint commit atomically.
+    pub fn record_interest_observation(
+        &mut self,
+        ctx: &TaskContext,
+        topic: &str,
+        revision: i64,
+        event_id: &str,
+        observation: crate::Observation,
+        finding: Option<crate::Finding>,
+    ) -> Result<ContactReceipt> {
+        use sha2::{Digest, Sha256};
+        let scope = scope(ctx, topic)?;
+        let source = format!("interest/{topic}");
+        let key = event_key(ctx, &source, event_id)?;
+        let fingerprint = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(revision, &observation, &finding))?)
+        );
+        let tx = self.db.write(None, Some(&scope))?;
+        if let Some(original) = tx.optional(
+            "SELECT e.detail FROM follow_ups f JOIN events e ON e.task=f.task
+            WHERE f.event_key=?1 AND e.kind='host_observation_received'",
+            params![key],
+            |r| r.get::<String>(0),
+        )? {
+            if original != fingerprint {
+                return Err(CommandError::Conflict("host observation changed".into()).into());
+            }
+        } else {
+            let check = Self::interest_check(&tx, ctx, &scope, revision, source, event_id, 0)?;
+            if observation.action.tool == "conversation.notify"
+                || !check.grants.iter().any(|g| {
+                    g.tool == observation.action.tool && g.resource == observation.action.resource
+                })
+            {
+                return Err("host observation is outside the interest grants".into());
+            }
+            Self::register_interest(&tx, &scope, revision, &key, &check)?;
+            let FollowUpState::Fired { task } =
+                Self::fire_occurrence(&tx, &key, ctx, &check.source, event_id)?
+            else {
+                return Err("host observation did not create a check".into());
+            };
+            let observations = [observation];
+            tx.execute(
+                "UPDATE tasks SET observations=?2 WHERE id=?1",
+                params![task, serde_json::to_string(&observations)?],
+            )?;
+            event(&tx, &task, "host_observation_received", &fingerprint)?;
+            super::background::finish_check(
+                &tx,
+                &task,
+                1,
+                &observations,
+                true,
+                Some(&scope),
+                finding,
+            )?;
+        }
+        tx.commit()?;
+        self.contact_receipt(ctx, topic, event_id)
     }
 
     pub fn contact_receipt(

@@ -2,7 +2,7 @@
 
 [English](initiative.md) · 简体中文
 
-宿主可以记录用户希望关注的主题，在有新数据时发起检查，把有价值的发现发到原对话。宿主负责身份认证、记录用户选择并提供研究工具。模型判断相关性。Core 在写入收件箱事件时核验授权和依据。
+宿主可以记录用户希望关注的主题，在有新数据时发起检查，把有价值的发现发到原对话。宿主负责身份认证、记录用户选择并提供研究工具。模型可以在排期检查中判断证据，可信宿主也可以直接提交已经取得的证据。Core 在写入收件箱事件时核验授权和依据。
 
 ## 保存关注主题
 
@@ -38,6 +38,36 @@ await runtime.schedule_interest(
 
 模型先读取信息源。没有值得联系的变化时返回 `Decision.conclude()`。有依据时可返回 `Decision.conclude(finding="listing-481-v2", message="该职位新增了欧洲班次。", observation=0)`。观察索引必须来自当前任务版本。应为发现分配稳定编号。Core 还会比较来源工具、资源和返回内容的完整字节，因此换一条查询获得相同证据也只通知一次。工具返回内容中的查询时间等易变字段可由宿主归一化。
 
+## 记录宿主已经取得的证据
+
+从 SDK 0.3.2 和 Core 0.4.2 起，可信宿主可以记录来自已认证来源事件或宿主已完成读取的证据。宿主用已认证的租户、用户、对话和智能体构造 `Context`，并传入当前关注版本和稳定的事件编号。观察的工具和资源必须与已保存的一项授权完全一致。若宿主已为同一关注安排另一项检查，为本次检查使用不同的事件编号。
+
+```python
+receipt = await runtime.record_interest_observation(
+    context,
+    "remote-roles",
+    revision=saved["revision"],
+    event_id="directory-update-482",
+    observation={
+        "action": {
+            "tool": "directory.read",
+            "resource": "public",
+            "input": "listing 482",
+        },
+        "output": "岗位 482 新增了欧洲班次。",
+    },
+    finding={
+        "key": "listing-482-v2",
+        "message": "岗位 482 现在支持欧洲时段。",
+        "observation": 0,
+    },
+)
+```
+
+这个宿主接口接收一条 `Observation` 和可选的 `Finding`。在发现中填写 `observation=0` 引用传入的证据。省略发现时，记录私下结束的 `no_finding` 裁定。Core 在同一个事务内完成检查、保存回执，并应用排期检查使用的去重、静默时段和联系间隔规则。整个过程不调用模型或工具。该方法供可信应用使用，没有模型或 MCP 工具入口。
+
+原样重试会返回相同的回执和任务，重启或撤回授权后仍可查询。若事件编号相同，但版本、观察或发现有变化，会抛出 `Conflict`。新事件要求传入版本对应的授权仍然有效。
+
 ## 查询或撤回
 
 ```python
@@ -47,7 +77,7 @@ await runtime.set_interest(context, "remote-roles", None, expected_revision=save
 
 回执记载任务、关注版本、裁定时间和所用观察索引。执行期间返回事件或任务状态。结束后记录 `published`（已通知）、`no_finding`（无发现）、`duplicate_evidence`（证据重复）、`duplicate_finding`（发现编号重复）、`quiet_hours`（静默期）或 `minimum_interval`（联系间隔不足）。本次受抑制的检查会私下结束，后续事件可以再次检查。撤回时未完成的检查记为 `revoked`，编辑授权时记为 `policy_changed`。已发布的事件保留原回执。单独取消事件记为 `cancelled`。回调已经在运行时，撤回仍能阻止其结果发布。
 
-`Runtime.inbox(context)` 返回当前租户内该用户各个对话的收件箱。每个 `finding_published` 事件都标明来源对话与智能体。是否发送系统通知或向第三方投递由宿主决定。Rust 对应的入口为 `Kernel::{interest,set_interest,schedule_interest,contact_receipt}`。从 Rust 排期或修改授权后，调用调度器的 `wake_follow_ups()`。
+`Runtime.inbox(context)` 返回当前租户内该用户各个对话的收件箱。每个 `finding_published` 事件都标明来源对话与智能体。是否发送系统通知或向第三方投递由宿主决定。Rust 在 `Kernel` 上提供相同操作，包括 `record_interest_observation`。从 Rust 排期或修改授权后，调用调度器的 `wake_follow_ups()`。
 
 ## 复验
 

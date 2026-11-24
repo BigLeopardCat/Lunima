@@ -6,7 +6,7 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 
 ## 安装
 
-支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.3.1.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.3.2.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
 
 部署时在最终发布路径创建虚拟环境，并在该目录安装 wheel。安装器生成的启动脚本可能保存该环境中 Python 解释器的绝对路径。切换发布目录时，先在新目录创建环境、重新安装，再切换服务。任务数据库和宿主回执流水继续使用原持久化位置。
 
@@ -15,7 +15,7 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.3.1
+python -m pip install --no-index --find-links target/python-dist lunima==0.3.2
 ```
 
 ## 第一个运行时

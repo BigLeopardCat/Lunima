@@ -14,9 +14,12 @@ from lunima import (
     ContactPolicy,
     Context,
     Decision,
+    Finding,
     Grant,
     Interest,
+    LunimaError,
     NotFound,
+    Observation,
     QuietHours,
     Runtime,
     Tool,
@@ -200,4 +203,138 @@ class InitiativeContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.receipt(rt, "inflight"))["decision"], "revoked")
             self.assertFalse(
                 any(e["kind"] == "finding_published" for e in await rt.inbox(self.ctx))
+            )
+
+    async def test_host_observation_scopes_evidence_and_replays_across_restart(self):
+        calls = []
+        observation: Observation = {
+            "action": {"tool": READ.tool, "resource": READ.resource, "input": "catalog event"},
+            "output": "release 1",
+        }
+        finding = Finding(key="release-1", message="Release 1 is available.", observation=0)
+        command = dict(
+            revision=1, event_id="host-event-1", observation=observation, finding=finding
+        )
+
+        def host():
+            return Runtime(
+                **self.store,
+                model=lambda task: calls.append(task) or Decision.conclude(),
+                tools={READ.tool: Tool(lambda call: calls.append(call) or "unexpected")},
+            )
+
+        async with host() as rt:
+            await rt.set_interest(self.ctx, TOPIC, self.interest, expected_revision=0)
+            outside_grant = {
+                **observation,
+                "action": {**observation["action"], "resource": "other"},
+            }
+            with self.assertRaisesRegex(LunimaError, "outside the interest grants"):
+                await rt.record_interest_observation(
+                    self.ctx, TOPIC, **{**command, "observation": outside_grant}
+                )
+            with self.assertRaises(NotFound):
+                await rt.contact_receipt(self.ctx, TOPIC, command["event_id"])
+            first, retry = await asyncio.gather(
+                rt.record_interest_observation(self.ctx, TOPIC, **command),
+                rt.record_interest_observation(self.ctx, TOPIC, **command),
+            )
+            self.assertEqual(first, retry)
+            self.assertEqual(first["decision"], "published")
+            self.assertEqual(first["observation"], 0)
+            self.assertIsNotNone(first["decided_at_ms"])
+            self.assertIsNotNone(first["task"])
+            snapshot = await rt.task(self.ctx, first["task"]).snapshot()
+            self.assertEqual(snapshot["state"], "completed")
+            self.assertEqual(snapshot["observations"], [observation])
+            self.assertEqual(snapshot["artifact"], finding["message"])
+
+            other_subject = replace(self.ctx, subject=str(uuid4()))
+            for other in (
+                replace(self.ctx, tenant="other-tenant"),
+                other_subject,
+                replace(self.ctx, conversation="other-chat"),
+                replace(self.ctx, agent="other-agent"),
+            ):
+                with self.assertRaises(NotFound):
+                    await rt.contact_receipt(other, TOPIC, command["event_id"])
+                with self.assertRaises(NotFound):
+                    await rt.task(other, first["task"]).snapshot()
+                with self.assertRaises(Conflict):
+                    await rt.record_interest_observation(other, TOPIC, **command)
+            self.assertEqual(await rt.inbox(other_subject), [])
+            await rt.set_interest(self.ctx, TOPIC, None, expected_revision=1)
+
+        async with host() as rt:
+            self.assertEqual(
+                await rt.record_interest_observation(self.ctx, TOPIC, **command), first
+            )
+            self.assertEqual(await rt.contact_receipt(self.ctx, TOPIC, command["event_id"]), first)
+            with self.assertRaises(Conflict):
+                await rt.record_interest_observation(
+                    self.ctx, TOPIC, **{**command, "finding": {**finding, "message": "Changed."}}
+                )
+            with self.assertRaises(NotFound):
+                await rt.record_interest_observation(
+                    self.ctx, TOPIC, **{**command, "revision": 2, "event_id": "after-withdrawal"}
+                )
+            inbox = [
+                event for event in await rt.inbox(self.ctx) if event["kind"] == "finding_published"
+            ]
+            self.assertEqual(len(inbox), 1)
+            self.assertEqual(inbox[0]["task"], first["task"])
+            self.assertEqual(inbox[0]["conversation"], self.ctx.conversation)
+            self.assertEqual(inbox[0]["subject"], finding["message"])
+            events = await rt.task(self.ctx, first["task"]).events()
+            self.assertEqual(sum(e["kind"] == "finding_published" for e in events), 1)
+        self.assertEqual(calls, [])
+
+    async def test_host_observation_suppresses_duplicate_and_policy_limited_findings(self):
+        async with self.host() as rt:
+            consent = replace(self.interest, contact=ContactPolicy(minimum_interval_ms=120_000))
+            await rt.set_interest(self.ctx, TOPIC, consent, expected_revision=0)
+
+            async def record(event, output, finding=None, revision=1):
+                return await rt.record_interest_observation(
+                    self.ctx,
+                    TOPIC,
+                    revision=revision,
+                    event_id=event,
+                    observation={
+                        "action": {"tool": READ.tool, "resource": READ.resource, "input": event},
+                        "output": output,
+                    },
+                    finding=finding,
+                )
+
+            finding = Finding(key="first", message="A new release", observation=0)
+            with self.assertRaisesRegex(LunimaError, "needs evidence"):
+                await record("first", "release 1", {**finding, "observation": 1})
+            with self.assertRaises(NotFound):
+                await rt.contact_receipt(self.ctx, TOPIC, "first")
+            self.assertEqual((await record("first", "release 1", finding))["decision"], "published")
+            second = {**finding, "key": "second"}
+            duplicate = await record("duplicate", "release 1", second)
+            self.assertEqual(duplicate["decision"], "duplicate_evidence")
+            limited = await record("rate-limited", "release 2", second)
+            self.assertEqual(limited["decision"], "minimum_interval")
+            minute = int(time.time() // 60) % 1440
+            quiet = QuietHours((minute - 10) % 1440, (minute + 10) % 1440, 0)
+            await rt.set_interest(
+                self.ctx,
+                TOPIC,
+                replace(consent, contact=ContactPolicy(quiet_hours=quiet)),
+                expected_revision=1,
+            )
+            quieted = await record("quiet", "release 2", second, revision=2)
+            self.assertEqual(quieted["decision"], "quiet_hours")
+            private = await record("private", "no changes", revision=2)
+            self.assertEqual(private["decision"], "no_finding")
+            self.assertIsNone(private["observation"])
+            for receipt in (duplicate, limited, quieted, private):
+                snapshot = await rt.task(self.ctx, receipt["task"]).snapshot()
+                self.assertEqual(snapshot["state"], "completed")
+                self.assertIsNone(snapshot["artifact"])
+            self.assertEqual(
+                sum(e["kind"] == "finding_published" for e in await rt.inbox(self.ctx)), 1
             )

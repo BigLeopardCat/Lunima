@@ -28,6 +28,7 @@ from .contracts import (
     Decision,
     Event,
     ExecutionLimits,
+    Finding,
     FirstDispatchTiming,
     Grant,
     Interest,
@@ -35,6 +36,7 @@ from .contracts import (
     Model,
     ModelRateLimited,
     NotFound,
+    Observation,
     Peer,
     Reconciliation,
     RuntimeMetrics,
@@ -510,6 +512,27 @@ class Runtime:
 
     async def contact_receipt(self, ctx: Context, topic: str, event_id: str) -> ContactReceipt:
         return await self._command("contact_receipt", ctx, topic=topic, event_id=event_id)
+
+    async def record_interest_observation(
+        self,
+        ctx: Context,
+        topic: str,
+        *,
+        revision: int,
+        event_id: str,
+        observation: Observation,
+        finding: Finding | None = None,
+    ) -> ContactReceipt:
+        """Record evidence acquired by the authenticated host and evaluate a proposed finding."""
+        return await self._command(
+            "record_interest_observation",
+            ctx,
+            topic=topic,
+            revision=revision,
+            event_id=event_id,
+            observation=observation,
+            finding=finding,
+        )
 
     async def occurrence(self, ctx: Context, source: str, event_id: str) -> dict:
         return await self._command("occurrence", ctx, source=source, event_id=event_id)

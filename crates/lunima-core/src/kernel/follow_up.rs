@@ -242,17 +242,29 @@ impl Kernel {
         };
         let scope = super::initiative::scope_for_source(&ctx, &source)?;
         let tx = self.db.write(None, Some(scope.as_deref().unwrap_or(key)))?;
-        let pending = load(&tx, key)?.ok_or(CommandError::NotFound)?;
+        let state = Self::fire_occurrence(&tx, key, &ctx, &source, &event_id)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    pub(super) fn fire_occurrence(
+        tx: &super::Transaction<'_>,
+        key: &str,
+        ctx: &TaskContext,
+        source: &str,
+        event_id: &str,
+    ) -> Result<FollowUpState> {
+        let pending = load(tx, key)?.ok_or(CommandError::NotFound)?;
         if pending.state != FollowUpState::Scheduled || pending.due_at_ms > tx.unix_time_ms()? {
             return Ok(pending.state);
         }
         let command = format!("follow-up/{}", Uuid::new_v4());
         let task = insert_task(
-            &tx,
+            tx,
             &command,
             &pending.goal,
             &pending.grants,
-            Some(&ctx),
+            Some(ctx),
             TaskOptions::default(),
         )?;
         tx.execute(
@@ -271,8 +283,7 @@ impl Kernel {
         } else {
             "follow_up_fired"
         };
-        event(&tx, &task, kind, &cause.to_string())?;
-        tx.commit()?;
+        event(tx, &task, kind, &cause.to_string())?;
         Ok(FollowUpState::Fired { task })
     }
 

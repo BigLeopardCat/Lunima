@@ -4,7 +4,7 @@
 
 ## 当前能力与下一步
 
-当前可嵌入的 Alpha 版本为 Rust Core 0.4.1 和 Python SDK 0.3.1。每个任务数据库由一个调度器持有，宿主设置执行槽数，让独立任务并行运行。用户认证、工具授权和入口路由由宿主管理。SQLite 和 PostgreSQL 提供相同的控制与恢复契约。[双宿主验收与复现](host-validation.zh-CN.md) · [Python API](../sdk/python/docs/api.zh-CN.md)
+当前可嵌入的 Alpha 版本为 Rust Core 0.4.2 和 Python SDK 0.3.2。每个任务数据库由一个调度器持有，宿主设置执行槽数，让独立任务并行运行。用户认证、工具授权和入口路由由宿主管理。SQLite 和 PostgreSQL 提供相同的控制与恢复契约。[双宿主验收与复现](host-validation.zh-CN.md) · [Python API](../sdk/python/docs/api.zh-CN.md)
 
 | 能力 | 已实现的行为 | 验证入口 |
 | --- | --- | --- |

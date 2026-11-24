@@ -195,6 +195,12 @@ class Observation(TypedDict):
     output: str
 
 
+class Finding(TypedDict):
+    key: str
+    message: str
+    observation: int
+
+
 class _OperationWait(TypedDict):
     kind: Literal["prior_operation", "receipt_review"]
     operation: str
@@ -376,7 +382,7 @@ class Decision:
     def conclude(
         cls, *, finding: str | None = None, message: str = "", observation: int = 0
     ) -> Decision:
-        evidence = (
+        evidence: Finding | None = (
             None
             if finding is None
             else {"key": finding, "message": message, "observation": observation}
