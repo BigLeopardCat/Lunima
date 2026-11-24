@@ -35,6 +35,8 @@ locked = true
 include = [
     { path = "README.zh-CN.md", format = "sdist" },
     { path = "examples/**/*.py", format = "sdist" },
+    { path = "examples/web_host/README*.md", format = "sdist" },
+    { path = "examples/web_host/requirements.txt", format = "sdist" },
     { path = "tests/**/*.py", format = "sdist" },
     { path = "docs/**/*.md", format = "sdist" },
     { path = "evals/**/*.py", format = "sdist" },

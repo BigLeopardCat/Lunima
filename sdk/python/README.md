@@ -6,7 +6,7 @@ Lunima is an embeddable runtime for asynchronous agents. Your application suppli
 
 ## Installation
 
-Use Python 3.11 or later. Install a wheel for your platform in your project's virtual environment with `python -m pip install <path-to-wheel>`. Each platform wheel includes the native runtime. You can also install `lunima-0.4.1.tar.gz`. The source distribution includes the matching Core source, and pip uses Maturin to compile it locally.
+Use Python 3.11 or later. Install a wheel for your platform in your project's virtual environment with `python -m pip install <path-to-wheel>`. Each platform wheel includes the native runtime. You can also install `lunima-0.4.2.tar.gz`. The source distribution includes the matching Core source, and pip uses Maturin to compile it locally.
 
 Upgrade the Python package and its bundled executable together. Version 0.4.0 checks the native protocol at startup. Existing subject-scoped facts retain their revisions and command receipts. To verify conversation isolation, run `python -I -m unittest discover -s sdk/python/tests -p test_retrieval.py -v` from a checkout using the installed wheel. Results are printed to the terminal.
 
@@ -17,10 +17,12 @@ To build from a checkout, run the following commands at the repository root. Sou
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.4.1
+python -m pip install --no-index --find-links target/python-dist lunima==0.4.2
 ```
 
 ## Your first task
+
+For a Web backend, the runnable Starlette example uses two domain configurations with the same HTTP handlers. It covers authenticated identity, tool grants, write approval, task events and reconnect. [Start the Web host](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/examples/web_host/README.md)
 
 This example registers a text-normalization tool, grants one task access to its input resource, and returns the observed tool output. It uses a temporary SQLite database.
 
@@ -63,6 +65,12 @@ With SDK 0.4.1 installed, use `await runtime.conversations(ctx)` to list the roo
 
 ```console
 python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k conversation_directory -v
+```
+
+SDK 0.4.2 can deliver a message to a room selected by its owner. With the wheel installed, run the following command from the repository root. The terminal reports the busy-recipient, replay, source, and timestamp checks.
+
+```console
+python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k conversation_message -v
 ```
 
 ## Cited context and document retrieval

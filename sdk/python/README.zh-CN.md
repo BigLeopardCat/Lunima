@@ -6,7 +6,7 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 
 ## 安装
 
-支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.4.1.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.4.2.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
 
 部署时在最终发布路径创建虚拟环境，并在该目录安装 wheel。安装器生成的启动脚本可能保存该环境中 Python 解释器的绝对路径。切换发布目录时，先在新目录创建环境、重新安装，再切换服务。任务数据库和宿主回执流水继续使用原持久化位置。
 
@@ -17,10 +17,12 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.4.1
+python -m pip install --no-index --find-links target/python-dist lunima==0.4.2
 ```
 
 ## 第一个运行时
+
+已有 Web 后端可以先运行两个领域共用的 Starlette 宿主。示例覆盖服务端身份绑定、工具授权、写入审批、任务事件流和断线重连。[Web 宿主启动与调用](examples/web_host/README.zh-CN.md)
 
 下面的程序可以独立运行。它注册一个文本工具，授予本次任务读取指定资源的能力，再从工具回执交付结果。
 
@@ -63,6 +65,12 @@ asyncio.run(main())
 
 ```console
 python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k conversation_directory -v
+```
+
+SDK 0.4.2 支持向主人指定的会话投递原文。安装 wheel 后，从仓库根目录运行以下命令，终端会报告目标正忙、操作重放、收件来源及时间的验证结果。
+
+```console
+python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k conversation_message -v
 ```
 
 ## 带来源的上下文与文档检索

@@ -55,8 +55,11 @@ class ToolDiscovery(unittest.IsolatedAsyncioTestCase):
             raise AssertionError("Discovery called a provider")
 
         def model(task):
-            catalogs.append(ToolCatalog.from_task(task))
-            return Decision.complete("discovered")
+            catalog = ToolCatalog.from_task(task)
+            catalogs.append(catalog)
+            matches = catalog.search(task["goal"], limit=2)
+            chosen = matches[0]["id"] if matches else catalog.names(limit=1)[0]
+            return Decision.complete(catalog.describe(chosen)["id"])
 
         room = Context("fixture", str(uuid4()), "desk", "assistant")
         resource = "confidential-project-774"
@@ -70,8 +73,10 @@ class ToolDiscovery(unittest.IsolatedAsyncioTestCase):
                 tools={name: Tool(execute, definition=value) for name, value in sources.items()},
             ) as runtime:
                 grants = [Grant(name, resource) for name in (fetch, files, search)]
-                task = await runtime.submit(room, "discover", grants=[*grants, Grant(files, "b")])
-                self.assertEqual((await task.wait(timeout=10))["artifact"], "discovered")
+                task = await runtime.submit(
+                    room, "search official sites", grants=[*grants, Grant(files, "b")]
+                )
+                self.assertEqual((await task.wait(timeout=10))["artifact"], search)
                 catalog = catalogs[0]
                 for query, expected in [
                     ("search files in the open folder", files),
@@ -103,7 +108,7 @@ class ToolDiscovery(unittest.IsolatedAsyncioTestCase):
                     catalog.describe(fetch)["input_schema"], sources[fetch].input_schema
                 )
                 narrower = await runtime.submit(room, "discover again", grants=[Grant(files, "b")])
-                self.assertEqual((await narrower.wait(timeout=10))["artifact"], "discovered")
+                self.assertEqual((await narrower.wait(timeout=10))["artifact"], files)
                 self.assertIsNone(catalogs[1].describe(fetch))
                 self.assertEqual(catalogs[1].names(), [files])
                 self.assertEqual(catalogs[1].names(after=fetch), [])

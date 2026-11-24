@@ -29,6 +29,43 @@ if len(matches) == 1:
 
 没有匹配时搜索返回空列表。按标识展开可得到完整说明、精确的输入 JSON Schema、读写性质和回执含义，未知标识返回 `None`。两步都仅读取本地元数据，并省略资源标识。宿主需要执行时，通过 `Decision.call` 提交选定工具、获准资源与参数，由 Core 在派发前核对当前任务、授权和参数。
 
+## 接入 Chat Completions 模型
+
+`lunima.chat_completions.ChatCompletionsModel` 使用 Python 标准库。把服务的基础地址、模型 ID 和该服务签发的密钥交给适配器。它向指定地址下的 `/chat/completions` 发起请求。DeepSeek 官方地址可填 `https://api.deepseek.com/v1`，OpenCode Go 的 Chat Completions 地址可填 `https://opencode.ai/inference/go/openai/v1`。远端服务使用 HTTPS，回环测试可用 HTTP。
+
+```python
+import os
+
+from lunima import Runtime
+from lunima.chat_completions import ChatCompletionsModel
+
+model = ChatCompletionsModel(
+    base_url=os.environ["MODEL_BASE_URL"],
+    model=os.environ["MODEL_ID"],
+    api_key=os.environ["MODEL_API_KEY"],
+    timeout=30.0,
+)
+runtime = Runtime(
+    sqlite="tasks.db",
+    model=model,
+    tools={},
+    system_instructions="用中文回答。",
+    completion=model.accept_text,
+)
+```
+
+把注册好的 `Tool` 放进 `tools`，为工具提供 `ToolDefinition`，并在提交任务时指定 `grants`。每次规划只向模型发布当前获准的结构化工具，每个工具与资源组合有独立的函数名。宿主系统指令进入 system 消息，任务目标进入 user 消息，启用上下文策略时会附带选中的证据。后续规划能读到当前获准操作的参数和工具回执。字段校验失败时，内核会给出字段路径供模型重新提交参数。未知函数名会使任务失败。
+
+每次回调执行一次非流式请求，只接受一次函数调用或一段完整文本。适配器使用 DeepSeek 官方的非思考模式。需要回传推理状态、并行函数调用、委派或请求交付审批等决定时，可编写自己的模型回调。工具执行前的宿主审批策略仍然生效。`model.accept_text` 接受模型生成的非空答复，包括直接回答或对回执的总结。需要核验证据或产物时，传入自己的 `completion` 判据。
+
+模型回调遇到连接建立失败时抛出 `ModelNotSent`。请求发出后连接中断、HTTP 408 或 5xx 会抛出 `ModelOutcomeUnknown`，此时服务端可能已经处理请求。HTTP 429 会抛出 `ModelRateLimited`，数字形式的 `Retry-After` 秒数保留在异常文本中。适配器不自动重发或跟随重定向。每次远端规划都可能计费。
+
+安装包含适配器的 wheel 后，在仓库根目录运行下列命令。测试使用本地 HTTP 模型服务与原生调度器，终端显示逐项结果。默认使用临时 SQLite；设置 `LUNIMA_TEST_DATABASE_URL` 可在专用 PostgreSQL 测试数据库执行同一套件。
+
+```console
+python -I -m unittest discover -s sdk/python/tests -p test_chat_completions.py -v
+```
+
 ## 控制与阶段状态
 
 - `await task.snapshot()` 返回类型化的 `Snapshot`，包括当前版本、观察、交付结果和事件游标。存在计划、协作者、进展或等待原因时会包含相应字段。模型根据快照返回下一项决定。
@@ -55,8 +92,12 @@ import json
 async def deliver(call):
     message = json.loads(call.input)
     return await runtime.send_conversation_message(
-        call.context, call.task, version=call.version, operation=call.operation,
-        destination=message["destination"], text=message["text"],
+        call.context,
+        call.task,
+        version=call.version,
+        operation=call.operation,
+        destination=message["destination"],
+        text=message["text"],
     )
 ```
 

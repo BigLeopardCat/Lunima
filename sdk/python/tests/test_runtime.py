@@ -250,13 +250,14 @@ class RuntimeContract(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_timer_restarts_with_its_plan_and_releases_the_only_slot(self):
-        due = int(time.time() * 1000) + 3500
         calls = []
+        deadlines = {}
+        delay_ms = {"wait for control": 3_600_000, "pause": 3500}
 
         def model(task):
             if not task["observations"]:
                 return Decision.act(READ.tool, READ.resource, task["goal"])
-            if task["goal"] == "pause" and task["version"] == 1:
+            if task["goal"] in delay_ms and task["version"] == 1:
                 if not task.get("plan"):
                     return Decision.plan(
                         1,
@@ -271,30 +272,38 @@ class RuntimeContract(unittest.IsolatedAsyncioTestCase):
                         ],
                     )
                 if not task.get("timers"):
+                    due = int(time.time() * 1000) + delay_ms[task["goal"]]
+                    deadlines[task["id"]] = due
                     return Decision.wait_until("resume", due)
-                self.assertGreaterEqual(task["timers"][0]["elapsed_at_ms"], due)
+                self.assertGreaterEqual(task["timers"][0]["elapsed_at_ms"], deadlines[task["id"]])
             return Decision.complete(task["observations"][-1]["output"])
 
         def execute(call):
             calls.append((call.task, call.version))
             return call.input
 
-        async with self.host(execute, model=model, workers=1) as rt:
-            held, cancelled, changed = await asyncio.gather(
-                *(rt.submit(self.ctx, "pause", grants=[READ]) for _ in range(3))
+        async def park(rt, goal):
+            task = await rt.submit(self.ctx, goal, grants=[READ])
+            parked = await task.wait(states=["waiting"], timeout=10)
+            self.assertIn(
+                {"kind": "timer", "key": "resume", "due_at_ms": deadlines[task.id]},
+                parked["waiting_on"],
             )
-            for task in (held, cancelled, changed):
-                parked = await task.wait(states=["waiting"], timeout=10)
-                self.assertIn(
-                    {"kind": "timer", "key": "resume", "due_at_ms": due}, parked["waiting_on"]
-                )
+            return task
+
+        async with self.host(execute, model=model, workers=1) as rt:
+            cancelled, changed = await asyncio.gather(
+                park(rt, "wait for control"), park(rt, "wait for control")
+            )
             sibling = await rt.submit(self.ctx, "second", grants=[READ])
             self.assertEqual((await sibling.wait(timeout=10))["artifact"], "second")
             await cancelled.cancel(version=1)
             await changed.steer("new goal", version=1, replace=True)
             self.assertEqual((await changed.wait(timeout=10))["artifact"], "new goal")
+            # Start the short clock after admission and control tests, just before shutdown.
+            held = await park(rt, "pause")
             self.assertIsNone((await held.snapshot())["timers"][0]["elapsed_at_ms"])
-        await asyncio.sleep(max(0, due / 1000 - time.time()) + 0.05)
+        await asyncio.sleep(max(0, deadlines[held.id] / 1000 - time.time()) + 0.05)
         async with self.host(execute, model=model, workers=1) as rt:
             held = rt.task(self.ctx, held.id)
             result = await held.wait(timeout=10)

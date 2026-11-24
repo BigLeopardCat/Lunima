@@ -14,6 +14,10 @@ Open a scheduler owner with `async with Runtime(model=..., tools=..., sqlite=...
 
 ## Discovering tools in a model callback
 
+For a model-backed Web host, import `ChatCompletionsModel` from `lunima.chat_completions`. Construct it with the service's explicit `base_url`, `model`, `api_key` and optional `timeout`. Pass it as `Runtime(model=adapter, ...)`. Pass `completion=adapter.accept_text` only for workflows where nonempty model-authored prose is sufficient. A business workflow can supply its own receipt-based completion policy. [Runnable Web integration](../examples/web_host/README.md)
+
+The reference adapter sends one non-streaming Chat Completions request per decision. It includes authorized tool schemas, identifies each resource binding by its own function alias, and carries scoped context, tool results and field feedback into subsequent turns. It accepts one function call or a final text response. It distinguishes a connection failure before transmission, a provider rate limit and an uncertain outcome after transmission. It performs no automatic retry or redirect. The Web host can still stream durable task events. Hosts that need token deltas, multiple function calls per response or another provider protocol can replace the model callback.
+
 `ToolCatalog.from_task(task)` takes a fresh snapshot of the structured tools granted to this model callback. Search returns up to five summaries by default. Set `limit` between 1 and 20. Each summary contains the tool ID, a short description, and its effect.
 
 ```python
@@ -55,8 +59,12 @@ import json
 async def deliver(call):
     message = json.loads(call.input)
     return await runtime.send_conversation_message(
-        call.context, call.task, version=call.version, operation=call.operation,
-        destination=message["destination"], text=message["text"],
+        call.context,
+        call.task,
+        version=call.version,
+        operation=call.operation,
+        destination=message["destination"],
+        text=message["text"],
     )
 ```
 
