@@ -108,6 +108,7 @@ fn serve(
         root: root.to_path_buf(),
         receipts: root.join(chat::MODEL_RECEIPTS),
         scheduler: Default::default(),
+        room_changes: Default::default(),
     });
     let api_only = host.provider().is_some();
     if api_only {
@@ -128,6 +129,7 @@ fn serve(
         supports_memory: true,
         supports_scoped_memory: true,
         supports_workspace_actions: true,
+        supports_conversation_messages: true,
         supports_steering: true,
         pid: std::process::id(),
         workers,
@@ -263,6 +265,8 @@ fn respond(stream: &mut TcpStream, result: Result<serde_json::Value>) {
 struct ChatTurn {
     #[serde(flatten)]
     turn: ContextEntry,
+    #[serde(flatten)]
+    activity: crate::chat_history::TurnActivity,
     #[serde(skip_serializing_if = "Option::is_none")]
     model_failure: Option<chat::ModelFailure>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -418,6 +422,7 @@ fn handle(
             if host.provider().is_none() {
                 return Err("请在桌面工作区管理对话。".into());
             }
+            let _rooms = host.room_changes.lock().map_err(|_| "会话状态锁不可用。")?;
             return conversations.manage(&host.root, scheduler, &task, action);
         }
         ClientCommand::Inbox { before } => {
@@ -545,6 +550,7 @@ fn handle(
             memory_topic,
             session_memory_topic,
             workspace_actions,
+            allow_conversation_messages,
             text,
         } => {
             if host.provider().is_none() {
@@ -565,7 +571,17 @@ fn handle(
                 let task = desktop_snapshot(kernel, &anchor)?;
                 let finding =
                     task.background_check && task.state == "completed" && task.artifact.is_some();
-                if !finding && !chat::has_api_model(&task) {
+                let received_message = task.state == "completed"
+                    && task.context.as_ref().is_some_and(chat::is_chat)
+                    && kernel
+                        .history_in_context(
+                            task.context.as_ref().ok_or("缺少会话上下文。")?,
+                            &task.id,
+                            1,
+                        )?
+                        .last()
+                        .is_some_and(|turn| turn.id == task.id && turn.origin == "message");
+                if !finding && !received_message && !chat::has_api_model(&task) {
                     return Err(chat::LEGACY_TASK.into());
                 }
                 let ctx = task
@@ -665,6 +681,10 @@ fn handle(
             grants.extend(chat_attachments::grants(&host.root, &ctx, &attachment_ids)?);
             if workspace_actions && !attached && ctx.agent == "Lunima" {
                 grants.push(crate::chat_directory::grant());
+                if allow_conversation_messages {
+                    conversations.require_editable_room(&ctx.conversation)?;
+                    grants.extend(crate::chat_send::grants());
+                }
             }
             if memory_topic.len() + session_memory_topic.len() > 16 {
                 return Err("每轮最多可选择 16 个记忆话题。".into());
@@ -771,11 +791,29 @@ fn handle(
             {
                 let mut bytes = 0;
                 let transcript = crate::chat_history::Transcript::open(&host.root)?;
-                for turn in crate::chat_history::turns(kernel, ctx, &task.id, 32)?
-                    .into_iter()
-                    .rev()
+                let mut entries = crate::chat_history::turns(kernel, ctx, &task.id, 32)?;
+                // Keep the composer's controls bound to the running task while showing
+                // messages that arrived in its room after the task started.
+                if matches!(task.state.as_str(), "accepted" | "running" | "waiting")
+                    && let Some(latest) = tasks.iter().find(|row| row.context.as_ref() == Some(ctx))
+                    && latest.id != task.id
                 {
+                    let newer = kernel.history_in_context(ctx, &latest.id, 32)?;
+                    let start = newer
+                        .iter()
+                        .position(|turn| turn.id == task.id)
+                        .map_or(0, |i| i + 1);
+                    entries.extend(
+                        newer
+                            .into_iter()
+                            .skip(start)
+                            .filter(|turn| turn.origin == "message"),
+                    );
+                }
+                let mut activity = transcript.activity(&entries)?;
+                for turn in entries.into_iter().rev() {
                     let turn = ChatTurn {
+                        activity: activity.remove(&turn.id).unwrap_or_default(),
                         model_failure: if turn.origin == "user" && turn.state == "failed" {
                             chat::model_failure(&host.root, &transcript, ctx, &turn.id)?
                         } else {

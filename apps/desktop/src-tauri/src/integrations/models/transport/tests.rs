@@ -122,6 +122,85 @@ fn classifies_dns_tls_and_proxy_setup_without_exposing_the_error_chain() -> Resu
 }
 
 #[test]
+fn context_budget_changes_the_wire_request_and_persists_provider_usage() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let (provider, selection) = persisted_provider(root, listener.local_addr()?)?;
+    crate::model_context::context(root, Some("room"), Some(8192))?;
+    let messages = [
+        Message {
+            role: "system",
+            content: "保留不变的系统指令".into(),
+        },
+        Message {
+            role: "user",
+            content: "本轮已授权资料".into(),
+        },
+        Message {
+            role: "user",
+            content: "旧上下文保留原文出处。".repeat(2000),
+        },
+        Message {
+            role: "assistant",
+            content: "可以优先保留的近一轮回复".into(),
+        },
+        Message {
+            role: "user",
+            content: "当前问题里的独特原文，请保持不变。".into(),
+        },
+    ];
+    let overfull = [Message {
+        role: "user",
+        content: "当前消息".repeat(6000),
+    }];
+    assert!(
+        provider
+            .complete_turn(standalone_turn("room", &selection, &overfull, &[]), None)
+            .unwrap_err()
+            .is::<ModelUndelivered>()
+    );
+    listener.set_nonblocking(true)?;
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let server = answer_once(
+        listener,
+        concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n",
+            r#"{"choices":[{"message":{"content":"ready"}}],"usage":{"prompt_tokens":4321,"completion_tokens":17}}"#
+        ),
+    );
+    let turn = ModelTurn {
+        history: 2..4,
+        ..standalone_turn("room", &selection, &messages, &[])
+    };
+    assert_eq!(provider.complete_turn(turn, None)?, "ready");
+    let request = server.join().unwrap()?;
+    assert_eq!(request["max_tokens"], 1024);
+    assert!(request["tools"].is_array());
+    let sent = request["messages"].as_array().unwrap();
+    assert!(
+        sent[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&messages[0].content)
+    );
+    assert_eq!(sent[1]["content"], messages[1].content);
+    let excerpt = sent[2]["content"].as_str().unwrap();
+    assert!(excerpt.contains("原文节选") && excerpt.len() < messages[2].content.len());
+    assert_eq!(sent.last().unwrap()["content"], messages[4].content);
+    let usage = crate::model_context::context(root, Some("room"), None)?;
+    assert_eq!(usage.sent_window_tokens, Some(8192));
+    assert!(usage.estimated_input_tokens.unwrap() <= 8192 - 1024);
+    assert_eq!(usage.provider_input_tokens, Some(4321));
+    assert_eq!(usage.provider_output_tokens, Some(17));
+    assert_eq!(usage.compressed_messages, 1);
+    Ok(())
+}
+
+#[test]
 fn a_request_without_response_headers_times_out_without_resubmission() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;

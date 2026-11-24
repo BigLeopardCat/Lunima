@@ -1,10 +1,11 @@
-import { lazy, Suspense } from 'react'
+import { Fragment, lazy, Suspense } from 'react'
 import { BookmarkPlus } from 'lucide-react'
 import { chatRoom, labels, modelForTurn, type Snapshot, type Summary, type Turn } from './client'
 import { DeliveryCard, type Actions } from './Conversation'
 import { modelCall, review, waitingReceipts } from './conversationInput'
 import { SentAttachments } from './AttachmentList'
 import PluginReview, { type ReviewControls } from './PluginReview'
+import { ChatActions, LinkedText, timeDivider, Waiting } from './ChatActivity'
 
 const ChatMarkdown = lazy(() => import('./ChatMarkdown'))
 
@@ -21,6 +22,12 @@ interface Props {
 }
 
 export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent, saveMemory, inputChoices }: Props) {
+  let previous: number | undefined
+  const stamp = (at?: number) => {
+    const divider = timeDivider(at, previous)
+    if (at) previous = at
+    return divider
+  }
   return <div className="conversation chat-thread">{turns.map(turn => {
     const current = turn.id === task.id
     const pending = turn.state === 'running' || turn.state === 'accepted'
@@ -45,47 +52,56 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
     const receipts = current ? waitingReceipts(task).filter(p => waiting || modelCall(p.action.tool)) : []
     const approval = waiting ? review(task) : undefined
     const originalGoal = turn.original_goal ?? turn.goal
+    const inbound = turn.origin === 'message'
+    const sourceRoom = turn.source_conversation && rooms.find(r => chatRoom(r) === turn.source_conversation)
     return <section key={turn.id} className="exchange">
+      {stamp(inbound ? turn.received_at_ms : turn.origin === 'finding' ? turn.answered_at_ms : turn.sent_at_ms)}
       {turn.model_failure === 'undelivered' ? <small className="turn-origin">消息未送达模型</small> :
         turn.origin === 'finding' ? <small className="turn-origin">Lunima 的发现</small> :
         turn.origin === 'follow_up' ? <div className="peer-question"><small>Lunima 主动跟进</small><p>{originalGoal}</p></div> :
-        <div className={turn.origin === 'agent' ? 'peer-question' : 'user-message'} aria-label={turn.origin === 'agent' ? '协作请求' : '你的消息'}>
+        <div className={inbound ? 'received-message' : turn.origin === 'agent' ? 'peer-question' : 'user-message'}
+          aria-label={inbound ? '跨会话消息' : turn.origin === 'agent' ? '协作请求' : '你的消息'}>
           {turn.origin === 'agent' && <small>收到协作请求</small>}
           {turn.attachments && turn.attachments.length > 0 && <SentAttachments items={turn.attachments}/>}
-          <p className="bubble">{originalGoal}</p>
+          <p className="bubble"><LinkedText text={originalGoal} rooms={rooms} open={actions.select}/></p>
+          {inbound && (sourceRoom && actions.canOpen(sourceRoom.id)
+            ? <button type="button" className="message-source" onClick={() => actions.select(sourceRoom.id)}>来源：{sourceRoom.goal}</button>
+            : <small className="message-source">来源会话已不可用</small>)}
           {saveMemory && turn.origin === 'user' && !turn.model_failure && <button type="button" className="save-turn-memory"
             title="保存为记忆" aria-label="保存为记忆" onClick={() => saveMemory(turn)}><BookmarkPlus size={14}/></button>}
         </div>}
       {turn.earlier_questions_omitted && <p className="reply-status">部分较早的澄清记录未显示。</p>}
       {turn.earlier_statuses_omitted && <p className="reply-status">部分较早的任务状态问答未显示。</p>}
       {timeline.map(item => {
-        if (item.kind === 'question') return <div className="clarification model-reply" key={item.id} aria-label="Lunima 的问题">
+        if (item.kind === 'question') return <Fragment key={item.id}>{stamp(turn.input_times?.[item.sequence])}<div className="clarification model-reply" aria-label="Lunima 的问题">
           <Suspense fallback={<div className="plain-reply">{item.text}</div>}><ChatMarkdown text={item.text}/></Suspense>
           {current && inputChoices?.request === item.id && item.choices?.length ? <div className="input-choices" role="group" aria-label="回复选项">
             {item.choices.map(choice => <button key={choice.value} type="button" disabled={inputChoices.disabled}
               onClick={() => inputChoices.select(choice.value)}>{choice.label}</button>)}
           </div> : null}
-        </div>
-        if (item.kind === 'reply') return <div className="user-message" key={item.id + '/reply'} aria-label="你的回复">
+        </div></Fragment>
+        if (item.kind === 'reply') return <Fragment key={item.id + '/reply'}>{stamp(turn.input_times?.[item.sequence])}<div className="user-message" aria-label="你的回复">
           <p className="bubble">{item.text}</p>
-        </div>
-        if (item.kind === 'status') return <div className="task-status-exchange" key={'status/' + item.sequence}>
+        </div></Fragment>
+        if (item.kind === 'status') return <div className="task-status-exchange" key={'status/' + item.sequence}>{stamp(item.exchange.at_ms)}
           <div className="user-message" aria-label="你的状态查询"><p className="bubble">{item.exchange.question}</p></div>
           <div className="model-reply plain-reply" role="status" aria-label="任务状态回复">{item.exchange.reply}</div>
         </div>
         const receipt = item.steering
-        return <div key={receipt.version} className="user-message steering-message" aria-label={receipt.mode === 'append' ? '追加指令' : '新目标'}>
+        return <Fragment key={receipt.version}>{stamp(turn.steering_times?.[receipt.version])}<div className="user-message steering-message" aria-label={receipt.mode === 'append' ? '追加指令' : '新目标'}>
           <p className="bubble">{receipt.text}</p>
           <small role="status">{receipt.mode === 'append' ? '已追加指令' : '已采用新目标'} · 第 {receipt.version} 版
             {receipt.in_flight > 0 && ` · 接收时有 ${receipt.in_flight} 项在途动作待回执`}
             {receipt.retained_peers > 0 && ` · 保留 ${receipt.retained_peers} 项协作`}
             {receipt.withdrawn_peers > 0 && ` · 撤回 ${receipt.withdrawn_peers} 项协作`}</small>
-        </div>
+        </div></Fragment>
       })}
-      <div className="model-reply" aria-label="Lunima 的回复">
+      {!inbound && <ChatActions activity={turn.activity}/>}
+      {turn.artifact && turn.origin !== 'finding' && stamp(turn.answered_at_ms)}
+      {!inbound && <div className="model-reply" aria-label="Lunima 的回复">
         {turn.artifact ? <Suspense fallback={<div className="plain-reply">{turn.artifact}</div>}><ChatMarkdown text={turn.artifact}/></Suspense> :
           pending && current && task.progress ? <div className="plain-reply">{task.progress}</div> :
-          pending ? <p className="reply-progress" role="status" aria-label={modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}><i aria-hidden="true"/></p> :
+          pending || waitingForPeers ? <Waiting label={waitingForPeers ? '等待协作者回复' : modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}/> :
           !askingUser && !(waiting && receipts.length) && !approval && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
         {approval && <PluginReview key={approval.request} approval={approval} controls={reviewControls}/>}
         {turn.model_failure && restoreUnsent && <button className="link" type="button" onClick={() => restoreUnsent(turn)}>
@@ -113,7 +129,7 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
             {tool} 的结果待核实。{modelForTurn(turn) && `可回复「${receipts.length === 1 ? '核对原操作' : '核对操作 ' + p.operation}」。`}{p.evidence}
           </p>
         })}
-      </div>
+      </div>}
     </section>
   })}</div>
 }

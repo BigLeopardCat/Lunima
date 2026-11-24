@@ -55,6 +55,7 @@ enum Prepared {
     },
     ChooseForget(Vec<Entry>),
     Report(String),
+    Message(crate::chat_send::Prepared),
     Directory {
         before: Option<String>,
         limit: Option<usize>,
@@ -112,12 +113,27 @@ fn quoted(current: &str, quote: &str) -> bool {
     !quote.trim().is_empty() && current.contains(quote)
 }
 
+pub(crate) fn prepared_message(result: crate::chat_send::Prepared) -> Result<String> {
+    Ok(format!(
+        "{PREFIX}{}",
+        serde_json::to_string(&Prepared::Message(result))?
+    ))
+}
+
+pub(crate) fn message_intent(receipt: &str) -> Option<String> {
+    match serde_json::from_str(receipt.strip_prefix(PREFIX)?).ok()? {
+        Prepared::Message(crate::chat_send::Prepared::Recipients { intent, .. }) => intent,
+        _ => None,
+    }
+}
+
 pub(crate) fn prepare(
     reply: WorkspaceReply,
     tools: WorkspaceTools,
     planner: bool,
     task: &Snapshot,
     kernel: &mut Kernel,
+    root: &std::path::Path,
 ) -> Result<String> {
     if tools.choice {
         let (question, choices) = last_prompt(task).ok_or("缺少待确认的记忆选择。")?;
@@ -155,6 +171,30 @@ pub(crate) fn prepare(
         WorkspaceReply::Decision(raw) => raw,
     };
     let action: serde_json::Value = serde_json::from_str(&raw)?;
+    if action["action"] == "send_to_conversation" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Send {
+            action: String,
+            recipient: Option<String>,
+            text: String,
+            request: String,
+        }
+        let call: Send = serde_json::from_value(action)
+            .map_err(|_| chat::Rejected("发送消息的参数无效。".into()))?;
+        if !tools.send || call.action != "send_to_conversation" {
+            return Err(chat::Rejected("本轮未获授权发送会话消息。".into()).into());
+        }
+        let result = crate::chat_send::prepare(
+            kernel,
+            root,
+            task,
+            &call.request,
+            call.recipient.as_deref(),
+            call.text,
+        )?;
+        return prepared_message(result);
+    }
     let memory = matches!(
         action["action"].as_str(),
         Some("remember" | "suggest_memory" | "forget_memory")
@@ -394,6 +434,15 @@ pub(crate) fn resolving_choice(task: &Snapshot) -> bool {
 }
 
 pub(crate) fn display(task: Snapshot) -> Result<serde_json::Value> {
+    let recipient_prompt = task
+        .observations
+        .last()
+        .and_then(|o| o.output.strip_prefix(PREFIX))
+        .and_then(|raw| serde_json::from_str::<Prepared>(raw).ok())
+        .and_then(|p| match p {
+            Prepared::Message(send) => crate::chat_send::choices(&send),
+            _ => None,
+        });
     let prompt = last_prompt(&task);
     let mut view = serde_json::to_value(&task)?;
     if let Some((question, choices)) = prompt
@@ -421,6 +470,14 @@ pub(crate) fn display(task: Snapshot) -> Result<serde_json::Value> {
         let cancel = if saving { "不保存" } else { "取消" };
         options.push(serde_json::json!({"label":cancel,"value":cancel}));
         request["choices"] = serde_json::json!(options);
+    }
+    if let Some((question, choices)) = recipient_prompt
+        && let Some(requests) = view["input_requests"].as_array_mut()
+        && let Some(open) = requests
+            .iter_mut()
+            .find(|r| r["state"] == "pending" && r["question"] == question)
+    {
+        open["choices"] = serde_json::json!(choices);
     }
     Ok(view)
 }
@@ -464,6 +521,9 @@ pub(crate) fn next(task: &Snapshot) -> Result<Option<Decision>> {
         return Ok(None);
     };
     let prepared: Prepared = serde_json::from_str(raw)?;
+    if let Prepared::Message(send) = prepared {
+        return crate::chat_send::next(task, send).map(Some);
+    }
     if let Prepared::Directory { before, limit } = prepared {
         return chat_directory::propose(task, before, limit).map(Some);
     }

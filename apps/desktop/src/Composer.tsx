@@ -4,8 +4,11 @@ import type { ModelProfile } from './integrationClient'
 import { DraftAttachments } from './AttachmentList'
 import { clipboardImages, type Draft } from './chatAttachments'
 import ModelPicker from './ModelPicker'
+import ContextMeter from './ContextMeter'
 
 interface Props {
+  contextRoom: string | null
+  contextRevision: string
   busy: boolean
   loading: boolean
   notice: string
@@ -27,7 +30,7 @@ interface Props {
   stop?: () => void
 }
 
-export default function Composer({ busy, loading, notice, feedback, awaitingReply, reviewingAction, controlsTask, profiles, selectedModel,
+export default function Composer({ contextRoom, contextRevision, busy, loading, notice, feedback, awaitingReply, reviewingAction, controlsTask, profiles, selectedModel,
   chooseModel, configureModel, supportsAttachments, draft, onText, onAttach, onRemove, expired, onSend, stop }: Props) {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -74,6 +77,7 @@ export default function Composer({ busy, loading, notice, feedback, awaitingRepl
         }}/>
         <button className="attach-control" type="button" aria-label="添加附件" title="添加附件" disabled={loading || busy}
           onClick={() => picker.current?.click()}><Paperclip size={17}/></button>
+        <ContextMeter key={contextRoom ?? 'new-conversation'} room={contextRoom} revision={contextRevision} draft={text}/>
         <ModelPicker profiles={profiles} value={selectedModel} disabled={loading || (controlsTask && Boolean(stop || awaitingReply))} choose={chooseModel} configure={configureModel}/>
         {showStop ? <button className="send" type="button" onClick={stop} title="停止回复" aria-label="停止回复"
           disabled={busy}><Square size={13} fill="currentColor"/></button>

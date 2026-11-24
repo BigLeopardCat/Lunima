@@ -12,6 +12,9 @@ export interface SteeringReceipt {
 interface InputRequest { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null; choices?: {label: string; value: string}[] }
 export interface StatusExchange { sequence: number; version: number; at_ms: number; question: string; reply: string }
 export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[]; model_failure?: 'rejected' | 'undelivered'
+  sent_at_ms?: number; answered_at_ms?: number; received_at_ms?: number; source_conversation?: string
+  input_times?: Record<number, number>; steering_times?: Record<number, number>
+  activity?: {tool: string; status: string; count: number}[]
   input_requests?: (InputRequest & { version: number; question_sequence?: number; reply_sequence?: number })[]; earlier_questions_omitted?: boolean
   status_exchanges?: StatusExchange[]; earlier_statuses_omitted?: boolean }
 export function chatRoom(task?: Summary | null) {
@@ -58,6 +61,7 @@ export interface Workspace {
   workspace: string
   supports_scoped_memory?: boolean
   supports_workspace_actions?: boolean
+  supports_conversation_messages?: boolean
   executor_notice?: string | null
   supports_chat?: boolean
   supports_collaboration?: boolean
@@ -78,7 +82,7 @@ export type Command =
   | { Remember: { target: MemoryTarget; value: string } }
   | { Forget: { target: MemoryTarget } }
   | { ManageConversation: { task: string; action: ConversationAction } }
-  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[]; memory_topic?: string[]; session_memory_topic?: string[]; workspace_actions?: boolean } }
+  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[]; memory_topic?: string[]; session_memory_topic?: string[]; workspace_actions?: boolean; allow_conversation_messages?: boolean } }
   | { TaskStatus: { task: string; conversation: string; command_id: string; text: string } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Watch: {after: number | null} }

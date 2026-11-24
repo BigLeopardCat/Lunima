@@ -54,6 +54,11 @@ export default function ModelSettings({ profiles, apply, busy, run, notify }: {
       <div className="settings-actions"><button className="primary" disabled={busy || !base.trim() || (manual && !models.trim())}>{busy ? '正在保存…' : '保存模型服务'}</button>
         <button type="button" disabled={busy} onClick={() => done()}>取消</button></div>
     </form>
+    {current?.deepseek_web_available && <label><input type="checkbox" disabled={busy}
+      checked={Boolean(profiles.find(p => p.id === current.id)?.deepseek_web_enabled)}
+      onChange={e => { const enabled = e.target.checked; void run(async () => {
+        apply(await integrate<Connections>({ action: 'set_deepseek_web', id: current.id, enabled }))
+      }) }}/>允许工作区使用此服务搜索和读取网页（DeepSeek 按成功请求计费）</label>}
     {current && <button className="disconnect" disabled={busy} onClick={() => void run(async () => {
       apply(await integrate<Connections>({ action: 'remove_model', id: current.id })); done('已移除模型服务。')
     })}>移除模型服务</button>}

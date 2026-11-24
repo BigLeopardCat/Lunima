@@ -164,12 +164,28 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .model-reply a { color: var(--accent); text-underline-offset: 3px; }
 .plain-reply { white-space: pre-wrap; }
 .reply-progress, .reply-status { color: var(--muted); font-size: 13px; }
-.reply-progress { display: inline-flex; align-items: center; gap: 8px; }
-.reply-progress i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.reply-progress { display: inline-flex; align-items: center; gap: 4px; min-height: 18px; }
+.reply-progress i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 @media (prefers-reduced-motion: no-preference) {
-  .reply-progress i { animation: reply-pulse 1.5s ease-in-out infinite alternate; }
-  @keyframes reply-pulse { to { opacity: .3; } }
+  .reply-progress i { animation: reply-wave 1.35s ease-in-out infinite; }
+  .reply-progress i:nth-child(2) { animation-delay: 140ms; }
+  .reply-progress i:nth-child(3) { animation-delay: 280ms; }
+  @keyframes reply-wave { 0%,65%,100% { opacity: .4; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 }
+.chat-time { display: block; text-align: center; font-size: 11px; color: var(--muted); margin: 12px 0 22px; font-variant-numeric: tabular-nums; }
+.received-message { margin: 0 0 14px; }
+.received-message .bubble { margin: 0; }
+.message-source { display: block; margin-top: 5px; padding: 0; color: var(--muted); font-size: 12px; }
+button.message-source:hover, .chat-reference:hover { text-decoration: underline; }
+.chat-reference { display: inline; font: inherit; padding: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.history-copy-notice { font-size: 12px; color: var(--muted); margin: 5px 12px; }
+.chat-actions { color: var(--muted); margin: 4px 0 8px; font-size: 12px; }
+.chat-actions summary { display: flex; gap: 4px; align-items: center; width: fit-content; cursor: pointer; list-style: none; }
+.chat-actions summary::-webkit-details-marker { display: none; }
+.chat-actions[open] summary svg { transform: rotate(90deg); }
+.chat-actions ol { list-style: none; border-left: 1px solid var(--line); padding: 0 0 0 14px; margin: 8px 0 12px 6px; }
+.chat-actions li { display: flex; align-items: baseline; gap: 14px; padding: 3px 0; }
+.chat-actions small { font-size: 11px; }
 .thread { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 :is(.thread, nav, .document article, .palette-results, textarea)::-webkit-scrollbar { width: 6px; height: 6px; }
 :is(.thread, nav, .document article, .palette-results, textarea)::-webkit-scrollbar-track { background: transparent; }
@@ -219,6 +235,24 @@ textarea { width: 100%; resize: none; border: 0; padding: 2px 2px 0; background:
 textarea:focus { outline: none; }
 textarea::placeholder { color: var(--muted); }
 .composer-actions { display: flex; gap: 7px; align-items: center; min-width: 0; margin-top: 7px; }
+.context-meter { margin-left: auto; position: relative; flex: none; }
+.composer-actions .context-meter + :is(.model-picker,.model-trigger) { margin-left: 0; }
+.context-ring { display: grid; place-items: center; width: 26px; height: 27px; padding: 0; color: var(--muted); border-radius: 6px; }
+.context-ring svg { transform: rotate(-90deg); fill: none; stroke-width: 2.5; }
+.ring-track { stroke: currentColor; opacity: .35; }
+.ring-value { stroke: currentColor; }
+.context-ring.low { color: #439879; }
+.context-ring.medium { color: #c39b36; }
+.context-ring.high { color: #de833a; }
+.context-ring.critical { color: #dc585c; }
+.context-tip, .context-options { position: absolute; z-index: 8; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(225px, 65vw); padding: 9px 14px; border-radius: 11px; box-shadow: 0 5px 18px #0002; }
+.context-tip { display: none; pointer-events: none; text-align: center; background: #2d2d2d; color: #f5f5f5; font-size: 12px; line-height: 1.65; }
+.context-tip strong { font-weight: 550; }
+.context-tip span, .context-tip small { display: block; }
+.context-meter:not(.editing):is(:hover,:focus-within) .context-tip { display: block; }
+.context-options { display: grid; gap: 6px; background: var(--surface); border: 1px solid var(--line); font-size: 13px; }
+.context-options label { display: flex; gap: 12px; align-items: center; }
+.context-options small { color: var(--muted); }
 .attach-control { display: grid; place-items: center; width: 31px; height: 32px; flex: none; padding: 0;
   color: var(--muted); background: transparent; border: 0; }
 .attachment-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; list-style: none; }

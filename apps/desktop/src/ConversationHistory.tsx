@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, ArchiveRestore, ArrowLeft, Ellipsis, MessageSquare, Pin, PinOff, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, Ellipsis, Link, MessageSquare, Pin, PinOff, Trash2 } from 'lucide-react'
 import { chatRoom, conversationKey, title, type ConversationAction, type ConversationIndex, type Summary } from './client'
 import Modal from './Modal'
 
@@ -21,6 +21,7 @@ export default function ConversationHistory({ rooms, index, selected, disabled, 
   const [menu, setMenu] = useState<Menu | null>(null)
   const [deleting, setDeleting] = useState<Summary | null>(null)
   const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
   const pending = useRef(false)
   const popup = useRef<HTMLDivElement>(null)
@@ -29,6 +30,12 @@ export default function ConversationHistory({ rooms, index, selected, disabled, 
   const saved = rooms.filter(row => index?.[conversationKey(row)]?.archived)
   const pinned = active.filter(row => index?.[conversationKey(row)]?.pinned)
   const recent = active.filter(row => !index?.[conversationKey(row)]?.pinned)
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 2500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
 
   useLayoutEffect(() => {
     if (!menu || !popup.current) return
@@ -58,6 +65,7 @@ export default function ConversationHistory({ rooms, index, selected, disabled, 
   function showMenu(row: Summary, trigger: HTMLButtonElement, x?: number, y?: number) {
     if (disabled || pending.current || !index) return
     const bounds = trigger.getBoundingClientRect()
+    setCopied(false)
     setError('')
     setMenu({ row, trigger, x: x ?? bounds.left, y: y ?? bounds.bottom + 3 })
   }
@@ -82,6 +90,16 @@ export default function ConversationHistory({ rooms, index, selected, disabled, 
     closeMenu()
     if (action === 'delete') setDeleting(row)
     else void apply(row, action)
+  }
+  async function copyLink() {
+    if (!menu) return
+    const room = chatRoom(menu.row)
+    if (!room) return
+    closeMenu()
+    try {
+      await navigator.clipboard.writeText('lunima://conversation/' + encodeURIComponent(room))
+      setCopied(true)
+    } catch { setError('无法写入剪贴板，请重新复制。') }
   }
   function renderRow(row: Summary) {
     const key = conversationKey(row)
@@ -125,6 +143,7 @@ export default function ConversationHistory({ rooms, index, selected, disabled, 
       {!archive && saved.length > 0 && <small>{saved.length}</small>}
     </button>}
     {error && !deleting && <p className="history-error" role="alert">{error}</p>}
+    {copied && <p className="history-copy-notice" role="status">已复制会话链接</p>}
     {menu && createPortal(<div ref={popup} className="history-menu" role="menu" aria-label="会话操作"
       onBlur={e => { if (e.relatedTarget && e.relatedTarget !== menu.trigger && !e.currentTarget.contains(e.relatedTarget)) setMenu(null) }}
       onKeyDown={e => {
@@ -140,6 +159,7 @@ export default function ConversationHistory({ rooms, index, selected, disabled, 
       }}>
       {!flags?.archived && <button type="button" role="menuitem" onClick={() => act(flags?.pinned ? 'unpin' : 'pin')}>
         {flags?.pinned ? <PinOff size={15}/> : <Pin size={15}/>} {flags?.pinned ? '取消置顶' : '置顶'}</button>}
+      {!flags?.archived && chatRoom(menu.row) && menu.row.context?.agent === 'Lunima' && <button type="button" role="menuitem" onClick={() => void copyLink()}><Link size={15}/> 复制会话链接</button>}
       <button type="button" role="menuitem" onClick={() => act(flags?.archived ? 'restore' : 'archive')}>
         {flags?.archived ? <ArchiveRestore size={15}/> : <Archive size={15}/>} {flags?.archived ? '取消归档' : '归档'}</button>
       <button type="button" role="menuitem" className="delete-action" onClick={() => act('delete')}><Trash2 size={15}/> 删除</button>

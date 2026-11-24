@@ -32,7 +32,7 @@ const DOCX: &str = concat!(
 );
 const FILE_TEXT: &str = "fn marker() {}\n// 附件独有内容";
 
-struct Worker(Child);
+pub(super) struct Worker(Child);
 
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -42,7 +42,7 @@ impl Drop for Worker {
 }
 
 impl Worker {
-    fn start(root: &Path) -> Result<Self> {
+    pub(super) fn start(root: &Path) -> Result<Self> {
         let mut worker = Self(
             Command::new(std::env::current_exe()?)
                 .args([
@@ -78,6 +78,14 @@ fn executor_fixture() -> Result<()> {
 }
 
 pub(super) fn read_request(stream: &mut TcpStream) -> Result<Value> {
+    read_authenticated_request(stream, None)
+}
+
+pub(super) fn read_authenticated_request(
+    stream: &mut TcpStream,
+    token: Option<&str>,
+) -> Result<Value> {
+    let mut authenticated = token.is_none();
     stream.set_read_timeout(Some(Duration::from_secs(4)))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -93,12 +101,25 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Result<Value> {
             break;
         }
         if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("authorization")
+            && token.is_some_and(|t| value.trim().strip_prefix("Bearer ") == Some(t))
+        {
+            authenticated = true;
+        }
+        if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-length")
         {
             length = Some(value.trim().parse()?);
         }
     }
-    let mut body = vec![0; length.ok_or("request is missing a Content-Length header")?];
+    if !authenticated {
+        return Err("broker authorization failed".into());
+    }
+    let length = length.ok_or("request is missing a Content-Length header")?;
+    if length > 4 * 1024 * 1024 {
+        return Err("fixture request exceeds size limit".into());
+    }
+    let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     Ok(serde_json::from_slice(&body)?)
 }
@@ -286,6 +307,7 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
                 memory_topic: Vec::new(),
                 session_memory_topic: Vec::new(),
                 workspace_actions: false,
+                allow_conversation_messages: false,
                 allow_follow_up: false,
                 text: text.into(),
                 attachment_ids,

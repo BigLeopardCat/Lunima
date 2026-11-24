@@ -26,6 +26,8 @@ mod attachment_test;
 #[cfg(all(test, windows))]
 mod bfcl_eval;
 #[cfg(all(test, windows))]
+mod conversation_eval;
+#[cfg(all(test, windows))]
 pub(super) mod eval;
 #[cfg(all(test, windows))]
 mod evidence_eval;
@@ -36,6 +38,7 @@ mod pressure_eval;
 #[cfg(all(test, windows))]
 mod tau_eval;
 mod transport;
+pub(crate) mod web_tools;
 
 #[derive(Serialize, Deserialize)]
 struct Profile {
@@ -161,9 +164,12 @@ pub(super) fn save(
 
 pub(super) fn summaries(vault: &Vault) -> Result<Vec<Value>> {
     let mut profiles = Vec::new();
+    let enabled = web_tools::selected(vault)?;
     for id in vault.model_ids()? {
         if let Some((_, p)) = vault.load::<Profile>(&storage_key(&id)?)? {
-            profiles.push(json!({"id":id, "name":p.name, "base_url":p.base_url, "models":p.models, "has_key":!p.key.is_empty()}));
+            let available = web_tools::official(&p.base_url) && !p.key.is_empty();
+            profiles.push(json!({"id":id, "name":p.name, "base_url":p.base_url, "models":p.models, "has_key":!p.key.is_empty(),
+                "deepseek_web_available":available, "deepseek_web_enabled":available && enabled.as_deref()==Some(&id)}));
         }
     }
     Ok(profiles)
@@ -305,11 +311,19 @@ fn standalone_turn<'a>(
         selection,
         messages,
         attachments,
+        history: 0..0,
+        history_limited: false,
         before_retry: &|| Ok(()),
     }
 }
 
 impl ChatProvider for Provider {
+    fn history_byte_limit(&self, conversation: &str) -> Result<Option<usize>> {
+        Ok(Some(
+            (crate::model_context::window(&self.root, conversation)? * 4).max(96_000),
+        ))
+    }
+
     fn complete_isolated_turn(&self, turn: ModelTurn<'_>) -> Result<String> {
         (turn.before_retry)()?;
         self.reply(turn, None, false)
@@ -502,6 +516,18 @@ struct Completion<'a> {
     tools: Option<[Value; 1]>,
 }
 
+#[derive(Serialize)]
+struct CompletionRequest<'a, 'b> {
+    #[serde(flatten)]
+    payload: &'a Completion<'b>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<Value>,
+}
+
 const DECISION_TOOL: &str = "lunima_decide";
 const INVALID_DECISION: &str = r#"{"action":null}"#;
 const MAX_REPLY_BYTES: usize = 64_000;
@@ -558,6 +584,15 @@ fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
             properties["text"] = json!({"type":"string","description":"Answer the user's main question before proposing a useful memory."});
         }
     }
+    if tools.send {
+        properties["action"]["enum"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("send_to_conversation"));
+        properties["recipient"] = json!({"type":"string","description":"Verbatim recipient name or conversation link in the current owner's message. Omit if unspecified."});
+        properties["request"] = json!({"type":"string","description":"For send_to_conversation copy the complete current owner instruction. For an explicit memory change, quote the current owner's instruction that authorizes it."});
+        properties["text"] = json!({"type":"string","description":"For send_to_conversation use only the outgoing message body. For other actions use the corresponding answer, question or suggestion."});
+    }
     if tools.directory {
         properties["action"]["enum"]
             .as_array_mut()
@@ -578,7 +613,10 @@ struct CompletionPolicy<'a> {
     planner: bool,
     has_attachments: bool,
     before_retry: &'a dyn Fn() -> Result<()>,
+    context: Option<(context_budget::Budget, bool)>,
 }
+
+mod context_budget;
 impl Provider {
     fn reply(
         &self,
@@ -604,6 +642,8 @@ impl Provider {
             selection,
             messages,
             attachments,
+            history,
+            history_limited,
             before_retry,
         } = turn;
         let vault = Vault::open(&self.root)?;
@@ -633,12 +673,14 @@ impl Provider {
         let instructions =
             super::agent::reply_instructions(&vault, external_source, external_revision, planner)?;
         // Preserve the provider's single leading system message and the original file indices.
+        let inserted;
         if let Some(WireMessage {
             role: "system",
             content: Content::Text(existing),
         }) = payload.messages.first_mut()
         {
             *existing = format!("{instructions}\n\n{existing}").into();
+            inserted = 0;
         } else {
             payload.messages.insert(
                 0,
@@ -647,7 +689,26 @@ impl Provider {
                     content: Content::Text(instructions),
                 },
             );
+            inserted = 1;
         }
+        let context = if external_source.is_none() {
+            let attached_indices: Vec<_> = attachments
+                .iter()
+                .map(|entry| entry.index + inserted)
+                .collect();
+            Some((
+                context_budget::fit(
+                    &self.root,
+                    conversation,
+                    &mut payload,
+                    (history.start + inserted)..(history.end + inserted),
+                    &attached_indices,
+                )?,
+                history_limited,
+            ))
+        } else {
+            None
+        };
         self.post_completion(
             &profile,
             conversation,
@@ -657,6 +718,7 @@ impl Provider {
                 planner,
                 has_attachments: !attachments.is_empty(),
                 before_retry,
+                context,
             },
         )
     }
@@ -680,6 +742,7 @@ impl Provider {
                 planner,
                 has_attachments,
                 before_retry: &|| Ok(()),
+                context: None,
             },
         )
         .map(WorkspaceReply::into_text)
@@ -697,6 +760,7 @@ impl Provider {
             planner,
             has_attachments,
             before_retry,
+            context,
         } = policy;
         let action = if planner { "model.plan" } else { "model.reply" };
         let transport = |level, status| {
@@ -708,6 +772,19 @@ impl Provider {
         let deadline = requested_at + transport::REQUEST_TIMEOUT;
         let mut retried_connection = false;
         let mut reached_http = false;
+        let mut stream_usage = context.is_some();
+        let mut completion_tokens = false;
+        let usage_id = context.as_ref().and_then(|(budget, limited)| {
+            crate::model_context::begin(
+                &self.root,
+                conversation,
+                budget.window,
+                budget.input,
+                budget.compressed,
+                *limited,
+            )
+            .ok()
+        });
         let response = loop {
             let started = Instant::now();
             let remaining = deadline.checked_duration_since(started).ok_or_else(|| {
@@ -716,6 +793,16 @@ impl Provider {
                     transport::REQUEST_TIMEOUT.as_secs()
                 )
             })?;
+            let max = context
+                .as_ref()
+                .map(|(budget, _)| crate::model_context::reserve(budget.window));
+            let wire = CompletionRequest {
+                payload: &payload,
+                max_tokens: max.filter(|_| !completion_tokens),
+                max_completion_tokens: max.filter(|_| completion_tokens),
+                stream_options: (stream_usage && payload.stream)
+                    .then(|| json!({"include_usage":true})),
+            };
             let result = profile
                 .request(
                     &self.http,
@@ -723,7 +810,7 @@ impl Provider {
                     "chat/completions",
                     Some(conversation),
                 )?
-                .json(&payload)
+                .json(&wire)
                 .timeout(remaining)
                 .send();
             let response = match result {
@@ -782,6 +869,46 @@ impl Provider {
                 return Err(ModelRateLimited(reason).into());
             }
             if let Ok(body) = json_body(response) {
+                if context.is_some() && matches!(status.as_u16(), 400 | 422) {
+                    let rejected = body["error"]["param"].as_str().unwrap_or_default();
+                    let detail = body["error"]["message"]
+                        .as_str()
+                        .or(body["message"].as_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let unsupported = [
+                        "unsupported",
+                        "not supported",
+                        "unknown field",
+                        "unexpected",
+                        "not allowed",
+                    ]
+                    .iter()
+                    .any(|term| detail.contains(term));
+                    if stream_usage
+                        && payload.stream
+                        && (rejected.starts_with("stream_options")
+                            || (unsupported && detail.contains("stream_options")))
+                    {
+                        stream_usage = false;
+                        before_retry()?;
+                        continue;
+                    }
+                    if !completion_tokens
+                        && (rejected == "max_tokens"
+                            || (unsupported
+                                && detail.contains("max_tokens")
+                                && detail.contains("max_completion_tokens")))
+                    {
+                        completion_tokens = true;
+                        before_retry()?;
+                        continue;
+                    }
+                    if body["error"]["code"] == "context_length_exceeded" {
+                        reason
+                            .push_str("。模型服务报告上下文超限，请调小上下文窗口或缩短本轮输入。");
+                    }
+                }
                 if payload.tools.is_some()
                     && matches!(status.as_u16(), 400 | 422)
                     && tool_options_rejected(&body)
@@ -824,6 +951,12 @@ impl Provider {
                 Err(reason.into())
             };
         };
+        let mut usage = crate::model_context::Usage::default();
+        let persist_usage = |usage: &crate::model_context::Usage| {
+            if let Some(id) = usage_id.as_deref() {
+                let _ = crate::model_context::finish(&self.root, conversation, id, usage);
+            }
+        };
         if response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -834,12 +967,19 @@ impl Provider {
                     .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/event-stream"))
             })
         {
-            return read_stream(response, progress, planner, payload.tools.is_some()).map_err(
-                |_| {
-                    diag::record(&self.root, transport(Level::Warn, Status::Partial));
-                    "模型流式回复不完整，请在模型服务端核实此次请求。".into()
-                },
-            );
+            let result = read_stream(
+                response,
+                progress,
+                planner,
+                payload.tools.is_some(),
+                &mut usage,
+            )
+            .map_err(|_| {
+                diag::record(&self.root, transport(Level::Warn, Status::Partial));
+                "模型流式回复不完整，请在模型服务端核实此次请求。".into()
+            });
+            persist_usage(&usage);
+            return result;
         }
         let json = json_body(response).map_err(|error| {
             let (status, message) = if error.is::<std::io::Error>() {
@@ -853,6 +993,8 @@ impl Provider {
             diag::record(&self.root, transport(Level::Warn, status));
             message
         })?;
+        usage.observe(&json);
+        persist_usage(&usage);
         read_message(
             &json["choices"][0]["message"],
             planner,
@@ -1040,7 +1182,14 @@ fn answer_preview(raw: &str) -> Option<String> {
 
 #[cfg(all(test, windows))]
 fn stream_reply(input: impl Read, progress: Option<Progress<'_>>, planner: bool) -> Result<String> {
-    read_stream(input, progress, planner, planner).map(WorkspaceReply::into_text)
+    read_stream(
+        input,
+        progress,
+        planner,
+        planner,
+        &mut crate::model_context::Usage::default(),
+    )
+    .map(WorkspaceReply::into_text)
 }
 
 fn read_stream(
@@ -1048,6 +1197,7 @@ fn read_stream(
     mut progress: Option<Progress<'_>>,
     planner: bool,
     allow_tools: bool,
+    usage: &mut crate::model_context::Usage,
 ) -> Result<WorkspaceReply> {
     use std::io::{BufRead, BufReader};
     let mut reader = BufReader::new(input.take(4 * 1024 * 1024));
@@ -1067,6 +1217,7 @@ fn read_stream(
                 break;
             }
             let chunk: Value = serde_json::from_str(&event)?;
+            usage.observe(&chunk);
             if chunk.get("error").is_some() {
                 return Err("模型在流式响应期间报告错误。".into());
             }
@@ -1140,6 +1291,21 @@ fn read_stream(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_usage_is_read_from_a_streams_final_usage_frame() -> Result<()> {
+        let events = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":51,\"completion_tokens\":7}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut usage = crate::model_context::Usage::default();
+        let reply = read_stream(events.as_bytes(), None, false, false, &mut usage)?;
+        assert_eq!(reply.into_text(), "ready");
+        assert_eq!(usage.input, Some(51));
+        assert_eq!(usage.output, Some(7));
+        Ok(())
+    }
 
     #[test]
     fn streamed_plans_publish_only_the_answer_text() -> Result<()> {

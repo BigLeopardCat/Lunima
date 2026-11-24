@@ -26,6 +26,7 @@ INSERT OR IGNORE INTO retiring SELECT c.task FROM task_context c
     WHERE c.tenant='lunima-desktop.external.erased' AND c.subject='history'
     AND EXISTS (SELECT 1 FROM desktop_erased_tasks e WHERE e.task=c.task);
 DELETE FROM agent_requests WHERE parent IN retiring AND child IN retiring;
+DELETE FROM conversation_messages WHERE source_task IN retiring AND turn IN retiring;
 DELETE FROM deliveries WHERE task IN retiring AND (executor IS NULL OR executor IN retiring);
 
 DELETE FROM inbox_events WHERE task IN erasing;
@@ -54,7 +55,8 @@ DELETE FROM kept_erased;
 INSERT INTO kept_erased SELECT task FROM retiring
     WHERE task IN (SELECT source_task FROM agent_memories
                UNION SELECT parent FROM agent_requests UNION SELECT child FROM agent_requests
-               UNION SELECT task FROM deliveries UNION SELECT executor FROM deliveries);
+               UNION SELECT task FROM deliveries UNION SELECT executor FROM deliveries
+               UNION SELECT source_task FROM conversation_messages UNION SELECT turn FROM conversation_messages);
 -- Core foreign keys preserve the provenance of explicitly saved memory and shared receipts.
 -- Retained rows leave all user-visible contexts and lose their original submit command.
 UPDATE tasks SET command='erased/'||id, submission='', goal='', grants='[]', observations='[]',

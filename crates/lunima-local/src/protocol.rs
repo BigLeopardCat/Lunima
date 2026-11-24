@@ -116,6 +116,10 @@ pub enum ClientCommand {
         #[arg(long)]
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         workspace_actions: bool,
+        /// Let the owner direct a message to another visible workspace conversation.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_conversation_messages: bool,
         text: String,
     },
     /// Save or correct a user-confirmed preference with its source message.
@@ -350,6 +354,8 @@ pub struct Endpoint {
     #[serde(default)]
     pub supports_workspace_actions: bool,
     #[serde(default)]
+    pub supports_conversation_messages: bool,
+    #[serde(default)]
     pub supports_steering: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -407,6 +413,17 @@ pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
 }
 
 fn call_endpoint(endpoint: Endpoint, command: ClientCommand) -> Result<serde_json::Value> {
+    if !endpoint.supports_conversation_messages
+        && matches!(
+            &command,
+            ClientCommand::Chat {
+                allow_conversation_messages: true,
+                ..
+            }
+        )
+    {
+        return Err("请重启新版 Lunima 执行器，再发送会话消息。".into());
+    }
     if !endpoint.supports_workspace_actions
         && matches!(
             &command,

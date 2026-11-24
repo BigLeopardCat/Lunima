@@ -224,6 +224,7 @@ mod tests {
             root: root.clone(),
             receipts: root.join("model-receipts.sqlite"),
             scheduler: Default::default(),
+            room_changes: Default::default(),
         });
         let runtime = Runtime::start(&database, host.clone(), host.clone(), 2)?;
         let scheduler = runtime.handle();

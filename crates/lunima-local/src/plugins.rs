@@ -33,6 +33,10 @@ pub trait WorkspacePlugin: Send + Sync {
     /// Report an opaque, non-secret revision that changes when an installation or its grants change.
     fn active_revision(&self) -> Result<Option<String>>;
     fn operations(&self) -> Vec<&'static str>;
+    /// Omit write capabilities entirely for providers offering only reads.
+    fn read_only(&self) -> bool {
+        false
+    }
     /// Common reads whose static descriptions help the model act in its first decision.
     /// Descriptions are subject to a shared context budget and must contain no account data.
     fn preloaded_reads(&self) -> &'static [&'static str] {
@@ -73,6 +77,10 @@ pub trait WorkspacePlugin: Send + Sync {
         Ok(Reconciliation::Unknown(
             "插件尚未取得平台回执，请核实原操作。".into(),
         ))
+    }
+    /// A read can incur a provider charge even if the caller lost its result.
+    fn reconcile_read(&self, _operation: &str) -> Reconciliation {
+        Reconciliation::SafeToRetry
     }
 }
 
@@ -146,7 +154,12 @@ pub(crate) fn grant_enabled(
                 plugin: plugin.id().into(),
                 revision,
             })?;
-            for tool in [READ, WRITE, PREAUTHORIZED_WRITE] {
+            let tools: &[&str] = if plugin.read_only() {
+                &[READ]
+            } else {
+                &[READ, WRITE, PREAUTHORIZED_WRITE]
+            };
+            for &tool in tools {
                 enabled.push(Grant {
                     tool: tool.into(),
                     resource: resource.clone(),
@@ -154,7 +167,7 @@ pub(crate) fn grant_enabled(
             }
         }
     }
-    if !enabled.is_empty() {
+    if enabled.iter().any(|grant| grant.tool == WRITE) {
         let mut policy = kernel.approval_policy(ctx)?;
         let rule = ApprovalRule {
             tool: WRITE.into(),
@@ -164,8 +177,8 @@ pub(crate) fn grant_enabled(
             policy.rules.push(rule);
             kernel.set_approval_policy(ctx, &policy.rules, policy.revision)?;
         }
-        grants.extend(enabled);
     }
+    grants.extend(enabled);
     Ok(())
 }
 
@@ -358,6 +371,12 @@ pub(crate) fn reconcile(
     if action.tool == READ {
         return Ok(if input.public_draft {
             Reconciliation::Unknown("尚未取得草稿模型的回执，请核对服务商调用记录。".into())
+        } else if input.arguments.is_some() {
+            plugins
+                .installed(&binding.plugin)
+                .map_or(Reconciliation::SafeToRetry, |plugin| {
+                    plugin.reconcile_read(&input.operation)
+                })
         } else {
             Reconciliation::SafeToRetry
         });

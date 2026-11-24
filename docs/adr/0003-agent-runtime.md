@@ -35,6 +35,8 @@ The scheduler reserves slots by task and goal version. If the host marks model i
 
 The owner can name another room, paste its conversation link, or leave the destination to a follow-up choice. The local host resolves the recipient within the current workspace, subject and agent. A link on its own looks up the visible title. A send needs a separate per-turn grant, a current owner-authored instruction and the outgoing text. The host binds a clear direct request to one matching recipient. When the destination or wording needs confirmation, the task retains the proposed text and candidate IDs and waits for the owner's choice. The executor checks both rooms again at dispatch, under the same lock used to archive or delete rooms.
 
+An owner can ask for a greeting and supply the recipient link in the next turn, or give the link first and then ask for a greeting. The desktop host reads the adjacent owner requests in the sending room and supplies a neutral greeting. A read-only owner turn can supply an address. The sending turn needs its own grant. Conflicting recent links require a recipient choice. The original picker and a later continuation share the same greeting intent. At dispatch, the host checks for a committed receipt on that intent before sending.
+
 Core binds the delivery to the original operation ID, task and goal version. The destination receives a completed message turn with the original text, source conversation and receive time. It has no tool grants and does not start a model. A replay uses the same receipt. Receipt lookup leaves the recipient history intact. The receiving conversation can refer to the text in a later owner-authored turn.
 
 ## When proactive work produces a user message

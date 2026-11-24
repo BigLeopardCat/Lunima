@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod integrations;
+mod model_context;
 mod notifications;
 mod release_info;
 mod source_folders;
@@ -110,6 +111,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             "supports_steering": endpoint.api_models_only && endpoint.supports_steering,
             "supports_task_status": endpoint.api_models_only && endpoint.supports_task_status,
             "supports_scoped_memory": endpoint.api_models_only && endpoint.supports_scoped_memory,
+            "supports_conversation_messages": endpoint.api_models_only && endpoint.supports_conversation_messages,
             "supports_workspace_actions": endpoint.api_models_only && endpoint.supports_workspace_actions,
             "supports_conversation_management": endpoint.api_models_only && endpoint.supports_conversation_management,
         }))
@@ -133,6 +135,21 @@ async fn diagnostics(
         .await
         .map_err(|_| "无法读取本地诊断日志。".to_owned())?
         .map_err(|_| "无法读取本地诊断日志，请检查筛选条件和工作区权限。".to_owned())
+}
+
+#[tauri::command]
+async fn model_context(
+    desktop: tauri::State<'_, Desktop>,
+    conversation: Option<String>,
+    window_tokens: Option<usize>,
+) -> std::result::Result<model_context::Context, String> {
+    let root = desktop.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        model_context::context(&root, conversation.as_deref(), window_tokens)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -239,6 +256,9 @@ fn run() -> Result<()> {
         let root = options.workspace.as_deref().unwrap();
         notifications::start_worker(root.to_path_buf());
         let plugins: Vec<Arc<dyn lunima_local::plugins::WorkspacePlugin>> = vec![
+            Arc::new(integrations::models::web_tools::WebTools::new(
+                root.to_path_buf(),
+            )),
             #[cfg(feature = "qq-plugin")]
             Arc::new(integrations::qq::actions::QqOperations::new(
                 root.to_path_buf(),
@@ -309,6 +329,7 @@ fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             connect,
             diagnostics,
+            model_context,
             release_info::desktop_release_info,
             request,
             stage_chat_attachment,

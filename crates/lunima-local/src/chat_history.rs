@@ -2,6 +2,7 @@ use crate::team;
 use lunima_core::{ContextEntry, InputRequest, Kernel, Observation, Result, TaskContext};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Serialize)]
@@ -17,6 +18,27 @@ pub(crate) struct Clarification {
 
 pub(crate) struct Transcript(Connection);
 
+#[derive(Default, Serialize)]
+pub(crate) struct TurnActivity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answered_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    input_times: HashMap<i64, i64>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    steering_times: HashMap<i64, i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    activity: Vec<TranscriptAction>,
+}
+
+#[derive(Serialize)]
+struct TranscriptAction {
+    tool: String,
+    status: String,
+    count: usize,
+}
+
 #[derive(Serialize)]
 pub(crate) struct TranscriptPage {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -26,6 +48,64 @@ pub(crate) struct TranscriptPage {
 }
 
 impl Transcript {
+    /// Read display metadata for the already-authorized page. Never send action payloads
+    /// or tool output to the renderer as part of the activity disclosure.
+    pub fn activity(&self, turns: &[ContextEntry]) -> Result<HashMap<String, TurnActivity>> {
+        let ids = serde_json::to_string(&turns.iter().map(|t| &t.id).collect::<Vec<_>>())?;
+        let mut result = HashMap::<String, TurnActivity>::new();
+        let mut times = self.0.prepare_cached(
+            "SELECT task,kind,sequence,goal_version,occurred_at_ms FROM events
+             WHERE task IN (SELECT value FROM json_each(?1)) AND occurred_at_ms IS NOT NULL
+             AND kind IN ('accepted','completed','finding_published','input_requested','input_replied','steered')
+             ORDER BY task,sequence",
+        )?;
+        let mut rows = times.query([&ids])?;
+        while let Some(r) = rows.next()? {
+            let turn = result.entry(r.get(0)?).or_default();
+            let time = r.get(4)?;
+            match r.get::<_, String>(1)?.as_str() {
+                "accepted" => turn.sent_at_ms = Some(time),
+                "completed" | "finding_published" => turn.answered_at_ms = Some(time),
+                "steered" => {
+                    if let Some(v) = r.get::<_, Option<i64>>(3)? {
+                        turn.steering_times.insert(v, time);
+                    }
+                }
+                _ => {
+                    turn.input_times.insert(r.get(2)?, time);
+                }
+            }
+        }
+        let mut actions = self.0.prepare_cached(
+            "SELECT a.task,json_extract(a.action,'$.tool'),
+               CASE WHEN a.output IS NOT NULL THEN 'observed'
+                    WHEN EXISTS(SELECT 1 FROM receipt_reviews r WHERE r.operation=a.operation) THEN 'unconfirmed'
+                    WHEN t.state='failed' THEN 'failed'
+                    WHEN a.version<>t.version OR t.state IN ('cancelled','completed') THEN 'ended'
+                    ELSE 'running' END
+             FROM actions a JOIN tasks t ON t.id=a.task
+             WHERE a.task IN (SELECT value FROM json_each(?1)) ORDER BY a.task,a.rowid",
+        )?;
+        let mut rows = actions.query([&ids])?;
+        while let Some(r) = rows.next()? {
+            let turn = result.entry(r.get(0)?).or_default();
+            let tool: String = r.get(1)?;
+            let status: String = r.get(2)?;
+            if let Some(last) = turn.activity.last_mut()
+                && last.tool == tool
+                && last.status == status
+            {
+                last.count += 1;
+            } else {
+                turn.activity.push(TranscriptAction {
+                    tool,
+                    status,
+                    count: 1,
+                });
+            }
+        }
+        Ok(result)
+    }
     pub fn open(root: &Path) -> Result<Self> {
         Ok(Self(Connection::open_with_flags(
             root.join("state.sqlite"),

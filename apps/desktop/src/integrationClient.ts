@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 export type Provider = 'qq' | 'gmail'
 export type SettingsTab = Provider | 'models' | 'memory' | 'collaboration' | 'diagnostics' | 'about'
-export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean }
+export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean; deepseek_web_available?: boolean; deepseek_web_enabled?: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }
 export type QqEvent = 'c2c' | 'group' | 'channel' | 'guild_direct'
@@ -67,6 +67,7 @@ export const readDiagnostics = (query: DiagnosticQuery) => invoke<DiagnosticPage
 type Command = QqCommand
   | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] | null }
   | { action: 'remove_model' | 'discover_models'; id: string }
+  | { action: 'set_deepseek_web'; id: string; enabled: boolean }
   | { action: 'status' | 'inbox' }
   | { action: 'authorize_gmail'; client_json: string | null; access: MailAccess }
   | { action: 'save_gmail'; client_json: string | null; access: MailAccess }

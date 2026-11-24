@@ -21,6 +21,8 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "api_only/conversation_greetings.rs"]
+mod conversation_greetings;
 #[path = "api_only/conversations.rs"]
 mod conversations;
 #[path = "api_only/status.rs"]
@@ -142,6 +144,25 @@ impl WorkspacePlugin for FixturePlugin {
 }
 
 impl ChatProvider for EchoApi {
+    fn complete_workspace_turn(
+        &self,
+        turn: chat::ModelTurn<'_>,
+        progress: chat::Progress<'_>,
+        planner: bool,
+        tools: chat::WorkspaceTools,
+    ) -> Result<chat::WorkspaceReply> {
+        if let Some(reply) = conversation_greetings::model_response(turn.messages, planner, tools)?
+        {
+            return Ok(reply);
+        }
+        if planner {
+            self.complete_planning_turn(turn, progress)
+        } else {
+            self.complete_turn(turn, Some(progress))
+        }
+        .map(chat::WorkspaceReply::Text)
+    }
+
     fn complete_planning_turn(
         &self,
         turn: chat::ModelTurn<'_>,

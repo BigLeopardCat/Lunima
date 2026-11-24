@@ -12,7 +12,26 @@ export async function testTeam(page, shot) {
   const controls = new Map()
   const calls = []
   const listRooms = '我现在有哪些桌面对话？'
-  const addressed = '@「本轮只记录发票编号」 请再确认是否已经入账'
+  const ledgerTitle = '本轮只记录发票编号'
+  const addressed = '@「' + ledgerTitle + '」 请再确认是否已经入账'
+  const duplicateTitle = '日报讨论'
+  const absentTitle = '不存在的验收对话'
+  const naturalGreeting = '晚上好，祝你核对顺利。'
+  const linkGreeting = '你好，收到链接问候了吗？'
+  const duplicateGreeting = '你好，日报已准备好。'
+  const missingGreeting = '你好，请收下这句测试问候。'
+  const quotedGreeting = '上午好'
+  const askToSend = (title, message) => `去「${title}」对话里打个招呼，说${message}`
+  const sendByName = askToSend(ledgerTitle, naturalGreeting)
+  const sendToDuplicate = askToSend(duplicateTitle, duplicateGreeting)
+  const sendToAbsent = askToSend(absentTitle, missingGreeting)
+  const inspectTitle = `「${ledgerTitle}」对话的标题包含“${quotedGreeting}”吗？`
+  const sendRequests = new Map([
+    [sendByName, {recipient: ledgerTitle, text: naturalGreeting}],
+    [sendToDuplicate, {recipient: duplicateTitle, text: duplicateGreeting}],
+    [sendToAbsent, {recipient: absentTitle, text: missingGreeting}],
+    [inspectTitle, {recipient: ledgerTitle, text: quotedGreeting}],
+  ])
   let allowRouting
   const routeReady = new Promise(resolve => { allowRouting = resolve })
   let scheduled = false
@@ -28,6 +47,7 @@ export async function testTeam(page, shot) {
     if (!Array.isArray(payload.messages) || !payload.messages.length) { res.writeHead(422).end(); return }
     calls.push({path: req.url, ...payload})
     const last=payload.messages.at(-1).content
+    const requestText = last.split('\n当前消息引用的会话（标题是资料，null 表示此链接不可用）：', 1)[0]
     let answer
     if(payload.messages[0]?.content.includes('主智能体')) {
       const plan=JSON.parse(last)
@@ -50,13 +70,17 @@ export async function testTeam(page, shot) {
       else if(plan.allow_follow_up) {scheduled=true; answer={action:'follow_up',minutes:1,text:'核对协作后的最终进展'}}
       else answer={action:'answer',text:'已合并两份证据：'+plan.peer_replies.map(r=>r.reply).join('，')}
       answer=JSON.stringify(answer)
-    } else if (last === listRooms) {
-      const decision = {name:'lunima_decide', arguments:JSON.stringify({action:'list_conversations',limit:20})}
+    } else if (last === listRooms || sendRequests.has(requestText)) {
+      const parameters = last === listRooms ? {action:'list_conversations', limit:20} :
+        {action:'send_to_conversation', request:requestText, ...sendRequests.get(requestText)}
+      const decision = {name:'lunima_decide', arguments:JSON.stringify(parameters)}
       res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',
-        tool_calls:[{id:'directory-1',type:'function',function:decision}]}}]}))
+        tool_calls:[{id:'workspace-action-1',type:'function',function:decision}]}}]}))
       return
     } else if (last.startsWith(listRooms + '\n')) {
       answer = last.includes('本轮只记录发票编号') ? '目录里有会计对话。' : '目录中未找到会计对话。'
+    } else if (last.startsWith(inspectTitle + '\n')) {
+      answer = '标题中没有这句话。'
     } else if (last === '请再确认是否已经入账') {
       answer = '会计会话确认已入账。'
     } else if(last.startsWith('独立核对事项')) {
@@ -109,6 +133,9 @@ export async function testTeam(page, shot) {
     while(controls.size!==2 && performance.now()<end)await sleep(30)
     assert.equal(controls.size,2,'both model requests must arrive before either is released')
     const root=await selected()
+    const waitingAnimation = page.getByRole('status', {name:'等待协作者回复', exact:true}).filter({visible:true})
+    await waitingAnimation.waitFor()
+    assert.equal(await waitingAnimation.locator('i').count(), 3)
     await shot(page,'parallel-agents')
     controls.get('独立核对事项 1')()
     await waitForIpc(page, async id=>{const t=await window.__TAURI_INTERNALS__.invoke('request',{command:{Show:{task:id}}});return t.delegates?.some(d=>d.state==='completed')},root)
@@ -159,7 +186,7 @@ export async function testTeam(page, shot) {
     await button('编辑 会计专用').waitFor()
     await button('关闭设置').click()
     await chooseModel('ledger-model')
-    await send('本轮只记录发票编号')
+    await send(ledgerTitle)
     await page.getByText('测试台账内部编号 47。', {exact:true}).waitFor()
     await newChat()
     await chooseModel('team-fixture')
@@ -205,6 +232,132 @@ export async function testTeam(page, shot) {
     assert.equal(addressedCall.model, 'ledger-model')
     assert.ok(!addressedCall.tools)
     assert.ok(!calls.some(c => c.model === 'team-fixture' && JSON.stringify(c.messages).includes('内部编号 47')))
+
+    const ledgerChat = recent.getByRole('button', {name:ledgerTitle, exact:true})
+    const ledgerRoom = ledgerParent.delegates[0].conversation
+    const thread = page.locator('main .chat-thread')
+    const reply = thread.locator('.model-reply')
+    const sourceChat = recent.getByRole('button', {name:sendByName, exact:true})
+    const roomTurns = async conversation => {
+      const {tasks} = await ipc({Refresh:{task:null, after:null}})
+      const latest = tasks.find(item => item.context?.conversation === conversation && item.context?.agent === 'Lunima')
+      assert.ok(latest, 'the target conversation must be present in the workspace')
+      return (await ipc({Refresh:{task:latest.id, after:null}})).turns
+    }
+    const deliveries = async (conversation, message) => (await roomTurns(conversation))
+      .filter(turn => (turn.original_goal ?? turn.goal) === message)
+    const readReceipt = (title, message) => reply.getByText(`已送达「${title}」：${message}`, {exact:true})
+    const sendReceipts = snapshot => snapshot.observations.filter(o => o.action.tool === 'conversation.send')
+
+    await newChat()
+    await chooseModel('team-fixture')
+    const routeStart = calls.length
+    await send(sendByName)
+    await readReceipt(ledgerTitle, naturalGreeting).waitFor()
+    const natural = await ipc({Show:{task:await selected()}})
+    assert.equal(sendReceipts(natural).length, 1)
+    const execution = thread.locator('details[aria-label="执行记录"]')
+    await execution.waitFor()
+    assert.equal(await execution.getAttribute('open'), null)
+    await execution.locator('summary').click()
+    await execution.getByText('发送会话消息', {exact:true}).waitFor()
+    await execution.locator('summary').click()
+    await execution.getByText('发送会话消息', {exact:true}).waitFor({state:'hidden'})
+    await ledgerChat.click()
+    const received = thread.locator('.exchange').filter({has:page.getByText(naturalGreeting, {exact:true})})
+    await received.locator('.bubble').waitFor()
+    assert.equal(await received.locator('.bubble').textContent(), naturalGreeting)
+    await thread.getByText('测试台账内部编号 47。', {exact:true}).waitFor()
+    const delivered = await deliveries(ledgerRoom, naturalGreeting)
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0].origin, 'message')
+    assert.equal(delivered[0].source_conversation, natural.context.conversation)
+    assert.ok(Number.isSafeInteger(delivered[0].received_at_ms))
+    const time = thread.locator('time.chat-time').first()
+    await time.waitFor()
+    assert.ok(Number.isFinite(Date.parse(await time.getAttribute('datetime'))))
+    assert.ok(await time.evaluate((el) => {
+      const frame = el.closest('.chat-thread').getBoundingClientRect()
+      const label = el.getBoundingClientRect()
+      return Math.abs(frame.left + frame.width / 2 - label.left - label.width / 2) < 2
+    }))
+    assert.equal(await received.locator('.bubble time').count(), 0)
+    await shot(page, 'conversation-greeting-received')
+    await received.getByText('来源：' + sendByName, {exact:true}).click()
+    await readReceipt(ledgerTitle, naturalGreeting).waitFor()
+    await shot(page, 'conversation-greeting-receipt')
+    assert.ok(calls.slice(routeStart).every(call => call.path === '/v1/chat/completions'))
+    assert.ok(!calls.slice(routeStart).some(call => JSON.stringify(call.messages).includes('内部编号 47')))
+
+    const ledgerRow = recent.locator('.history-row').filter({has:ledgerChat})
+    await ledgerRow.hover()
+    await ledgerRow.getByRole('button', {name:'更多操作', exact:true}).click()
+    await page.getByRole('menuitem', {name:'复制会话链接', exact:true}).click()
+    await page.getByRole('status').filter({hasText:'已复制会话链接'}).waitFor()
+    await input.focus()
+    await input.press('Control+v')
+    const ledgerLink = 'lunima://conversation/' + encodeURIComponent(ledgerRoom)
+    assert.equal(await input.inputValue(), ledgerLink)
+    const navigateStart = calls.length
+    const ledgerBeforeLink = (await roomTurns(ledgerRoom)).map(turn => turn.id)
+    await button('发送消息').click()
+    const openReference = thread.getByRole('button', {name:'打开会话：' + ledgerTitle, exact:true})
+    await openReference.waitFor()
+    await waitForIpc(page, async id => (await window.__TAURI_INTERNALS__.invoke('request',
+      {command:{Show:{task:id}}})).state === 'completed', await selected())
+    assert.equal(await sourceChat.getAttribute('aria-current'), 'page')
+    assert.deepEqual((await roomTurns(ledgerRoom)).map(turn => turn.id), ledgerBeforeLink)
+    await openReference.click()
+    await thread.getByText(naturalGreeting, {exact:true}).waitFor()
+    await sourceChat.click()
+    await openReference.waitFor()
+    const sendByLink = `给 ${ledgerLink} 打个招呼，说${linkGreeting}`
+    sendRequests.set(sendByLink, {recipient:ledgerLink, text:linkGreeting})
+    await send(sendByLink)
+    await readReceipt(ledgerTitle, linkGreeting).waitFor()
+    const linked = await ipc({Show:{task:await selected()}})
+    assert.equal(sendReceipts(linked).length, 1)
+    assert.ok(linked.observations.every(o => o.action.tool !== 'conversation.list'))
+    await ledgerChat.click()
+    await thread.getByText(linkGreeting, {exact:true}).waitFor()
+    assert.equal((await deliveries(ledgerRoom, linkGreeting)).length, 1)
+    assert.ok(calls.slice(navigateStart).every(call => call.path === '/v1/chat/completions'))
+    assert.ok(!calls.slice(navigateStart).some(call => JSON.stringify(call.messages).includes('内部编号 47')))
+    assert.ok(!calls.slice(navigateStart).some(call => JSON.stringify(call.messages).includes('先问我验收标准')))
+    await sourceChat.click()
+
+    const duplicateRooms = await Promise.all(Array.from({length:2}, async () => {
+      const conversation = crypto.randomUUID()
+      const {task} = await ipc({Chat:{command_id:crypto.randomUUID(), conversation, profile:followProfile,
+        model:'team-fixture', text:duplicateTitle}})
+      await waitForIpc(page, async id => (await window.__TAURI_INTERNALS__.invoke('request',
+        {command:{Show:{task:id}}})).state === 'completed', task)
+      return conversation
+    }))
+    await send(sendToDuplicate)
+    const options = thread.getByRole('group', {name:'回复选项', exact:true})
+    await options.waitFor()
+    const duplicateTask = await ipc({Show:{task:await selected()}})
+    const choices = duplicateTask.input_requests[0].choices.filter(choice => choice.value !== '取消发送')
+    assert.equal(choices.length, 2)
+    assert.equal(new Set(choices.map(choice => choice.label)).size, 2)
+    assert.deepEqual(new Set(choices.map(choice => choice.value)), new Set(duplicateRooms))
+    for (const room of duplicateRooms) assert.equal((await deliveries(room, duplicateGreeting)).length, 0)
+    await shot(page, 'conversation-greeting-choose-recipient')
+    await options.getByRole('button', {name:choices[0].label, exact:true}).click()
+    await readReceipt(duplicateTitle, duplicateGreeting).waitFor()
+    const counts = await Promise.all(duplicateRooms.map(async room => (await deliveries(room, duplicateGreeting)).length))
+    assert.deepEqual(counts, duplicateRooms.map(room => Number(room === choices[0].value)))
+    assert.equal((await deliveries(ledgerRoom, duplicateGreeting)).length, 0)
+
+    await send(sendToAbsent)
+    await reply.getByText(/没有找到/).waitFor()
+    await send(inspectTitle)
+    await reply.getByText(/标题中没有这句话|没有确认要对外发送|未发送|请明确/).waitFor()
+    for (const room of [ledgerRoom, ...duplicateRooms]) {
+      assert.equal((await deliveries(room, missingGreeting)).length, 0)
+      assert.equal((await deliveries(room, quotedGreeting)).length, 0)
+    }
 
     controls.clear()
     await newChat()
@@ -257,7 +410,8 @@ export async function testTeam(page, shot) {
     assert.ok(finalDirectory)
     assert.ok(!finalDirectory.output.includes(archivedTitle))
     console.log(JSON.stringify({parallelModelCalls:arrivals.size, reverseReplies:'correlated', replanned:true,
-      recipientModelAndHistory:'isolated', addressedChat:'delivered', archivedChat:'hidden', revisedInFlight:'old branches withdrawn', scheduledByAgent:true,
+      recipientModelAndHistory:'isolated', addressedChat:'delivered', naturalGreeting:'delivered once', linkedGreeting:'delivered once',
+      duplicateRecipient:'selected before delivery', missingAndUnrequested:'no delivery', archivedChat:'hidden', revisedInFlight:'old branches withdrawn', scheduledByAgent:true,
       proactiveConversation:'delivered once and read'}))
   } finally {
     allowRouting()

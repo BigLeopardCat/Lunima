@@ -25,8 +25,8 @@ export default function App() {
   const sidebar = useConversationSidebar(work.info?.workspace)
   const task = work.selected
   const originalModel = modelForTurn(task)
-  const finding = Boolean(task && work.turns.some(turn => turn.id === task.id && turn.origin === 'finding'))
-  const historical = Boolean(task && (work.info?.supports_chat === false || !canContinueChat(task, finding)))
+  const receivedTurn = Boolean(task && work.turns.some(turn => turn.id === task.id && (turn.origin === 'finding' || turn.origin === 'message')))
+  const historical = Boolean(task && (work.info?.supports_chat === false || !canContinueChat(task, receivedTurn)))
   const archived = Boolean(task && work.conversations?.[conversationKey(task)]?.archived)
   const readOnly = historical || archived
   const openInput = !archived && task?.state === 'waiting' ? task.input_requests?.find(r => r.state === 'pending') : undefined
@@ -71,9 +71,9 @@ export default function App() {
   const originalChoice = originalModel && JSON.stringify([originalModel.profile, originalModel.model])
   const pinned = preferences[scope]
   const defaultChoice = available[0] && JSON.stringify([available[0].id, available[0].models[0]])
-  // A new draft or finding can adopt a configured default until the owner picks a model.
+  // A new draft or received message can adopt a configured default until the owner picks a model.
   const preference = generating && originalChoice ? originalChoice : pinned && pinned !== 'fixed' ? pinned :
-    originalChoice ?? (!task || finding ? defaultChoice : undefined)
+    originalChoice ?? (!task || receivedTurn ? defaultChoice : undefined)
   const activeProfile = !readOnly ? available.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
   const modelId = activeProfile?.models.find(m => JSON.stringify([activeProfile.id, m]) === preference)
   const selectedModel = activeProfile && modelId ? JSON.stringify([activeProfile.id, modelId]) : ''
@@ -265,7 +265,7 @@ export default function App() {
     if (!work.info || busy || loading || readOnly || updatingReview) return
     const { text, collaboration } = draft
     if (!text.trim() && !draft.attachments.length) return
-    const intent = routeMessage(task, taskVersion, work.info, Boolean(activeProfile), text, finding)
+    const intent = routeMessage(task, taskVersion, work.info, Boolean(activeProfile), text, receivedTurn)
     if (expired && intent.kind !== 'status') {
       // Re-addressing is a local acknowledgement. No request leaves the composer on this send.
       updateDraft(current => ({ ...current, address }))
@@ -311,6 +311,7 @@ export default function App() {
           anchor: room ? task?.id : undefined, coordinated: Boolean(collaboration), peer: collaboration?.peers ?? [], allow_follow_up: collaboration?.followUp ?? false,
           ...(work.info?.supports_scoped_memory && { memory_topic: ['desktop.preferences'], session_memory_topic: ['desktop.preferences'] }),
           ...(work.info?.supports_workspace_actions && { workspace_actions: true }),
+          ...(work.info?.supports_conversation_messages && { allow_conversation_messages: true }),
           attachment_ids: attachmentIds.length ? attachmentIds : undefined } }
       }, true, result => pendingSends.current.set(result.task, draft))
     }
@@ -411,6 +412,7 @@ export default function App() {
         {archived ? <button type="button" disabled={busy} onClick={() => void manageConversation(task, 'restore').catch(e => setNotice(String(e)))}>取消归档</button> :
           <button type="button" onClick={() => choose(null)}>开始新对话</button>}</div> :
       <Composer key={scope} loading={loading || !work.info} busy={busy || updatingReview}
+        contextRoom={room ?? null} contextRevision={[task?.id, taskVersion, task?.state, task?.observations.length, selectedModel].join('/')}
         stop={generating ? () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) : undefined}
         profiles={available} selectedModel={selectedModel} chooseModel={chooseModel} configureModel={() => setSettings({ tab: 'models' })}
         supportsAttachments={Boolean(work.info?.supports_attachments)} draft={draft} onText={writeDraft}

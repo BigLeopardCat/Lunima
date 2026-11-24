@@ -64,6 +64,10 @@ pub enum Action {
     RemoveModel {
         id: String,
     },
+    SetDeepseekWeb {
+        id: String,
+        enabled: bool,
+    },
     DiscoverModels {
         id: String,
     },
@@ -120,6 +124,9 @@ impl Action {
             Self::Status => return None,
             Self::SaveModel { .. } => (Domain::Model, Event::SettingsChanged, "model.save"),
             Self::RemoveModel { .. } => (Domain::Model, Event::SettingsChanged, "model.remove"),
+            Self::SetDeepseekWeb { .. } => {
+                (Domain::Model, Event::SettingsChanged, "model.web_tools")
+            }
             Self::DiscoverModels { .. } => {
                 (Domain::Model, Event::SettingsChanged, "model.discover")
             }
@@ -208,6 +215,9 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
             models::save(&vault, id.as_deref(), &name, &base_url, api_key, models)?;
         }
         Action::RemoveModel { id } => vault.remove(&models::storage_key(&id)?)?,
+        Action::SetDeepseekWeb { id, enabled } => {
+            models::web_tools::set_enabled(&vault, &id, enabled)?
+        }
         Action::DiscoverModels { id } => return models::discover(&vault, &http()?, &id),
         Action::SaveQq { setup } => qq::run(root, &vault, qq::Command::Save(setup))?,
         Action::InstallQq => qq::run(root, &vault, qq::Command::Install)?,

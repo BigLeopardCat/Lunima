@@ -9,6 +9,7 @@ mod chat_attachments;
 mod chat_directory;
 mod chat_history;
 mod chat_memory;
+mod chat_send;
 pub mod diagnostics;
 pub mod executor;
 mod legacy;

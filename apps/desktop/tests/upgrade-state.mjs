@@ -173,6 +173,10 @@ try {
   } else {
     // Keep the retired instructions as a comparison marker outside retained settings.
     const { instructions: retiredInstructions, ...previous } = before
+    // Older profiles predate the opt-in web tools. The loopback fixture is not a DeepSeek service.
+    previous.connections.models = previous.connections.models.map(model => ({
+      deepseek_web_available: false, deepseek_web_enabled: false, ...model,
+    }))
     assert.deepEqual(snapshot, previous)
     assert.equal(instructions, undefined)
     assert.equal(qq_installed, true)

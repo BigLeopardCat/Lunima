@@ -142,6 +142,8 @@ fn evaluate_authorized(
         selection,
         messages: &messages,
         attachments: &[],
+        history: 0..0,
+        history_limited: false,
         before_retry: authorized,
     })?;
     let answer: JudgmentResponse = serde_json::from_str(response.trim())?;
