@@ -61,3 +61,9 @@ Hard quota, an unclassified 429, or a second short 429 leaves the run paused. Pr
 - `provider.jsonl` records usage, validated reset times, HTTP status, latency, and available billing fields. Quota consumption and actual charges are reported separately.
 
 Full-domain pass¹ and pass² require scores for the entire arm. The matched repeat metric only includes tasks with both trials scored in both arms and reports its denominator.
+
+### November 25 airline run
+
+The original 200-position plan used SDK 0.3.2 and DeepSeek V4.1 Flash for both arms. All positions were claimed once, 177 were scored. The remaining 23 comprise 12 failed simulations, 6 process interruptions and 5 provider stops. The runner retained these records and returned an incomplete-score exit status. The unknown-429 probe was scored successfully.
+
+Across the 87 same-task, same-seed pairs with both scores, both passed 50, both failed 30, only Lunima passed 3, and only the reference passed 4. On the 38 tasks with both trials scored for both arms, estimated single-trial success was 61.8% for each. Lunima passed both trials for 20/38 and the reference for 22/38. The full-domain two-trial result is unavailable. Local artifacts are under `target/tau2-bench/hosted/`.

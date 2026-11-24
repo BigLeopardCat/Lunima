@@ -82,3 +82,9 @@ $env:LITELLM_LOCAL_MODEL_COST_MAP = 'True'
 | `provider.jsonl` | 桌面代理的配额读数、停止证据、请求耗时、状态和费用。 |
 
 一组内的所有题目和轮次都有分数后，才会输出该组的全域官方 pass¹ 和 pass²。pass² 计算两轮均成功的题目比例。若有缺失分数，报告仍提供已评分的配对结果，以及已经确认成功的仿真占全部计划的比例。另有一项配对子集指标，仅纳入两组的两轮都已评分的题目，并记录题号、分母和该子集的 pass¹、pass²。配额消耗和实际扣款分别记录，缺少费用数据时不填合计。[上游指标实现](https://github.com/sierra-research/tau2-bench/blob/f8de30c298689cbe0117d76a378e7315a17e5bd8/src/tau2/metrics/agent_metrics.py) · [OpenCode 费用字段](https://opencode.ai/docs/console/api/inference#cost)
+
+### 11 月 25 日航空对照结果
+
+原计划固定 SDK 0.3.2 和 DeepSeek V4.1 Flash。200 个位置均仅登记一次，177 场取得评分。其余 23 场包括 12 场运行失败、6 场进程中断、5 场因服务商停因结束。单场 429 恢复探测取得评分，未评分位置保留原记录，运行器以数据不完整的退出码结束。
+
+同题同轮且双方均有评分的 87 对中，双方都通过 50 对、都失败 30 对，仅 Lunima 通过 3 对、仅上游通过 4 对。两组两轮均有评分的 38 题上，单次平均成功率均为 61.8%，两轮都成功的分别为 20/38 和 22/38。完整航空域的两轮成功率缺少数据。本地报告目录为 `target/tau2-bench/hosted/`。
