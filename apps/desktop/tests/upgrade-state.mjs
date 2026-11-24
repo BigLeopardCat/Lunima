@@ -132,7 +132,6 @@ try {
     theme: await page.locator('html').getAttribute('data-theme'),
     connections: { models, qq: qq && { app_id: qq.app_id, verified_at: qq.verified_at,
       private_replies: qq.private_replies ?? 'selected' }, gmail },
-    instructions: mode === 'api' ? { text: instructions.text, revision: instructions.revision } : null,
   }
   assert.ok(snapshot.selected)
   assert.equal(snapshot.theme, 'light')
@@ -157,10 +156,14 @@ try {
         localStorage.setItem('models:' + key, JSON.stringify({ new: 'fixed' }))
       }, { key: workspaceKey, id: snapshot.selected })
     }
-    await writeFile(evidence, JSON.stringify(snapshot))
+    const retired = mode === 'api' ? { text: instructions.text, revision: instructions.revision } : null
+    await writeFile(evidence, JSON.stringify({ ...snapshot, instructions: retired }))
     console.log(`${mode === 'api' ? 'API conversation and draft reply' : 'Historic demo draft and waiting task'} seeded.`)
   } else {
-    assert.deepEqual(snapshot, before)
+    // Keep the retired instructions as a comparison marker outside retained settings.
+    const { instructions: retiredInstructions, ...previous } = before
+    assert.deepEqual(snapshot, previous)
+    assert.equal(instructions, undefined)
     assert.equal(qq_installed, true)
     assert.equal(qq.enabled, false)
     assert.equal(qq.state, 'disabled')
@@ -172,6 +175,10 @@ try {
     assert.deepEqual(qq.event_intents, [])
     assert.deepEqual(qq.uploads, [])
     assert.equal(qq.upload_revision, null)
+    assert.equal(qq.reply_style, '')
+    assert.match(qq.default_reply_style, /泠月喵/)
+    assert.ok(!qq.default_reply_style.includes(retiredInstructions?.text ?? instruction))
+    assert.equal(qq.notify_owner, false)
 
     if (mode === 'demo') {
       assert.equal(await textBox('消息').count(), 0)
@@ -187,24 +194,20 @@ try {
     await page.keyboard.press('Escape')
     await button('设置').click()
     await button('编辑 升级测试').waitFor()
+    assert.equal(await button('智能体').count(), 0)
     await button('QQ 机器人').click()
     assert.equal(await textBox('AppID').inputValue(), '100000041')
     assert.equal(await page.getByLabel('AppSecret', { exact: true }).inputValue(), '')
     assert.ok(await button('启用并连接').isDisabled())
     assert.equal(await page.getByLabel('私聊回复范围', { exact: true }).inputValue(), before.connections.qq.private_replies)
+    assert.equal(await textBox('QQ 回复口吻').inputValue(), '')
+    assert.equal(await page.getByLabel('让 Lunima 主动告诉我值得关注的 QQ 动态', { exact: true }).isChecked(), false)
     await button('Gmail').click()
     assert.ok(await button('使用 Google 账号登录').isEnabled())
-    await button('智能体').click()
-    assert.equal(await textBox('系统指令').inputValue(), mode === 'api' ? instruction : '')
-    if (mode === 'demo') await saveInstructions(instruction)
     await button('关闭设置').click()
 
     if (mode === 'demo') {
-      await button('设置').click()
-      await button('智能体').click()
-      assert.equal(await textBox('系统指令').inputValue(), instruction)
-      await button('关闭设置').click()
-      console.log('Historical demo draft restored, historical waiting task cancelled, and system instructions saved.')
+      console.log('Historical demo draft restored and historical waiting task cancelled.')
     } else {
       const endpoint = new URL(models[0].base_url)
       assert.equal(endpoint.hostname, '127.0.0.1')
@@ -213,9 +216,13 @@ try {
       await page.getByText(followupReply, { exact: true }).waitFor()
       assert.equal(requests.length, 1)
       assert.equal(requests[0].model, 'saved-model')
-      assert.deepEqual(requests[0].messages, [...draftMessages, { role: 'assistant', content: draftMarkdown }, { role: 'user', content: followup }])
+      const [system, ...history] = requests[0].messages
+      assert.equal(system.role, 'system')
+      assert.match(system.content, /桌面工作区的智能助手/)
+      assert.ok(!system.content.includes(retiredInstructions?.text ?? instruction))
+      assert.deepEqual(history, [draftMessages[1], { role: 'assistant', content: draftMarkdown }, { role: 'user', content: followup }])
       if (runtime) await runtime.verify()
-      console.log('API conversation and draft reply restored. The next turn used the previous API key, model, custom instructions and conversation history.')
+      console.log('The restored conversation used the previous API key and model, retained history, and applied the current desktop persona.')
     }
   }
 

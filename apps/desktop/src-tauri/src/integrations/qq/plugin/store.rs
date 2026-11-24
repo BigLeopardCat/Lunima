@@ -1,4 +1,4 @@
-use super::{Kind, Scope};
+use super::{Kind, Scope, groups};
 use crate::integrations::now;
 use lunima_local::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -35,8 +35,10 @@ pub(super) struct Incoming<'a> {
     pub scope: &'a Scope,
     pub message: &'a str,
     pub epoch: Uuid,
+    pub owner_config: Option<&'a super::Config>,
     pub text: Option<&'a str>,
     pub archive_text: Option<&'a str>,
+    pub timestamp: Option<&'a str>,
     pub media: Option<&'a [u8]>,
     pub expires_at: u64,
     pub ignored_reason: &'static str,
@@ -76,7 +78,7 @@ pub(super) struct ReplyPart {
 const JOB_FIELDS: &str =
     "j.rowid,j.app,j.kind,j.target,j.message,j.text,j.media,j.task,j.expires_at";
 
-fn kind(row: &Row<'_>, index: usize) -> rusqlite::Result<Kind> {
+pub(super) fn kind(row: &Row<'_>, index: usize) -> rusqlite::Result<Kind> {
     let value = row.get_ref(index)?.as_str()?;
     match value {
         "c2c" => Ok(Kind::C2c),
@@ -89,7 +91,7 @@ fn kind(row: &Row<'_>, index: usize) -> rusqlite::Result<Kind> {
 
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
-        let db = Connection::open(root.join("qq-plugin.sqlite"))?;
+        let mut db = Connection::open(root.join("qq-plugin.sqlite"))?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS gateway (
             id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, state TEXT NOT NULL,
@@ -120,7 +122,9 @@ impl Store {
         );
         CREATE INDEX IF NOT EXISTS qq_pending ON jobs (epoch,app,kind,target)
             WHERE state IN ('queued','sending');")?;
+        super::findings::initialize(&db)?;
         super::mailbox::initialize(&db)?;
+        groups::initialize(&mut db)?;
         Ok(Self(db))
     }
 
@@ -242,6 +246,10 @@ impl Store {
         let tx = self.0.unchecked_transaction()?;
         tx.execute("DELETE FROM targets WHERE app=?1", [app])?;
         tx.execute("DELETE FROM events WHERE app=?1", [app])?;
+        tx.execute("DELETE FROM group_observations WHERE app=?1", [app])?;
+        tx.execute("DELETE FROM group_departures WHERE app=?1", [app])?;
+        tx.execute("DELETE FROM group_untimed_events WHERE app=?1", [app])?;
+        tx.execute("DELETE FROM group_mention_status", [])?;
         tx.execute("DELETE FROM private_event_status", [])?;
         tx.commit()?;
         Ok(())
@@ -273,14 +281,50 @@ impl Store {
 
     pub fn record_event(
         &self,
-        app: &str,
+        config: &super::Config,
         kind: &str,
         id: Option<&str>,
         source: Option<EventSource>,
+        timestamp: Option<i64>,
     ) -> Result<()> {
+        let app = &config.app_id;
         let tx = self.0.unchecked_transaction()?;
-        tx.execute("INSERT INTO events VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(app,kind,event_id) DO NOTHING",
+        let inserted = tx.execute("INSERT INTO events VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(app,kind,event_id) DO NOTHING",
             params![app,kind,id,source.as_ref().map(|s| s.kind),source.as_ref().map(|s| &s.id),now()])?;
+        if inserted != 0
+            && matches!(kind, "GROUP_ADD_ROBOT" | "GROUP_DEL_ROBOT")
+            && let Some(group) = &source
+            && group.kind == "group"
+            && groups::observe(&tx, app, &group.id, kind, timestamp, id)?
+        {
+            if kind == "GROUP_DEL_ROBOT" {
+                super::findings::discard_group(&tx, app, &group.id)?;
+                tx.execute(
+                    "DELETE FROM targets WHERE app=?1 AND kind='group' AND target=?2",
+                    params![app, group.id],
+                )?;
+            } else {
+                record_target(&tx, app, "group", &group.id)?;
+                let scope = Scope {
+                    kind: Kind::Group,
+                    id: group.id.clone(),
+                };
+                // A blanket mention grant covers addressed messages. Lifecycle observations
+                // use only explicit group grants and a stable gateway event ID.
+                if let Some(id) = id
+                    && config.scopes.contains(&scope)
+                {
+                    super::findings::enqueue(
+                        &tx,
+                        config,
+                        &scope,
+                        "group_join",
+                        id,
+                        "QQ群平台事件：机器人已加入此群。",
+                    )?;
+                }
+            }
+        }
         tx.execute("DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE app=?1 ORDER BY rowid DESC LIMIT -1 OFFSET 20)", [app])?;
         tx.commit()?;
         Ok(())
@@ -294,25 +338,28 @@ impl Store {
             scope,
             message,
             epoch,
+            owner_config,
             text,
             archive_text,
+            timestamp,
             media,
             expires_at,
             ignored_reason,
         } = incoming;
-        let tx = self.0.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO targets VALUES (?1,?2,?3,?4) ON CONFLICT(app,kind,target)
-            DO UPDATE SET seen=excluded.seen",
-            params![app, scope.kind.key(), scope.id, now()],
-        )?;
-        tx.execute(
-            "DELETE FROM targets WHERE rowid IN (SELECT rowid FROM targets WHERE app=?1
-            ORDER BY seen DESC,rowid DESC LIMIT -1 OFFSET ?2)",
-            params![app, MAX_TARGETS],
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.0,
+            rusqlite::TransactionBehavior::Immediate,
         )?;
         let epoch = epoch.to_string();
-        let state = if text.is_none() {
+        let (time, admitted) = if scope.kind == Kind::Group {
+            let time = tx.query_row("SELECT unixepoch(?1)", [timestamp], |r| {
+                r.get::<_, Option<i64>>(0)
+            })?;
+            (time, groups::admits_mention(&tx, app, &scope.id, time)?)
+        } else {
+            (None, true)
+        };
+        let state = if !admitted || text.is_none() {
             "ignored"
         } else if tx.query_row(
             "SELECT COUNT(*) FROM jobs WHERE epoch=?1 AND state IN ('queued','sending')",
@@ -340,12 +387,31 @@ impl Store {
                 text.filter(|_|queued),media.filter(|_|queued),expires_at,state])?;
         let job = (recorded != 0).then(|| tx.last_insert_rowid());
         if recorded != 0
+            && admitted
+            && let (Some(config), Some(text)) = (owner_config, text)
+        {
+            super::findings::enqueue(&tx, config, scope, "message", message, text)?;
+        }
+        if recorded != 0 && admitted {
+            let discover = if scope.kind == Kind::Group {
+                groups::observe(&tx, app, &scope.id, "GROUP_AT_MESSAGE_CREATE", time, None)?
+            } else {
+                true
+            };
+            if discover {
+                record_target(&tx, app, scope.kind.key(), &scope.id)?;
+            }
+        }
+        if recorded != 0
+            && admitted
             && let Some(archive_text) = archive_text
         {
             super::mailbox::record(&tx, app, scope, event_key.as_slice(), archive_text, now())?;
         }
         let diagnostic = if recorded == 0 {
             "duplicate"
+        } else if !admitted {
+            "group_departed"
         } else if queued {
             "queued"
         } else if state == "overflow" {
@@ -355,6 +421,8 @@ impl Store {
         };
         if scope.kind == Kind::C2c {
             write_private_event(&tx, &epoch, diagnostic)?;
+        } else if scope.kind == Kind::Group {
+            groups::mention_status(&tx, &epoch, diagnostic)?;
         }
         tx.commit()?;
         Ok((job, diagnostic))
@@ -379,6 +447,17 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn reply_eligible(&self, job: &Job) -> Result<bool> {
+        Ok(job.scope.kind != Kind::Group
+            || self.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.rowid=?1 AND j.expires_at>0
+             AND NOT EXISTS(SELECT 1 FROM group_observations g WHERE g.app=j.app
+                 AND g.target=j.target AND g.event='GROUP_DEL_ROBOT'))",
+                [job.number],
+                |r| r.get(0),
+            )?)
     }
 
     pub fn pending(&self, epoch: Uuid) -> Result<Vec<Job>> {
@@ -497,6 +576,20 @@ fn write_private_event(db: &Connection, epoch: &str, state: &str) -> Result<()> 
         "INSERT INTO private_event_status VALUES (1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET
         epoch=excluded.epoch,state=excluded.state,received_at=excluded.received_at",
         params![epoch, state, now()],
+    )?;
+    Ok(())
+}
+
+fn record_target(tx: &Connection, app: &str, kind: &str, id: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO targets VALUES (?1,?2,?3,?4) ON CONFLICT(app,kind,target)
+            DO UPDATE SET seen=excluded.seen",
+        params![app, kind, id, now()],
+    )?;
+    tx.execute(
+        "DELETE FROM targets WHERE rowid IN (SELECT rowid FROM targets WHERE app=?1
+            ORDER BY seen DESC,rowid DESC LIMIT -1 OFFSET ?2)",
+        params![app, MAX_TARGETS],
     )?;
     Ok(())
 }

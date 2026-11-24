@@ -3,6 +3,12 @@ use std::{env, fs, path::Path};
 
 /// Load only the explicitly selected provider profile from the configured desktop workspace.
 pub(super) fn configured() -> Result<(String, Profile, PathBuf)> {
+    let (workspace, selection, report) = configured_selection()?;
+    let profile = selected_profile(&Vault::open(&workspace)?, &selection)?;
+    Ok((selection.model, profile, report))
+}
+
+pub(in crate::integrations) fn configured_selection() -> Result<(PathBuf, Selection, PathBuf)> {
     let workspace = PathBuf::from(env::var("LUNIMA_EVAL_MODEL_WORKSPACE")?);
     if !workspace.join("connections.sqlite").is_file() {
         return Err("configured desktop workspace not found".into());
@@ -27,6 +33,5 @@ pub(super) fn configured() -> Result<(String, Profile, PathBuf)> {
         profile: approved["id"].as_str().ok_or("missing profile")?.into(),
         model,
     };
-    let profile = selected_profile(&vault, &selection)?;
-    Ok((selection.model, profile, report))
+    Ok((workspace, selection, report))
 }

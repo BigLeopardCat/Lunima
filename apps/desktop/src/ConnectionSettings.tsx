@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Cpu, Mail, MessagesSquare, Search, SlidersHorizontal, Users, X } from 'lucide-react'
-import AgentSettings from './AgentSettings'
+import { Activity, Cpu, Mail, MessagesSquare, Search, Users, X } from 'lucide-react'
 import DiagnosticSettings from './DiagnosticSettings'
 import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type SettingsTab } from './integrationClient'
 import ModelSettings from './ModelSettings'
@@ -14,9 +13,8 @@ const emptyMail: MailDraft = { to: '', subject: '', body: '' }
 const initialAccess: MailAccess = { mailbox: 'read', send: false }
 const categories = [
   { id: 'models', name: '模型服务', short: '模型', group: '对话', keywords: 'API Key 凭据 自定义', icon: Cpu },
-  { id: 'agent', name: '智能体', short: '智能体', group: '对话', keywords: '系统提示词 系统指令 角色 行为', icon: SlidersHorizontal },
   { id: 'collaboration', name: '本轮协作', short: '协作', group: '对话', keywords: '权限 委派 对话 授权 后续 跟进', icon: Users },
-  { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret 插件 事件 订阅 权限', icon: MessagesSquare },
+  { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret 插件 事件 订阅 权限 口吻 主动 通知', icon: MessagesSquare },
   { id: 'gmail', name: 'Gmail', short: 'Gmail', group: '集成', keywords: 'Google 邮箱 邮件 OAuth', icon: Mail },
   { id: 'diagnostics', name: '诊断日志', short: '日志', group: '应用', keywords: '问题排查 工具 关联编号 回执 级别 diagnostic log', icon: Activity },
 ] as const
@@ -103,9 +101,6 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
     <button className="settings-close" type="button" title="关闭设置" aria-label="关闭设置" onClick={close}><X size={17}/></button>
     <div className="settings-scroll" ref={scroll} aria-busy={busy}>
       <div className="settings-content">
-        <section hidden={tab !== 'agent'} aria-label="智能体设置">
-          {state?.instructions && <AgentSettings key={state.instructions.revision ?? 'default'} saved={state.instructions} apply={apply} busy={busy} run={run} notify={setNotice}/>}
-        </section>
         <section hidden={tab !== 'models'} aria-label="模型服务设置">
           {state ? <ModelSettings profiles={state.models} apply={apply} busy={busy} run={run} notify={setNotice}/> : !error && <p role="status">读取配置中…</p>}
         </section>

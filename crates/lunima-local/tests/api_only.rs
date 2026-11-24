@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 #[path = "api_only/conversations.rs"]
 mod conversations;
+#[path = "api_only/unanswered.rs"]
+mod unanswered;
 
 struct EchoApi;
 
@@ -86,7 +88,10 @@ impl WorkspacePlugin for FixturePlugin {
                     .open(self.root.join("sent"))?,
                 "{operation_id} {content}"
             )?;
-            if content == "recover this write" {
+            if matches!(
+                content,
+                "recover this write" | "reply to an authorized contact"
+            ) {
                 return Err("fixture receipt was lost".into());
             }
         }
@@ -94,6 +99,12 @@ impl WorkspacePlugin for FixturePlugin {
             return Ok("independent receipt".into());
         }
         Ok("platform-receipt".into())
+    }
+
+    fn preauthorizes_write(&self, operation: &str, args: &Value) -> Result<bool> {
+        Ok(self.id == "fixture"
+            && operation == "send"
+            && args["body"]["content"] == "reply to an authorized contact")
     }
 
     fn reconcile(
@@ -129,6 +140,9 @@ impl ChatProvider for EchoApi {
                 .iter()
                 .all(|message| !message.content.contains("must-stay-local"))
         );
+        if let Some(answer) = unanswered::model_response(messages)? {
+            return Ok(answer);
+        }
         if let Some(answer) = conversations::model_response(&messages.last().unwrap().content)? {
             return Ok(answer);
         }
@@ -163,11 +177,15 @@ impl ChatProvider for EchoApi {
                     json!({"action":"use_plugin","plugin":"independent","operation":"read","arguments":{}})
                 }.to_string());
             }
-            if goal == "recover a plugin write" {
+            if matches!(
+                goal,
+                "recover a plugin write" | "reply to an authorized contact"
+            ) {
                 return Ok(if let Some(receipt) = state["plugin_results"].get(0) {
                     json!({"action":"answer","text":receipt["result"]})
                 } else {
-                    json!({"action":"use_plugin","plugin":"fixture","operation":"send","arguments":{"body":{"content":"recover this write"}}})
+                    let content = if goal == "recover a plugin write" { "recover this write" } else { goal };
+                    json!({"action":"use_plugin","plugin":"fixture","operation":"send","arguments":{"body":{"content":content}}})
                 }.to_string());
             }
             if goal != "exercise an installed plugin" {
@@ -574,12 +592,23 @@ fn plugin_reconciliation_uses_original_operation_id_after_executor_restart() -> 
     let worker = Worker::start(root, true)?;
     let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
     let task = submit_chat(root, "recover a plugin write")?;
+    let direct_task = submit_chat(root, "reply to an authorized contact")?;
     let review = wait(&mut kernel, &task, "waiting")?;
     let Some(lunima_core::WaitReason::ActionApproval { request, .. }) = review.waiting_on.first()
     else {
         return Err("missing approval for fixture write".into());
     };
-    assert!(!root.join("sent").exists());
+    let direct = wait(&mut kernel, &direct_task, "waiting")?;
+    let direct_receipt = direct
+        .pending_receipts
+        .first()
+        .ok_or("missing unreviewed write receipt")?;
+    assert_eq!(direct_receipt.action.tool, "plugin.write.preauthorized");
+    let direct_send = format!(
+        "{} reply to an authorized contact\n",
+        direct_receipt.operation
+    );
+    assert_eq!(fs::read_to_string(root.join("sent"))?, direct_send);
     call(
         root,
         json!({"ReviewAction":{"target":{"task":task,"command_id":"approve-recovery-test","version":1},"request":request,"choice":"Approve"}}),
@@ -596,12 +625,22 @@ fn plugin_reconciliation_uses_original_operation_id_after_executor_restart() -> 
             .is_some_and(|evidence| evidence.contains("fixture receipt was lost"))
     );
     let operation = &receipt.operation;
-    let expected_send = format!("{operation} recover this write\n");
+    let expected_send = format!("{direct_send}{operation} recover this write\n");
     assert_eq!(fs::read_to_string(root.join("sent"))?, expected_send);
 
     drop(worker);
     let _replacement = Worker::start(root, true)?;
     fs::write(root.join("receipt-visible"), "visible")?;
+    call(
+        root,
+        json!({"Recheck":{"task":direct_task,"operation":direct_receipt.operation}}),
+    )?;
+    assert_eq!(
+        wait(&mut kernel, &direct_task, "completed")?
+            .artifact
+            .as_deref(),
+        Some("recovered provider receipt")
+    );
     call(root, json!({"Recheck":{"task":task,"operation":operation}}))?;
     let finished = wait(&mut kernel, &task, "completed")?;
     assert_eq!(

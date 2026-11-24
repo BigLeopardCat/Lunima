@@ -112,7 +112,7 @@ static OPERATIONS: &[Operation] = &[
     ),
     op!(
         "bot.guilds",
-        "List the bot's QQ guilds",
+        "List the bot's QQ guilds (频道); this endpoint covers guilds only",
         "GET",
         "/users/@me/guilds",
         [],

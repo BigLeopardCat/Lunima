@@ -3,8 +3,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use lunima_local::{
     Result,
     chat::{
-        Attachment, ChatProvider, Message, MessageAttachments, ModelRateLimited, Rejected,
-        Selection,
+        Attachment, ChatProvider, Message, MessageAttachments, ModelRateLimited, ModelTurn,
+        Progress, Rejected, Selection,
     },
     diagnostics::{self as diag, Domain, Event, Level, Record, Status},
 };
@@ -24,13 +24,14 @@ use uuid::Uuid;
 #[cfg(all(test, windows))]
 mod attachment_test;
 #[cfg(all(test, windows))]
-mod eval;
+pub(super) mod eval;
 #[cfg(all(test, windows))]
 mod evidence_eval;
 #[cfg(all(test, windows))]
 mod initiative_eval;
 #[cfg(all(test, windows))]
 mod pressure_eval;
+mod transport;
 
 #[derive(Serialize, Deserialize)]
 struct Profile {
@@ -263,7 +264,7 @@ impl Provider {
             root,
             http: Client::builder()
                 .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(120))
+                .timeout(transport::REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .build()?,
@@ -287,7 +288,34 @@ pub(super) fn validate_configured_selection(vault: &Vault, selection: &Selection
     selected_profile(vault, selection).map(|_| ())
 }
 
+fn standalone_turn<'a>(
+    conversation: &'a str,
+    selection: &'a Selection,
+    messages: &'a [Message],
+    attachments: &'a [MessageAttachments],
+) -> ModelTurn<'a> {
+    ModelTurn {
+        conversation,
+        external_source: None,
+        external_revision: None,
+        selection,
+        messages,
+        attachments,
+        before_retry: &|| Ok(()),
+    }
+}
+
 impl ChatProvider for Provider {
+    fn complete_isolated_turn(&self, turn: ModelTurn<'_>) -> Result<String> {
+        (turn.before_retry)()?;
+        self.reply(turn, None, false)
+    }
+
+    fn complete_turn(&self, turn: ModelTurn<'_>, progress: Option<Progress<'_>>) -> Result<String> {
+        let planner = progress.is_none();
+        self.reply(turn, progress, planner)
+    }
+
     fn validate_selection(&self, selection: &Selection) -> Result<()> {
         validate_configured_selection(&Vault::open(&self.root)?, selection)
     }
@@ -306,7 +334,11 @@ impl ChatProvider for Provider {
         selection: &Selection,
         messages: &[Message],
     ) -> Result<String> {
-        self.reply(conversation, selection, messages, &[], None, false)
+        self.reply(
+            standalone_turn(conversation, selection, messages, &[]),
+            None,
+            false,
+        )
     }
 
     fn complete_plan(
@@ -315,7 +347,11 @@ impl ChatProvider for Provider {
         selection: &Selection,
         messages: &[Message],
     ) -> Result<String> {
-        self.reply(conversation, selection, messages, &[], None, true)
+        self.reply(
+            standalone_turn(conversation, selection, messages, &[]),
+            None,
+            true,
+        )
     }
 
     fn complete_with_progress(
@@ -326,10 +362,7 @@ impl ChatProvider for Provider {
         progress: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<String> {
         self.reply(
-            conversation,
-            selection,
-            messages,
-            &[],
+            standalone_turn(conversation, selection, messages, &[]),
             Some(progress),
             false,
         )
@@ -344,10 +377,7 @@ impl ChatProvider for Provider {
         progress: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<String> {
         self.reply(
-            conversation,
-            selection,
-            messages,
-            attachments,
+            standalone_turn(conversation, selection, messages, attachments),
             Some(progress),
             false,
         )
@@ -471,17 +501,27 @@ fn decision_tool() -> Value {
     }})
 }
 
-type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
+struct CompletionPolicy<'a> {
+    planner: bool,
+    has_attachments: bool,
+    before_retry: &'a dyn Fn() -> Result<()>,
+}
 impl Provider {
     fn reply(
         &self,
-        conversation: &str,
-        selection: &Selection,
-        messages: &[Message],
-        attachments: &[MessageAttachments],
+        turn: ModelTurn<'_>,
         progress: Option<Progress<'_>>,
         planner: bool,
     ) -> Result<String> {
+        let ModelTurn {
+            conversation,
+            external_source,
+            external_revision,
+            selection,
+            messages,
+            attachments,
+            before_retry,
+        } = turn;
         let vault = Vault::open(&self.root)?;
         let profile = selected_profile(&vault, selection)?;
         let mut attached = attachments.iter().peekable();
@@ -506,53 +546,87 @@ impl Provider {
         if attached.next().is_some() {
             return Err(Rejected("附件与当前模型消息不匹配。".into()).into());
         }
-        let instructions = super::agent::load(&vault)?.effective();
-        if !instructions.is_empty() {
-            // Preserve the provider's single leading system message and the original file indices.
-            if let Some(WireMessage {
-                role: "system",
-                content: Content::Text(existing),
-            }) = payload.messages.first_mut()
-            {
-                *existing = format!("{instructions}\n\n{existing}").into();
-            } else {
-                payload.messages.insert(
-                    0,
-                    WireMessage {
-                        role: "system",
-                        content: Content::Text(instructions.into()),
-                    },
-                );
-            }
+        let instructions =
+            super::agent::reply_instructions(&vault, external_source, external_revision, planner)?;
+        // Preserve the provider's single leading system message and the original file indices.
+        if let Some(WireMessage {
+            role: "system",
+            content: Content::Text(existing),
+        }) = payload.messages.first_mut()
+        {
+            *existing = format!("{instructions}\n\n{existing}").into();
+        } else {
+            payload.messages.insert(
+                0,
+                WireMessage {
+                    role: "system",
+                    content: Content::Text(instructions),
+                },
+            );
         }
-        self.send_completion(
+        self.post_completion(
             &profile,
             conversation,
             payload,
             progress,
-            planner,
-            !attachments.is_empty(),
+            CompletionPolicy {
+                planner,
+                has_attachments: !attachments.is_empty(),
+                before_retry,
+            },
         )
     }
 
+    #[cfg(all(test, windows))]
     fn send_completion(
+        &self,
+        profile: &Profile,
+        conversation: &str,
+        payload: Completion<'_>,
+        progress: Option<Progress<'_>>,
+        planner: bool,
+        has_attachments: bool,
+    ) -> Result<String> {
+        self.post_completion(
+            profile,
+            conversation,
+            payload,
+            progress,
+            CompletionPolicy {
+                planner,
+                has_attachments,
+                before_retry: &|| Ok(()),
+            },
+        )
+    }
+
+    fn post_completion(
         &self,
         profile: &Profile,
         conversation: &str,
         mut payload: Completion<'_>,
         mut progress: Option<Progress<'_>>,
-        planner: bool,
-        has_attachments: bool,
+        policy: CompletionPolicy<'_>,
     ) -> Result<String> {
+        let CompletionPolicy {
+            planner,
+            has_attachments,
+            before_retry,
+        } = policy;
         let action = if planner { "model.plan" } else { "model.reply" };
         let transport = |level, status| {
             Record::new(Domain::Model, level, Event::ModelTransport)
                 .status(status)
                 .action(action)
         };
+        let deadline = Instant::now() + transport::REQUEST_TIMEOUT;
+        let mut retried_connection = false;
         let response = loop {
             let started = Instant::now();
-            let response = profile
+            let remaining = deadline
+                .checked_duration_since(started)
+                .ok_or("模型服务请求超时，未取得完整回复。")?;
+            let result = profile
                 .request(
                     &self.http,
                     reqwest::Method::POST,
@@ -560,25 +634,33 @@ impl Provider {
                     Some(conversation),
                 )?
                 .json(&payload)
-                .send()
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
-                    let status = if e.is_timeout() {
-                        Status::Timeout
-                    } else {
-                        Status::TransportError
-                    };
+                .timeout(remaining)
+                .send();
+            let response = match result {
+                Ok(response) => response,
+                Err(error) => {
+                    let failure = transport::Failure::classify(&error);
                     diag::record(
                         &self.root,
-                        transport(Level::Warn, status).elapsed(started.elapsed()),
+                        transport(Level::Warn, failure.status()).elapsed(started.elapsed()),
                     );
-                    if e.is_connect() {
-                        Rejected("无法连接模型 API，请检查地址及服务状态。".into()).into()
-                    } else if e.is_timeout() {
-                        "模型服务请求超时，未取得完整回复。".into()
-                    } else {
-                        "模型服务连接中断，未取得完整回复。".into()
+                    if !retried_connection
+                        && failure.retryable()
+                        && deadline.saturating_duration_since(Instant::now())
+                            > transport::RETRY_DELAY
+                    {
+                        retried_connection = true;
+                        std::thread::sleep(transport::RETRY_DELAY);
+                        before_retry()?;
+                        continue;
                     }
-                })?;
+                    return if error.is_connect() {
+                        Err(Rejected(failure.message().into()).into())
+                    } else {
+                        Err(failure.message().into())
+                    };
+                }
+            };
             let status = response.status();
             let level = if status.is_success() {
                 Level::Debug
@@ -604,6 +686,7 @@ impl Provider {
                     && tool_options_rejected(&body)
                 {
                     payload.tools = None;
+                    before_retry()?;
                     continue;
                 }
                 if let Some(message) = body["error"]["message"]
@@ -626,6 +709,7 @@ impl Provider {
                     {
                         progress = None;
                         payload.stream = false;
+                        before_retry()?;
                         continue;
                     }
                 }
@@ -654,9 +738,17 @@ impl Provider {
                 "模型流式回复不完整，请在模型服务端核实此次请求。".into()
             });
         }
-        let json = json_body(response).map_err(|_| {
-            diag::record(&self.root, transport(Level::Warn, Status::ParseError));
-            "模型服务返回了无法解析的响应。"
+        let json = json_body(response).map_err(|error| {
+            let (status, message) = if error.is::<std::io::Error>() {
+                (
+                    Status::BodyError,
+                    "模型响应正文未读取完整，请在模型服务端核实此次请求。",
+                )
+            } else {
+                (Status::ParseError, "模型服务返回了无法解析的响应。")
+            };
+            diag::record(&self.root, transport(Level::Warn, status));
+            message
         })?;
         completion_output(&json["choices"][0]["message"], planner)
     }

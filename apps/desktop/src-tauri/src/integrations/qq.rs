@@ -8,6 +8,8 @@ use std::path::Path;
 pub(crate) mod actions;
 #[cfg(feature = "qq-plugin")]
 mod plugin;
+#[cfg(feature = "qq-plugin")]
+pub(super) use plugin::reply_style;
 
 #[derive(Deserialize)]
 pub struct Setup {
@@ -15,8 +17,11 @@ pub struct Setup {
     pub secret: Option<String>,
     pub profile: Option<String>,
     pub model: Option<String>,
+    pub reply_style: Option<String>,
+    pub notify_owner: Option<bool>,
     pub scopes: Option<Vec<Scope>>,
     pub subscriptions: Option<Vec<Kind>>,
+    pub all_group_mentions: Option<bool>,
     pub private_replies: Option<PrivateReplies>,
     pub allow_images: Option<bool>,
     pub event_intents: Option<Vec<EventKind>>,
@@ -75,6 +80,13 @@ pub(super) enum Command {
     },
 }
 
+pub(super) fn defaults() -> Value {
+    #[cfg(feature = "qq-plugin")]
+    return serde_json::json!({ "reply_style": plugin::DEFAULT_REPLY_STYLE, "notify_owner": false });
+    #[cfg(not(feature = "qq-plugin"))]
+    Value::Null
+}
+
 pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
     #[cfg(feature = "qq-plugin")]
     return plugin::settings(root, vault);
@@ -98,8 +110,11 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
                 secret,
                 profile,
                 model,
+                reply_style,
+                notify_owner,
                 scopes,
                 subscriptions,
+                all_group_mentions,
                 private_replies,
                 allow_images,
                 event_intents,
@@ -109,8 +124,11 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
                     secret,
                     profile,
                     model,
+                    reply_style,
+                    notify_owner,
                     scopes,
                     subscriptions,
+                    all_group_mentions,
                     private_replies,
                     allow_images,
                     event_intents,

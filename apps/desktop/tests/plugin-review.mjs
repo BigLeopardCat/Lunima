@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { callTestExecutor, startFixtureExecutor, testWindow } from './webview.mjs'
+import { callTestExecutor, startFixtureExecutor, testWindow, waitForIpc } from './webview.mjs'
 
 const fixture = process.argv[2]
 assert.ok(fixture, 'Pass the test executable printed by cargo test --locked -p lunima-local --test api_only --no-run.')
@@ -29,40 +29,97 @@ try {
   const page = await desktop.launch()
   const review = page.getByRole('region', { name: '插件操作确认' })
   const composer = page.getByRole('textbox', { name: '消息', exact: true })
+  const approve = review.getByRole('button', { name: '允许执行', exact: true })
+  const decline = review.getByRole('button', { name: '拒绝', exact: true })
   const send = async text => {
     await composer.fill(text)
     await page.getByRole('button', { name: '发送消息', exact: true }).click()
   }
   async function submit() {
-    const { task } = await call({ Chat: { command_id: randomUUID(), conversation: randomUUID(), profile: randomUUID(),
+    const conversation = randomUUID()
+    const profile = randomUUID()
+    const { task } = await call({ Chat: { command_id: randomUUID(), conversation, profile,
       model: 'api-fixture', text: 'exercise an installed plugin' } })
     const row = page.getByRole('navigation', { name: '最近对话' }).getByRole('button', { name: /exercise an installed plugin/ })
       .filter({ has: page.getByTitle('等待回应') })
     await row.click()
-    await review.getByText('请确认这次插件操作', { exact: true }).waitFor()
+    await review.getByRole('heading', { name: '确认插件操作' }).waitFor()
+    await review.getByText('发送消息', { exact: true }).waitFor()
+    await review.getByText('review this', { exact: true }).waitFor()
+    assert.equal(await review.locator('pre').isVisible(), false)
+    await review.getByText('技术详情', { exact: true }).click()
     await review.getByText('send', { exact: true }).waitFor()
     assert.deepEqual(JSON.parse(await review.locator('pre').innerText()), { body: { content: 'review this' } })
     const snapshot = await call({ Show: { task } })
-    return snapshot.waiting_on.find(item => item.kind === 'action_approval').request
+    const { request } = snapshot.waiting_on.find(item => item.kind === 'action_approval')
+    await review.getByText(request, { exact: true }).waitFor()
+    await review.getByText('技术详情', { exact: true }).click()
+    return { task, request, conversation, profile }
   }
 
-  const approvedOperation = await submit()
-  const expectedWrites = [approvedOperation + ' review this']
+  async function assertAmendment({ task, request }, text) {
+    await send(text)
+    await page.getByRole('status').filter({ hasText: '已追加指令 · 第 2 版' }).waitFor()
+    const snapshot = await call({ Show: { task } })
+    assert.equal(snapshot.version, 2)
+    assert.ok(snapshot.goal.endsWith(text))
+    assert.ok(!snapshot.waiting_on?.some(item => item.request === request))
+    const selected = await page.evaluate(async () => {
+      const { workspace } = await window.__TAURI_INTERNALS__.invoke('connect')
+      return localStorage.getItem('selected:' + workspace)
+    })
+    assert.equal(selected, task)
+    await waitForIpc(page, async task => {
+      const snapshot = await window.__TAURI_INTERNALS__.invoke('request', { command: { Show: { task } } })
+      return snapshot.state === 'completed'
+    }, task)
+    assert.deepEqual(await sideEffects(), expectedWrites)
+  }
+
+  const approved = await submit()
+  const expectedWrites = [approved.request + ' review this']
   assert.deepEqual(await sideEffects(), [])
-  await send('继续')
-  await page.getByRole('alert').filter({ hasText: '确认执行' }).waitFor()
-  assert.deepEqual(await sideEffects(), [])
-  await send('确认执行。')
+  await page.reload()
+  await approve.waitFor()
+  await approve.evaluate(button => { button.click(); button.click() })
   await page.getByText('confirmed by platform', { exact: true }).waitFor()
+  await review.waitFor({ state: 'hidden' })
   assert.deepEqual(await sideEffects(), expectedWrites)
 
-  await submit()
-  await send('拒绝执行')
-  await review.getByText('已拒绝这次插件操作', { exact: true }).waitFor()
+  const amended = await submit()
+  const oversizedDraft = 'x'.repeat(16001)
+  await send(oversizedDraft)
+  await page.getByRole('alert').filter({ hasText: 'invalid steering instruction' }).waitFor()
+  assert.equal(await composer.inputValue(), oversizedDraft)
+  assert.equal((await call({ Show: { task: amended.task } })).waiting_on[0].request, amended.request)
+  await assertAmendment(amended, '先给我看一下新文案。')
+  await assertAmendment(await submit(), '确认执行。')
+
+  const refused = await submit()
+  const revision = '我想先比较两种不同的措辞。'
+  await composer.fill(revision)
+  await decline.click()
+  await review.getByRole('heading', { name: '已拒绝这次操作' }).waitFor()
+  assert.equal(await composer.inputValue(), revision)
+  assert.equal(await approve.count(), 0)
+  assert.deepEqual(await sideEffects(), expectedWrites)
+  await page.reload()
+  await review.getByRole('heading', { name: '已拒绝这次操作' }).waitFor()
+
+  const newerText = 'a newer turn in this conversation'
+  await call({ Chat: { command_id: randomUUID(), conversation: refused.conversation, profile: refused.profile,
+    model: 'api-fixture', text: newerText, anchor: refused.task } })
+  await page.getByRole('button', { name: '返回最新消息', exact: true }).click()
+  await page.getByRole('main').getByText(newerText, { exact: true }).waitFor()
+  assert.equal(await approve.count(), 0)
+  await page.getByRole('button', { name: '打开待处理任务', exact: true }).click()
+  await review.getByRole('heading', { name: '已拒绝这次操作' }).waitFor()
+  await assertAmendment(refused, revision)
+
   assert.deepEqual(await sideEffects(), expectedWrites)
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ result: 'passed', workspace, preview: 'exact operation and arguments', writes: 1,
-    accepted: '确认执行', refused: '拒绝执行' }))
+  console.log(JSON.stringify({ result: 'passed', workspace, preview: 'action summary and collapsed exact arguments', writes: 1,
+    clickDecisions: true, textAmendsWithoutApproval: true, draftRetainedOnFailure: true, reopenedOlderTurn: true }))
 } finally {
   try { await desktop.closeWindow() } finally { await stopWorker() }
 }

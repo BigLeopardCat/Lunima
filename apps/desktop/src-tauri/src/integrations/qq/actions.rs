@@ -1,4 +1,4 @@
-use super::{Vault, plugin};
+use super::{Kind, Scope, Vault, plugin};
 use lunima_local::{
     Result,
     chat::Rejected,
@@ -21,6 +21,7 @@ const MEDIA: [&str; 4] = [
     "media.upload_markdown_image",
     "media.send_channel_image",
 ];
+const COMPOSE: &str = "message.compose";
 
 pub(crate) struct QqOperations {
     root: PathBuf,
@@ -172,6 +173,37 @@ fn registered(name: &str) -> Result<&'static Operation> {
     operation(name).ok_or_else(|| Rejected("QQ 未注册此操作。".into()).into())
 }
 
+fn plain_message_target(name: &str, arguments: &Value) -> Option<Scope> {
+    let (kind, key) = match name {
+        "c2c.send" => (Kind::C2c, "user_openid"),
+        "group.send" => (Kind::Group, "group_openid"),
+        "channel.send" => (Kind::Channel, "channel_id"),
+        "guild_dm.send" => (Kind::GuildDirect, "guild_id"),
+        _ => return None,
+    };
+    let body = arguments["body"].as_object()?;
+    let content = body.get("content")?.as_str()?;
+    if content.trim().is_empty()
+        || content.contains("<qqbot-")
+        || (kind != Kind::C2c && (content.contains("@everyone") || content.contains("@全体成员")))
+        || body
+            .get("msg_type")
+            .is_some_and(|value| value.as_u64() != Some(0))
+        || body.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "content" | "msg_type" | "msg_id" | "event_id" | "msg_seq" | "message_reference"
+            )
+        })
+    {
+        return None;
+    }
+    Some(Scope {
+        kind,
+        id: arguments["path"][key].as_str()?.to_owned(),
+    })
+}
+
 impl WorkspacePlugin for QqOperations {
     fn id(&self) -> &'static str {
         "qq"
@@ -184,12 +216,22 @@ impl WorkspacePlugin for QqOperations {
     fn operations(&self) -> Vec<&'static str> {
         plugin::mailbox::OPERATIONS
             .into_iter()
+            .chain([COMPOSE])
             .chain(operations().iter().map(|op| op.name))
             .chain(MEDIA)
             .collect()
     }
 
+    fn public_draft_operation(&self) -> Option<&'static str> {
+        Some(COMPOSE)
+    }
+
     fn describe(&self, name: &str) -> Result<Value> {
+        if name == COMPOSE {
+            return Ok(
+                json!({"operation":name,"arguments":{"brief":"仅含可向收件人公开的写作要求"},"usage":"用户委托代拟 QQ 正文时可用。用户明确给出的原文直接用发送操作照发。"}),
+            );
+        }
         if plugin::mailbox::OPERATIONS.contains(&name) {
             return Ok(plugin::mailbox::describe(name));
         }
@@ -210,6 +252,14 @@ impl WorkspacePlugin for QqOperations {
     }
 
     fn definition(&self, name: &str) -> Option<ToolDefinition> {
+        if name == COMPOSE {
+            return Some(ToolDefinition {
+                description: "用 QQ 插件的回复风格代拟公开正文。草稿只返回给当前任务。".into(),
+                input_schema: json!({"type":"object","properties":{"brief":{"type":"string","minLength":1,"maxLength":4000}},"required":["brief"],"additionalProperties":false}),
+                effect: ToolEffect::Read,
+                receipt: "返回拟好的正文。发送需要另行调用已授权的 QQ 发送操作。".into(),
+            });
+        }
         let op = operation(name)?;
         let mut properties = serde_json::Map::new();
         let mut required = Vec::new();
@@ -252,6 +302,15 @@ impl WorkspacePlugin for QqOperations {
     }
 
     fn is_write(&self, name: &str, arguments: &Value) -> Result<bool> {
+        if name == COMPOSE {
+            if arguments["brief"]
+                .as_str()
+                .is_none_or(|brief| brief.trim().is_empty() || brief.chars().count() > 4000)
+            {
+                return Err("请输入 1 至 4000 字的公开草稿要求。".into());
+            }
+            return Ok(false);
+        }
         if plugin::mailbox::OPERATIONS.contains(&name) {
             plugin::mailbox::validate(name, arguments)?;
             return Ok(false);
@@ -262,6 +321,13 @@ impl WorkspacePlugin for QqOperations {
         let op = registered(name)?;
         op.validate(arguments)?;
         Ok(op.is_write())
+    }
+
+    fn preauthorizes_write(&self, name: &str, arguments: &Value) -> Result<bool> {
+        let Some(scope) = plain_message_target(name, arguments) else {
+            return Ok(false);
+        };
+        plugin::allows_message(&self.root, &scope)
     }
 
     fn execute(

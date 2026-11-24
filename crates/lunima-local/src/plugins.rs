@@ -9,7 +9,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) const READ: &str = "plugin.read";
 pub(crate) const WRITE: &str = "plugin.write";
+pub(crate) const PREAUTHORIZED_WRITE: &str = "plugin.write.preauthorized";
 pub use lunima_core::{ToolDefinition, ToolEffect};
+
+pub(crate) fn is_plugin_tool(tool: &str) -> bool {
+    matches!(tool, READ | WRITE | PREAUTHORIZED_WRITE)
+}
 
 #[derive(Debug)]
 pub(crate) struct InvalidArguments(pub Vec<lunima_core::FieldIssue>);
@@ -27,11 +32,20 @@ pub trait WorkspacePlugin: Send + Sync {
     /// Report an opaque, non-secret revision that changes when an installation or its grants change.
     fn active_revision(&self) -> Result<Option<String>>;
     fn operations(&self) -> Vec<&'static str>;
+    /// A host-rendered public draft uses the owner's selected model and returns text without sending.
+    fn public_draft_operation(&self) -> Option<&'static str> {
+        None
+    }
     fn describe(&self, operation: &str) -> Result<Value>;
     fn definition(&self, _operation: &str) -> Option<ToolDefinition> {
         None
     }
     fn is_write(&self, operation: &str, arguments: &Value) -> Result<bool>;
+    /// Return true only for a write covered by existing workspace consent for this target.
+    /// The host checks again at dispatch. All other writes go through individual review.
+    fn preauthorizes_write(&self, _operation: &str, _arguments: &Value) -> Result<bool> {
+        Ok(false)
+    }
     /// Use the stable Core operation ID for provider-side idempotency or correlation.
     /// Return a Rejected error only when no external effect can have occurred.
     fn execute(
@@ -85,12 +99,14 @@ struct Binding {
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Invocation {
     operation: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    public_draft: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     arguments: Option<Value>,
 }
 
 pub(crate) fn diagnostic_action(plugins: &WorkspacePlugins, action: &Action) -> &'static str {
-    let fallback = if action.tool == WRITE { WRITE } else { READ };
+    let fallback = if action.tool == READ { READ } else { WRITE };
     let Ok(binding) = serde_json::from_str::<Binding>(&action.resource) else {
         return fallback;
     };
@@ -124,7 +140,7 @@ pub(crate) fn grant_enabled(
                 plugin: plugin.id().into(),
                 revision,
             })?;
-            for tool in [READ, WRITE] {
+            for tool in [READ, WRITE, PREAUTHORIZED_WRITE] {
                 enabled.push(Grant {
                     tool: tool.into(),
                     resource: resource.clone(),
@@ -165,13 +181,15 @@ pub(crate) fn propose(
     operation: String,
     arguments: Option<Value>,
 ) -> Result<Decision> {
-    if !task.grants.iter().any(|grant| {
-        grant.tool == READ
-            && serde_json::from_str::<Binding>(&grant.resource)
-                .is_ok_and(|binding| binding.plugin == id)
-    }) {
-        return Err("本轮未授权使用该插件。".into());
-    }
+    let read = task
+        .grants
+        .iter()
+        .find(|grant| {
+            grant.tool == READ
+                && serde_json::from_str::<Binding>(&grant.resource)
+                    .is_ok_and(|binding| binding.plugin == id)
+        })
+        .ok_or("本轮未授权使用该插件。")?;
     let plugin = plugins
         .installed(id)
         .ok_or_else(|| Rejected("工作区未安装此插件。".into()))?;
@@ -185,7 +203,19 @@ pub(crate) fn propose(
         }
     }
     let tool = match &arguments {
-        Some(value) if plugin.is_write(&operation, value)? => WRITE,
+        Some(value) if plugin.is_write(&operation, value)? => {
+            // Tasks persisted before this grant existed retain their original approval boundary.
+            if task
+                .grants
+                .iter()
+                .any(|g| g.tool == PREAUTHORIZED_WRITE && g.resource == read.resource)
+                && plugin.preauthorizes_write(&operation, value)?
+            {
+                PREAUTHORIZED_WRITE
+            } else {
+                WRITE
+            }
+        }
         Some(_) => READ,
         None => {
             plugin.describe(&operation)?;
@@ -195,17 +225,15 @@ pub(crate) fn propose(
     let grant = task
         .grants
         .iter()
-        .find(|g| {
-            g.tool == tool
-                && serde_json::from_str::<Binding>(&g.resource).is_ok_and(|b| b.plugin == id)
-        })
+        .find(|g| g.tool == tool && g.resource == read.resource)
         .ok_or("本轮未授权使用该插件。")?;
     let invocation = Invocation {
+        public_draft: arguments.is_some() && plugin.public_draft_operation() == Some(&operation),
         operation,
         arguments,
     };
     if task.observations.iter().any(|obs| {
-        obs.action.tool == tool
+        is_plugin_tool(&obs.action.tool)
             && obs.action.resource == grant.resource
             && serde_json::from_str::<Invocation>(&obs.action.input)
                 .is_ok_and(|previous| previous == invocation)
@@ -223,6 +251,7 @@ pub(crate) fn execute(
     plugins: &WorkspacePlugins,
     operation_id: &str,
     action: &Action,
+    draft: impl FnOnce(&str, &str, &str) -> Result<String>,
 ) -> Result<String> {
     let binding: Binding = serde_json::from_str(&action.resource)?;
     let input: Invocation = serde_json::from_str(&action.input)?;
@@ -233,6 +262,9 @@ pub(crate) fn execute(
         return Err(Rejected("插件配置或授权已变更，请重新发起操作。".into()).into());
     }
     let Some(arguments) = input.arguments else {
+        if action.tool != READ {
+            return Err(Rejected("操作与本轮授权不符。".into()).into());
+        }
         let mut description = plugin.describe(&input.operation)?;
         if let Some(definition) = plugin.definition(&input.operation) {
             description["contract"] = serde_json::to_value(definition)?;
@@ -242,8 +274,23 @@ pub(crate) fn execute(
     let write = plugin
         .is_write(&input.operation, &arguments)
         .map_err(|e| Rejected(e.to_string()))?;
-    if write != (action.tool == WRITE) {
+    let allowed = match action.tool.as_str() {
+        READ => !write,
+        WRITE => write,
+        PREAUTHORIZED_WRITE if write => plugin
+            .preauthorizes_write(&input.operation, &arguments)
+            .map_err(|error| Rejected(error.to_string()))?,
+        _ => false,
+    };
+    if !allowed {
         return Err(Rejected("操作与本轮授权不符。".into()).into());
+    }
+    if input.public_draft {
+        if plugin.public_draft_operation() != Some(&input.operation) || action.tool != READ {
+            return Err(Rejected("插件拟稿操作已变更。".into()).into());
+        }
+        let brief = arguments["brief"].as_str().ok_or("缺少公开草稿要求。")?;
+        return draft(plugin.id(), &binding.revision, brief);
     }
     plugin.execute(&binding.revision, operation_id, &input.operation, arguments)
 }
@@ -255,6 +302,13 @@ pub(crate) fn reconcile(
 ) -> Result<Reconciliation> {
     let binding: Binding = serde_json::from_str(&action.resource)?;
     let input: Invocation = serde_json::from_str(&action.input)?;
+    if action.tool == READ {
+        return Ok(if input.public_draft {
+            Reconciliation::Unknown("尚未取得草稿模型的回执，请核对服务商调用记录。".into())
+        } else {
+            Reconciliation::SafeToRetry
+        });
+    }
     if let (Some(plugin), Some(arguments)) = (plugins.installed(&binding.plugin), input.arguments)
         && plugin.active_revision()?.as_deref() == Some(&binding.revision)
     {
@@ -268,4 +322,29 @@ pub(crate) fn reconcile(
     Ok(Reconciliation::Unknown(
         "插件配置或授权已变更，无法核实原操作。".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_public_model_draft_is_not_replayed_after_plugin_removal() -> Result<()> {
+        let plugins = WorkspacePlugins::default();
+        let mut action = Action {
+            tool: READ.into(),
+            resource: json!({"plugin":"channel","revision":"old"}).to_string(),
+            input: json!({"operation":"message.compose","public_draft":true,"arguments":{"brief":"hello"}}).to_string(),
+        };
+        assert!(matches!(
+            reconcile(&plugins, "original", &action)?,
+            Reconciliation::Unknown(_)
+        ));
+        action.input = json!({"operation":"inbox.recent","arguments":{}}).to_string();
+        assert!(matches!(
+            reconcile(&plugins, "read", &action)?,
+            Reconciliation::SafeToRetry
+        ));
+        Ok(())
+    }
 }

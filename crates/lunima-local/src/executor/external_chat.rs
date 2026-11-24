@@ -1,8 +1,8 @@
 use crate::{
-    chat::{ChatProvider, EXTERNAL_TENANT_PREFIX, Selection},
+    chat::{ChatProvider, EXTERNAL_REVISION, EXTERNAL_TENANT_PREFIX, Selection},
     chat_attachments,
 };
-use lunima_core::{Control, Database, Kernel, Result, Scheduler, Snapshot, TaskContext};
+use lunima_core::{Control, Database, Grant, Kernel, Result, Scheduler, Snapshot, TaskContext};
 use std::{path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
@@ -17,6 +17,11 @@ pub struct ExternalChats {
 }
 
 impl ExternalChats {
+    /// Wake desktop inbox watchers after an extension commits a Core contact decision.
+    pub fn inbox_changed(&self) {
+        self.scheduler.changed();
+    }
+
     pub(super) fn new(
         database: Database,
         scheduler: Scheduler,
@@ -70,12 +75,30 @@ impl ExternalConversation {
         selection: &Selection,
         attachments: &[String],
     ) -> Result<String> {
+        self.submit_with_revision(command, text, selection, attachments, None)
+    }
+
+    /// Bind channel settings to this turn while retaining the conversation's history.
+    pub fn submit_with_revision(
+        &self,
+        command: &str,
+        text: &str,
+        selection: &Selection,
+        attachments: &[String],
+        revision: Option<&str>,
+    ) -> Result<String> {
         if text.trim().is_empty() || text.len() > 24_000 {
             return Err("每条消息限 24,000 UTF-8 字节，且不能为空。".into());
         }
         self.chats.scheduler.health()?;
         self.chats.provider.validate_selection(selection)?;
         let mut grants = vec![selection.grant()?];
+        if let Some(revision) = revision {
+            grants.push(Grant {
+                tool: EXTERNAL_REVISION.into(),
+                resource: revision.to_owned(),
+            });
+        }
         grants.extend(chat_attachments::grants(
             &self.chats.root,
             &self.context,

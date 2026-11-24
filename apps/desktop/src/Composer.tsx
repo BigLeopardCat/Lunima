@@ -11,6 +11,7 @@ interface Props {
   notice: string
   feedback: string
   awaitingReply: boolean
+  reviewingAction: boolean
   controlsTask: boolean
   profiles: ModelProfile[]
   selectedModel: string
@@ -26,7 +27,7 @@ interface Props {
   stop?: () => void
 }
 
-export default function Composer({ busy, loading, notice, feedback, awaitingReply, controlsTask, profiles, selectedModel,
+export default function Composer({ busy, loading, notice, feedback, awaitingReply, reviewingAction, controlsTask, profiles, selectedModel,
   chooseModel, configureModel, supportsAttachments, draft, onText, onAttach, onRemove, expired, onSend, stop }: Props) {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
@@ -52,7 +53,7 @@ export default function Composer({ busy, loading, notice, feedback, awaitingRepl
       {pendingFiles > 0 && <p className="attachment-notice" role="status">正在读取附件…</p>}
       {expired && !loading && <p className="attachment-notice" role="status">原任务状态已变化。发送前将重新确认这段草稿的去向。</p>}
       <textarea ref={input} disabled={loading} aria-label="消息" rows={2}
-        placeholder={awaitingReply ? '回复 Lunima 的问题…' : '给 Lunima 发消息…'}
+        placeholder={awaitingReply ? '回复 Lunima 的问题…' : reviewingAction ? '补充或调整本轮要求…' : '给 Lunima 发消息…'}
         value={text} onChange={e => onText(e.target.value)} onCompositionStart={() => { composing.current = true }}
         onPaste={e => {
           const images = clipboardImages(e.clipboardData)

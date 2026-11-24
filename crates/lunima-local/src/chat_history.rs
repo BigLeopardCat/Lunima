@@ -1,5 +1,161 @@
 use crate::team;
-use lunima_core::{ContextEntry, Kernel, Observation, Result, TaskContext};
+use lunima_core::{ContextEntry, InputRequest, Kernel, Observation, Result, TaskContext};
+use rusqlite::{Connection, OpenFlags, params};
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Serialize)]
+pub(crate) struct Clarification {
+    pub version: i64,
+    #[serde(flatten)]
+    pub request: InputRequest,
+}
+
+pub(crate) struct Transcript(Connection);
+
+#[derive(Serialize)]
+pub(crate) struct TranscriptPage {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    input_requests: Vec<Clarification>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    earlier_questions_omitted: bool,
+}
+
+impl Transcript {
+    pub fn open(root: &Path) -> Result<Self> {
+        Ok(Self(Connection::open_with_flags(
+            root.join("state.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?))
+    }
+
+    pub fn visible_questions(&self, ctx: &TaskContext, task: &str) -> Result<TranscriptPage> {
+        self.questions(ctx, task, None, false)
+    }
+
+    pub fn answered(&self, ctx: &TaskContext, task: &str) -> Result<Vec<Clarification>> {
+        Ok(self.questions(ctx, task, None, true)?.input_requests)
+    }
+
+    /// An interrupted task that reached an external write, approval or collaborator
+    /// keeps its own recovery path. Its request must not seed a second planner.
+    pub fn can_include_unanswered(&self, ctx: &TaskContext, task: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_context c ON c.task=t.id
+             WHERE t.id=?1 AND c.tenant=?2 AND c.subject=?3 AND c.conversation=?4 AND c.agent=?5
+             AND t.state IN ('waiting','failed','cancelled')
+             AND NOT EXISTS(SELECT 1 FROM action_approvals p WHERE p.task=t.id)
+             AND NOT EXISTS(SELECT 1 FROM agent_requests r WHERE r.parent=t.id)
+             AND NOT EXISTS(SELECT 1 FROM actions a WHERE a.task=t.id
+                AND NOT (json_extract(a.action,'$.tool') IN (?6,?7)
+                     OR (json_extract(a.action,'$.tool')=?8 AND a.output IS NOT NULL))))",
+            params![
+                task,
+                ctx.tenant,
+                ctx.subject,
+                ctx.conversation,
+                ctx.agent,
+                crate::chat::TOOL,
+                team::PLAN,
+                crate::plugins::READ
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Enrich only the outbound planner view. Persisted actions still match their original
+    /// inputs when resuming after an upgrade. Current-version requests already appear there.
+    pub fn planner_input(
+        &self,
+        ctx: &TaskContext,
+        task: &str,
+        version: i64,
+        input: &str,
+    ) -> Result<String> {
+        let previous: Vec<_> = self
+            .questions(ctx, task, Some(version), true)?
+            .input_requests
+            .into_iter()
+            .filter(|entry| entry.version < version)
+            .collect();
+        if previous.is_empty() {
+            return Ok(input.into());
+        }
+        let mut state: serde_json::Value = serde_json::from_str(input)?;
+        let current = state["user_replies"]
+            .as_array_mut()
+            .ok_or("缺少本轮澄清记录。")?;
+        let mut combined = previous
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        combined.append(current);
+        *current = combined;
+        Ok(serde_json::to_string(&state)?)
+    }
+
+    /// A replace or a non-steering revision cuts the model's lineage. The owner can still
+    /// read earlier exchanges in the transcript. A late dispatch uses its own goal version.
+    fn questions(
+        &self,
+        ctx: &TaskContext,
+        task: &str,
+        through_version: Option<i64>,
+        for_model: bool,
+    ) -> Result<TranscriptPage> {
+        let mut stmt = self.0.prepare_cached(
+            "WITH RECURSIVE visible(task,version) AS (
+                SELECT t.id,MIN(t.version,COALESCE(?6,t.version)) FROM tasks t
+                JOIN task_context c ON c.task=t.id WHERE t.id=?1
+                AND c.tenant=?2 AND c.subject=?3 AND c.conversation=?4 AND c.agent=?5
+                AND NOT EXISTS (SELECT 1 FROM background_checks b WHERE b.task=t.id)
+            ), lineage(version) AS (
+                SELECT version FROM visible UNION ALL
+                SELECT l.version-1 FROM lineage l JOIN task_steering s
+                ON s.task=?1 AND s.version=l.version WHERE json_extract(s.feedback,'$.mode')='append'
+            )
+            SELECT i.version,i.id,i.question,i.state,i.reply
+            FROM input_requests i JOIN visible v ON v.task=i.task AND i.version<=v.version
+            WHERE NOT ?7 OR (i.state='answered' AND i.reply IS NOT NULL
+                AND i.version >= (SELECT MIN(version) FROM lineage))
+            ORDER BY i.rowid DESC LIMIT 33",
+        )?;
+        let mut questions = Vec::new();
+        let mut bytes = 0;
+        let mut earlier_questions_omitted = false;
+        let mut rows = stmt.query(params![
+            task,
+            ctx.tenant,
+            ctx.subject,
+            ctx.conversation,
+            ctx.agent,
+            through_version,
+            for_model
+        ])?;
+        while let Some(row) = rows.next()? {
+            let request = InputRequest {
+                id: row.get(1)?,
+                question: row.get(2)?,
+                state: row.get(3)?,
+                reply: row.get(4)?,
+            };
+            bytes += request.question.len() + request.reply.as_ref().map_or(0, String::len);
+            if bytes > 96_000 || questions.len() == 32 {
+                earlier_questions_omitted = true;
+                break;
+            }
+            questions.push(Clarification {
+                version: row.get(0)?,
+                request,
+            });
+        }
+        questions.reverse();
+        Ok(TranscriptPage {
+            input_requests: questions,
+            earlier_questions_omitted,
+        })
+    }
+}
 
 const UNEXECUTED: &str = "上一版把一条未执行的工具指令显示成了回复。可以重新发送查询。";
 
@@ -81,6 +237,56 @@ mod tests {
             leaked,
             &[receipt("plugin.read", leaked), output]
         ));
+    }
+
+    #[test]
+    fn only_the_owner_reads_recent_clarifications_and_knows_when_older_rows_were_omitted()
+    -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let path = workspace.path().join("state.sqlite");
+        let mut kernel = Kernel::open(&path)?;
+        let ctx = crate::chat::context(&uuid::Uuid::new_v4().to_string())?;
+        let task = kernel.submit_in_context(&ctx, "fixture", "question", &[])?;
+        let db = Connection::open(path)?;
+        for index in 0..33 {
+            db.execute(
+                "INSERT INTO input_requests(id,task,version,question,state,reply)
+                VALUES(?1,?2,1,'question','answered','answer')",
+                params![index.to_string(), task],
+            )?;
+        }
+        let transcript = Transcript::open(workspace.path())?;
+        let page = transcript.visible_questions(&ctx, &task)?;
+        assert!(page.earlier_questions_omitted);
+        assert_eq!(page.input_requests.len(), 32);
+        assert_eq!(page.input_requests.first().unwrap().request.id, "1");
+        assert_eq!(page.input_requests.last().unwrap().request.id, "32");
+        for other in [
+            TaskContext {
+                tenant: "other".into(),
+                ..ctx.clone()
+            },
+            TaskContext {
+                subject: "other".into(),
+                ..ctx.clone()
+            },
+            TaskContext {
+                conversation: "other".into(),
+                ..ctx.clone()
+            },
+            TaskContext {
+                agent: "other".into(),
+                ..ctx.clone()
+            },
+        ] {
+            assert!(
+                transcript
+                    .visible_questions(&other, &task)?
+                    .input_requests
+                    .is_empty()
+            );
+        }
+        Ok(())
     }
 
     #[test]

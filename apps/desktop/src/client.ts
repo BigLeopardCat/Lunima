@@ -9,7 +9,8 @@ export interface SteeringReceipt {
   version: number; mode: SteeringMode; text: string
   in_flight: number; withdrawn_peers: number; retained_peers: number
 }
-export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[] }
+interface InputRequest { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }
+export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[]; input_requests?: (InputRequest & { version: number })[]; earlier_questions_omitted?: boolean }
 export function chatRoom(task?: Summary | null) {
   const c = task?.context
   if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner') return c.conversation
@@ -32,6 +33,7 @@ export interface Delivery {
   state: 'pending' | 'approved' | 'declined' | 'withdrawn'; executor: string | null; result: string | null
 }
 export interface ActionReview { kind: 'action_approval' | 'action_declined'; request: string; action: Action }
+export type ReviewChoice = 'Approve' | 'Decline'
 export interface Snapshot extends Summary {
   grants: Turn['grants']
   artifact: string | null; problem: string | null; cursor: number; delivery?: Delivery
@@ -39,9 +41,9 @@ export interface Snapshot extends Summary {
   waiting_on?: ({ kind: 'receipt_review' | 'prior_operation'; operation: string } |
     ActionReview |
     { kind: 'before_dispatch' | 'delivery_approval' | 'delivery_declined' | 'user_input' | 'peer_replies' })[]
-  pending_receipts?: { operation: string; action: Action; evidence?: string }[]
+  pending_receipts?: { operation: string; version: number; action: Action; evidence?: string }[]
   answers?: { question: string; text: string; version: number }[]
-  input_requests?: { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }[]
+  input_requests?: InputRequest[]
   delegates?: {task:string; agent:string; conversation:string; question:string; state:TaskState; reply:string|null}[]
   requested_by?: string
   progress?: string
@@ -73,7 +75,7 @@ export type Command =
   | { Show: { task: string } }
   | { ReadDraft: { task: string; shared: boolean } }
   | { Reply: { target: Target; request: string; text: string } }
-  | { ReviewAction: { target: Target; request: string; choice: 'Approve' | 'Decline' } }
+  | { ReviewAction: { target: Target; request: string; choice: ReviewChoice } }
   | { Cancel: Target }
   | { Recheck: { task: string; operation: string } }
 

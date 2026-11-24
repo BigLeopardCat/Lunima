@@ -16,18 +16,45 @@ const workspace = path.join(directory, 'workspace')
 await mkdir(workspace)
 if (output) await mkdir(output, { recursive: true })
 const cases = ['你现在用QQ聊了什么', '?']
+const qqStyle = 'QQ 专用口吻 F3B6'
+const source = 'QQ 私聊 · authorized-sender'
+const finding = '有人主动分享了 F3B6 的验证观察，值得一起聊聊这个现象。'
+const followup = '那条发现为什么值得聊？'
+const followupReply = '因为它提供了一个可以重现的观察。'
 const read = { action: 'use_plugin', plugin: 'qq', operation: 'inbox.recent', arguments: {} }
 const invalid = { ...read, operation: 'describe_plugin', arguments: { plugin: 'qq', operation: 'inbox.recent' } }
+const answer = text => ({ role: 'assistant', content: null, tool_calls: [{ id: 'decision', type: 'function',
+  function: { name: 'lunima_decide', arguments: JSON.stringify({ action: 'answer', text }) } }] })
 const errors = []
 const count = [0, 0]
+const ownerCalls = { judgment: 0, reply: 0 }
 const server = createServer(async (req, res) => {
   try {
     assert.equal(req.url, '/v1/chat/completions')
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const payload = JSON.parse(Buffer.concat(chunks))
+    assert.equal(payload.model, 'fixture-flash')
+    assert.ok(!payload.messages.some(message => message.content.includes(qqStyle)))
+    if (!payload.tools) {
+      ownerCalls.judgment++
+      const evidence = JSON.parse(payload.messages.at(-1).content)
+      assert.equal(evidence.source, 'QQ 私聊')
+      assert.ok(!payload.messages.some(message => message.content.includes('authorized-sender')))
+      assert.match(evidence.observation, /F3B6/)
+      const content = JSON.stringify({ notify: true, message: finding })
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { role: 'assistant', content } }] }))
+      return
+    }
     assert.equal(payload.tools[0].function.name, 'lunima_decide')
     const state = JSON.parse(payload.messages.at(-1).content)
+    if (state.goal === followup) {
+      ownerCalls.reply++
+      assert.match(payload.messages[0].content, /桌面工作区的智能助手/)
+      assert.ok(payload.messages.some(message => message.content.includes(source) && message.content.includes(finding)))
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: answer(followupReply) }] }))
+      return
+    }
     const index = cases.indexOf(state.goal)
     assert.ok(index >= 0)
     count[index]++
@@ -37,9 +64,7 @@ const server = createServer(async (req, res) => {
       const { messages } = JSON.parse(result)
       assert.equal(messages.length, 1)
       assert.match(messages[0].text, /F3B6/)
-      const args = { action: 'answer', text: (index ? '核对结果：' : '最近收到：') + messages[0].text }
-      message = { role: 'assistant', content: null, tool_calls: [{ id: 'decision', type: 'function',
-        function: { name: 'lunima_decide', arguments: JSON.stringify(args) } }] }
+      message = answer((index ? '核对结果：' : '最近收到：') + messages[0].text)
     } else {
       const proposal = index && !state.decision_feedback ? invalid : read
       message = { role: 'assistant', content: '<' + JSON.stringify(proposal) + '>' }
@@ -54,7 +79,9 @@ server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 const worker = spawn(path.resolve(fixture), ['--ignored', '--exact',
   'integrations::qq::plugin::mailbox::tests::mailbox_http_fixture'], {
-  env: { ...process.env, LUNIMA_TEST_QQ_MAILBOX_WORKSPACE: workspace }, windowsHide: true, stdio: 'ignore',
+  env: { ...process.env, LUNIMA_TEST_QQ_MAILBOX_WORKSPACE: workspace,
+    LUNIMA_TEST_QQ_MAILBOX_MODEL_URL: 'http://127.0.0.1:' + server.address().port + '/v1' },
+  windowsHide: true, stdio: 'ignore',
 })
 const desktop = testWindow(path.resolve(binary), directory, workspace, e => errors.push(e.message))
 try {
@@ -66,11 +93,6 @@ try {
     await sleep(60)
   }
   const page = await desktop.launch()
-  await page.evaluate(async base => {
-    await window.__TAURI_INTERNALS__.invoke('integration', { command: { action: 'save_model', id: null,
-      name: '回环模型', base_url: base, api_key: null, models: ['fixture-flash'] } })
-  }, 'http://127.0.0.1:' + server.address().port + '/v1')
-  await page.reload()
   await page.getByRole('button', { name: '切换模型，当前为fixture-flash' }).waitFor()
   await page.evaluate(() => {
     window.testLeakedReply = false
@@ -97,9 +119,25 @@ try {
   assert.deepEqual(count, [2, 3])
   assert.equal(await page.evaluate(() => window.testLeakedReply), false)
   if (output) await page.screenshot({ path: path.join(output, 'qq-inbox-chat.png') })
+  await page.getByRole('button', { name: '通知与跟进', exact: true }).click()
+  const notifications = page.getByRole('dialog', { name: '通知与跟进' })
+  await notifications.getByRole('button').filter({ hasText: finding }).click()
+  await notifications.waitFor({ state: 'hidden' })
+  await page.locator('.model-reply').getByText(new RegExp(finding)).waitFor()
+  assert.match(await page.locator('.model-reply').last().innerText(), /QQ 私聊 · authorized-sender/)
+  const inbox = await callTestExecutor(workspace, { Inbox: { before: null } })
+  const delivered = inbox.filter(item => item.kind === 'finding_published' && item.subject.includes(finding))
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].read, true)
+  await page.getByRole('textbox', { name: '消息' }).fill(followup)
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await page.locator('.model-reply').getByText(followupReply, { exact: true }).waitFor()
+  assert.deepEqual(ownerCalls, { judgment: 1, reply: 1 })
+  if (output) await page.screenshot({ path: path.join(output, 'qq-owner-finding.png') })
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ inbox: 'real local plugin and HTTP adapter', turns: 2, verifiedReadReceipts: 2,
-    plannerRequests: count, malformedDecisionRepaired: true, controlJsonRendered: false }))
+    plannerRequests: count, malformedDecisionRepaired: true, controlJsonRendered: false,
+    ownerFinding: 'reported once with source and continued in its desktop conversation' }))
 } finally {
   await desktop.closeWindow()
   if (worker.exitCode === null && worker.signalCode === null) {

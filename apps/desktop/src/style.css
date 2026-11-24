@@ -126,14 +126,22 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .state-waiting { color: var(--warning); }
 .chat-thread .exchange { padding-block: 10px 20px; }
 .chat-thread .user-message { margin: 0 0 20px; }
+.chat-thread .clarification { margin-bottom: 12px; }
 .steering-message small { display: block; margin-top: 4px; }
 .chat-thread .bubble { background: var(--soft); color: var(--ink); border: 0; border-radius: 16px; padding: 8px 15px; }
 .model-reply { font-size: 15px; line-height: 1.78; overflow-wrap: anywhere; }
 .model-reply > * { margin: 0 0 .65em; }
 .model-reply > :last-child { margin-bottom: 0; }
-.plugin-review { border-left: 2px solid var(--accent); padding-left: 14px; }
-.plugin-review > p { color: var(--muted); font-size: 13px; }
-.plugin-review pre { max-height: 18rem; white-space: pre-wrap; }
+.plugin-review { border-left: 2px solid var(--accent); padding-left: 14px; font-size: 13px; }
+.model-reply .plugin-review h3 { margin: 0; font-size: 14px; }
+.plugin-review dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 5px 0; }
+.plugin-review dt, .plugin-review > p, .plugin-review summary { color: var(--muted); }
+.plugin-review dd { margin: 0; }
+.plugin-review-content { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-wrap; }
+.plugin-review details { margin-top: 4px; }
+.plugin-review summary { width: fit-content; cursor: pointer; }
+.plugin-review pre { margin: 4px 0 0; max-height: 14rem; overflow: auto; white-space: pre-wrap; }
+.plugin-review .card-actions { margin-top: 8px; }
 .model-reply :is(h1,h2,h3,h4) { font-size: 1.1em; margin-top: 1em; }
 .model-reply > :first-child { margin-top: 0; }
 .model-reply :is(ol,ul) { padding-left: 1.6em; }

@@ -260,6 +260,8 @@ struct ChatTurn {
     turn: ContextEntry,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<chat::AttachmentRef>,
+    #[serde(flatten)]
+    clarifications: crate::chat_history::TranscriptPage,
 }
 
 fn read_command(stream: &mut TcpStream, token: &str) -> Result<ClientCommand> {
@@ -534,8 +536,16 @@ fn handle(
             }
             scheduler.health()?;
             let ctx = if let Some(anchor) = anchor {
-                require_api_task(kernel, &anchor)?;
-                let ctx = owned_chat(kernel, &anchor)?;
+                let task = desktop_snapshot(kernel, &anchor)?;
+                let finding =
+                    task.background_check && task.state == "completed" && task.artifact.is_some();
+                if !finding && !chat::has_api_model(&task) {
+                    return Err(chat::LEGACY_TASK.into());
+                }
+                let ctx = task
+                    .context
+                    .filter(chat::is_chat)
+                    .ok_or("找不到当前工作区的对话。")?;
                 if ctx.conversation != conversation {
                     return Err("目标会话已改变。".into());
                 }
@@ -676,11 +686,7 @@ fn handle(
             }
             let mut tasks = kernel.visible_tasks()?;
             tasks.retain(|item| !item.context.as_ref().is_some_and(chat::is_external));
-            for item in &mut tasks {
-                if item.context.as_ref().is_some_and(chat::is_chat) {
-                    item.goal = item.goal.chars().take(80).collect();
-                }
-            }
+            conversations.display_goals(&mut tasks)?;
             let selected = task
                 .filter(|id| tasks.iter().any(|t| &t.id == id))
                 .map(|id| kernel.snapshot(&id).map(local_snapshot))
@@ -690,12 +696,14 @@ fn handle(
                 && let Some(ctx) = task.context.as_ref().filter(|c| chat::is_chat(c))
             {
                 let mut bytes = 0;
+                let transcript = crate::chat_history::Transcript::open(&host.root)?;
                 for turn in crate::chat_history::turns(kernel, ctx, &task.id, 32)?
                     .into_iter()
                     .rev()
                 {
                     let turn = ChatTurn {
                         attachments: chat_attachments::references(&turn.grants)?,
+                        clarifications: transcript.visible_questions(ctx, &turn.id)?,
                         turn,
                     };
                     bytes += serde_json::to_vec(&turn)?.len();

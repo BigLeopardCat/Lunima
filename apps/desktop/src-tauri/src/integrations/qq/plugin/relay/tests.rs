@@ -1,6 +1,8 @@
 use super::*;
 #[cfg(debug_assertions)]
-use crate::integrations::{agent, tests as http_fixture};
+mod owner;
+#[cfg(debug_assertions)]
+use crate::integrations::tests as http_fixture;
 use crate::integrations::{
     models,
     qq::{Command, EventKind, PrivateReplies, plugin},
@@ -30,8 +32,12 @@ fn config() -> Config {
             id: "shared_id".into(),
         }],
         private_replies: PrivateReplies::Selected,
+        all_group_mentions: false,
+        notify_owner: false,
+        owner_epoch: Uuid::nil(),
         profile: None,
         model: None,
+        reply_style: String::new(),
         allow_images: false,
         event_intents: vec![EventKind::GuildMessages, EventKind::Interaction],
         epoch: Uuid::new_v4(),
@@ -54,6 +60,81 @@ fn bind_model(vault: &Vault, config: &mut Config) -> Result<()> {
 }
 
 #[test]
+fn reply_style_stays_in_the_qq_installation_across_restart_and_upgrade() -> Result<()> {
+    use crate::integrations::agent::{LUNIMA, reply_instructions};
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    assert_eq!(reply_instructions(&vault, None, None, false)?, LUNIMA);
+    vault.save("agent_instructions", &"私有旧设置")?;
+    let saved = vault.get::<String>("agent_instructions")?;
+    let mut old = serde_json::to_value(config())?;
+    old.as_object_mut().unwrap().remove("reply_style");
+    vault.save(CONFIG, &old)?;
+    let epoch = old["epoch"].as_str().unwrap();
+    let (_, settings) = plugin::settings(root, &vault)?;
+    assert_eq!(settings["reply_style"], "");
+    let default = settings["default_reply_style"].as_str().unwrap();
+    assert!(default.contains("泠月喵"));
+    assert_eq!(
+        reply_instructions(&vault, Some("qq"), Some(epoch), false)?,
+        default
+    );
+    let save = |vault: &Vault, args: serde_json::Value| -> Result<()> {
+        plugin::run(root, vault, Command::Save(serde_json::from_value(args)?))
+    };
+    save(
+        &vault,
+        json!({"app_id":"123","reply_style":"简洁的群聊语气"}),
+    )?;
+    drop(vault);
+    let vault = Vault::open(root)?;
+    save(&vault, json!({"app_id":"123"}))?;
+    for (source, planner) in [
+        (None, false),
+        (None, true),
+        (Some("other"), false),
+        (Some("qq"), true),
+    ] {
+        assert_eq!(
+            reply_instructions(&vault, source, Some(epoch), planner)?,
+            LUNIMA
+        );
+    }
+    assert_eq!(
+        reply_instructions(&vault, Some("qq"), Some(epoch), false)?,
+        "简洁的群聊语气"
+    );
+    assert_eq!(
+        reply_instructions(&vault, Some("qq"), None, false)?,
+        default
+    );
+    assert!(
+        save(
+            &vault,
+            json!({"app_id":"123","reply_style":"猫".repeat(8001)})
+        )
+        .is_err()
+    );
+    save(&vault, json!({"app_id":"123","reply_style":""}))?;
+    assert_eq!(
+        reply_instructions(&vault, Some("qq"), Some(epoch), false)?,
+        default
+    );
+    save(
+        &vault,
+        json!({"app_id":"123","reply_style":"仅属于这个机器人"}),
+    )?;
+    save(&vault, json!({"app_id":"456","secret":"replacement"}))?;
+    assert!(reply_instructions(&vault, Some("qq"), Some(epoch), false).is_err());
+    let status = crate::integrations::status(root, &vault)?;
+    assert_eq!(status["qq"]["reply_style"], "");
+    assert!(!status.to_string().contains("私有旧设置"));
+    assert_eq!(saved, vault.get::<String>("agent_instructions")?);
+    Ok(())
+}
+
+#[test]
 fn default_private_replies_and_legacy_migration_keep_explicit_scope() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
@@ -68,9 +149,17 @@ fn default_private_replies_and_legacy_migration_keep_explicit_scope() -> Result<
     let fresh = vault.get::<Config>(CONFIG)?.1;
     assert!(fresh.scopes.is_empty());
     assert_eq!(fresh.private_replies, PrivateReplies::All);
+    assert!(!fresh.notify_owner);
+    assert!(fresh.owner_epoch.is_nil());
     let mut legacy = serde_json::to_value(config())?;
     legacy.as_object_mut().unwrap().remove("private_replies");
+    legacy.as_object_mut().unwrap().remove("all_group_mentions");
+    legacy.as_object_mut().unwrap().remove("notify_owner");
+    legacy.as_object_mut().unwrap().remove("owner_epoch");
     let loaded: Config = serde_json::from_value(legacy.clone())?;
+    assert!(!loaded.all_group_mentions);
+    assert!(!loaded.notify_owner);
+    assert!(loaded.owner_epoch.is_nil());
     assert_eq!(loaded.private_replies, PrivateReplies::Selected);
     let listed = Scope {
         kind: Kind::C2c,
@@ -117,6 +206,21 @@ fn default_private_replies_and_legacy_migration_keep_explicit_scope() -> Result<
         kind: Kind::Group,
         id: "shared_id".into()
     }));
+    let save = |json| plugin::run(root, &vault, Command::Save(serde_json::from_value(json)?));
+    save(json!({"app_id":"123","notify_owner":true}))?;
+    let opted_in = vault.get::<Config>(CONFIG)?.1;
+    assert!(opted_in.notify_owner);
+    assert_eq!(opted_in.epoch, switched.epoch);
+    assert_ne!(opted_in.owner_epoch, switched.owner_epoch);
+    save(json!({"app_id":"123"}))?;
+    let preserved = vault.get::<Config>(CONFIG)?.1;
+    assert!(preserved.notify_owner);
+    assert_eq!(preserved.owner_epoch, opted_in.owner_epoch);
+    save(json!({"app_id":"123","notify_owner":false}))?;
+    let opted_out = vault.get::<Config>(CONFIG)?.1;
+    assert!(!opted_out.notify_owner);
+    assert_eq!(opted_out.epoch, opted_in.epoch);
+    assert_ne!(opted_out.owner_epoch, opted_in.owner_epoch);
     Ok(())
 }
 
@@ -195,6 +299,63 @@ fn event(kind: &str, id: &str, content: &str) -> Event {
 }
 
 #[test]
+fn ordinary_text_requires_an_authorized_recipient_and_keeps_sensitive_actions_reviewed()
+-> Result<()> {
+    use crate::integrations::qq::actions::QqOperations;
+    use lunima_local::plugins::WorkspacePlugin;
+
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    let store = Store::open(root)?;
+    let mut settings = config();
+    settings.scopes.clear();
+    settings.private_replies = PrivateReplies::All;
+    settings.all_group_mentions = true;
+    vault.save(CONFIG, &settings)?;
+    let plugin = QqOperations::new(root.into());
+    let dm = json!({"path":{"user_openid":"shared_id"},"body":{"content":"hello","msg_type":0}});
+    let group = json!({"path":{"group_openid":"shared_id"},"body":{"content":"hello"}});
+    assert!(!plugin.preauthorizes_write("c2c.send", &dm)?);
+    accept(
+        root,
+        &vault,
+        &store,
+        settings.epoch,
+        &event("C2C_MESSAGE_CREATE", "inbound", "hello"),
+    )?;
+    assert!(plugin.is_write("c2c.send", &dm)? && plugin.preauthorizes_write("c2c.send", &dm)?);
+    assert!(!plugin.preauthorizes_write("group.send", &group)?);
+    accept(
+        root,
+        &vault,
+        &store,
+        settings.epoch,
+        &event("GROUP_AT_MESSAGE_CREATE", "mention", "hello"),
+    )?;
+    assert!(plugin.preauthorizes_write("group.send", &group)?);
+    let mut broadcast = group.clone();
+    broadcast["body"]["content"] = json!("<qqbot-at-everyone /> hello");
+    assert!(!plugin.preauthorizes_write("group.send", &broadcast)?);
+    assert!(!plugin.preauthorizes_write("group.remove_members", &group)?);
+    let mut card = dm.clone();
+    card["body"]["keyboard"] = json!({"id":"example"});
+    assert!(!plugin.preauthorizes_write("c2c.send", &card)?);
+    accept(
+        root,
+        &vault,
+        &store,
+        settings.epoch,
+        &event("GROUP_DEL_ROBOT", "withdrawn", ""),
+    )?;
+    assert!(!plugin.preauthorizes_write("group.send", &group)?);
+    settings.private_replies = PrivateReplies::Selected;
+    vault.save(CONFIG, &settings)?;
+    assert!(!plugin.preauthorizes_write("c2c.send", &dm)?);
+    Ok(())
+}
+
+#[test]
 fn qq_replay_is_scoped_and_discovery_never_releases_an_old_event() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
@@ -248,6 +409,76 @@ fn qq_replay_is_scoped_and_discovery_never_releases_an_old_event() -> Result<()>
         Some("now accepted")
     );
     assert_eq!(store.stale(config.epoch)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn departure_fences_unseen_late_mentions_and_predeparture_replies_across_rejoin() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    let store = Store::open(root)?;
+    let mut config = config();
+    config.all_group_mentions = true;
+    bind_model(&vault, &mut config)?;
+    vault.save(CONFIG, &config)?;
+    let deliver = |kind, id, time: serde_json::Value| {
+        let mut e = event(kind, id, "group text");
+        e.data["timestamp"] = time;
+        accept(root, &vault, &store, config.epoch, &e)
+    };
+    let mentions = || {
+        store
+            .connection()
+            .query_row("SELECT COUNT(*) FROM mailbox", [], |r| r.get::<_, i64>(0))
+    };
+    let at = "GROUP_AT_MESSAGE_CREATE";
+    let add = "GROUP_ADD_ROBOT";
+    let del = "GROUP_DEL_ROBOT";
+    deliver(at, "m20", json!("1970-01-01T00:00:20Z"))?;
+    let old = store.pending(config.epoch)?.remove(0);
+    assert!(store.begin_reply(old.number, &["reply".into()])?);
+    deliver(at, "m10", json!("1970-01-01T00:00:10Z"))?;
+    assert_eq!(mentions()?, 2); // Reordered messages during uninterrupted membership.
+    deliver(del, "left", json!(30))?;
+    for (id, time) in [
+        ("old", json!("1970-01-01T00:00:29Z")),
+        ("tie", json!("1970-01-01T00:00:30Z")),
+        ("ambiguous", json!(null)),
+    ] {
+        deliver(at, id, time)?;
+    }
+    assert_eq!(mentions()?, 2);
+    assert!(
+        store
+            .pending(config.epoch)?
+            .iter()
+            .all(|j| j.expires_at == 0)
+    );
+    deliver(add, "old-join", json!(29))?;
+    deliver(add, "tied-join", json!(30))?;
+    assert!(store.targets(&config.app_id)?.is_empty());
+    dispatch(root, config.epoch, &old, |_, _, _| {
+        panic!("departed group received a passive reply")
+    })?;
+    deliver(at, "reestablish", json!("1970-01-01T00:00:32Z"))?;
+    deliver(at, "even-later-old", json!("1970-01-01T00:00:27Z"))?;
+    assert_eq!(mentions()?, 3);
+    let queued = store.pending(config.epoch)?.remove(0); // Previously admitted but never dispatched.
+    assert!(!store.reply_eligible(&queued)?);
+    assert!(!store.reply_eligible(&old)?);
+    deliver(del, "untimed-removal", json!(null))?;
+    deliver(at, "after-unknown", json!(null))?;
+    deliver(at, "unorderable", json!("1970-01-01T00:00:45Z"))?;
+    assert_eq!(mentions()?, 3);
+    deliver(add, "fresh-untimed-join", json!(null))?;
+    deliver(at, "new-chat", json!(null))?;
+    assert_eq!(mentions()?, 4);
+    deliver(del, "left-again", json!(null))?;
+    // Evict the event feed entry. Replayed untimed joins still cannot reauthorize the group.
+    store.connection().execute("DELETE FROM events", [])?;
+    deliver(add, "fresh-untimed-join", json!(null))?;
+    assert!(store.targets(&config.app_id)?.is_empty());
     Ok(())
 }
 
@@ -371,7 +602,9 @@ fn relay_fixture() -> Result<()> {
         &root,
         2,
         Arc::new(models::Provider::new(root.clone())?),
-        Vec::new(),
+        vec![Arc::new(
+            crate::integrations::qq::actions::QqOperations::new(root.clone()),
+        )],
         move |chats| {
             thread::spawn(move || {
                 let result = match replay(&replay_root, &api, &chats) {
@@ -410,6 +643,12 @@ fn replay(root: &Path, api: &str, chats: &ExternalChats) -> Result<()> {
         "我是新的联系人",
     );
     new_contact.data["author"] = json!({"user_openid":"new_contact"});
+    let mut group = event(
+        "GROUP_AT_MESSAGE_CREATE",
+        "group-message",
+        "独立群聊的公开问题",
+    );
+    group.data["group_openid"] = json!("allowed_group");
     for item in [&untrusted, &message, &message] {
         accept(root, &vault, &store, config.epoch, item)?;
     }
@@ -424,7 +663,7 @@ fn replay(root: &Path, api: &str, chats: &ExternalChats) -> Result<()> {
         )?),
     };
     let deadline = Instant::now() + Duration::from_secs(10);
-    for current in [&message, &followup, &new_contact] {
+    for current in [&message, &followup, &new_contact, &group] {
         accept(root, &vault, &store, config.epoch, current)?;
         let mut workers = Workers::default();
         loop {
@@ -471,6 +710,7 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
         r#"{"choices":[{"message":{"content":"离线验证回复"}}]}"#,
         r#"{"choices":[{"message":{"content":"后续私聊回复"}}]}"#,
         r#"{"choices":[{"message":{"content":"新联系人回复"}}]}"#,
+        r#"{"choices":[{"message":{"content":"群聊回复"}}]}"#,
     ]);
     models::save(
         &vault,
@@ -480,10 +720,14 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
         None,
         Some(vec!["qq-fixture-model".into()]),
     )?;
-    agent::save(&vault, "QQ 回放使用的人设", None)?;
+    vault.save("agent_instructions", &"旧版私有指令")?;
     let mut config = config();
+    config.reply_style = "QQ 回放使用的人设".into();
     config.private_replies = PrivateReplies::All;
-    config.scopes.clear();
+    config.scopes = vec![Scope {
+        kind: Kind::Group,
+        id: "allowed_group".into(),
+    }];
     config.profile = Some(vault.model_ids()?.remove(0));
     config.model = Some("qq-fixture-model".into());
     vault.save(CONFIG, &config)?;
@@ -492,6 +736,7 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
         r#"{"id":"qq-fixture-receipt"}"#,
         r#"{"id":"qq-fixture-followup"}"#,
         r#"{"id":"qq-fixture-new-contact"}"#,
+        r#"{"id":"qq-fixture-group"}"#,
     ]);
     let mut worker = Fixture(
         std::process::Command::new(std::env::current_exe()?)
@@ -517,8 +762,12 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
         thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(result, json!({"ok":true}));
-    let [(route, _, request), (_, _, followup), (_, _, new_contact)] =
-        model_request.join().unwrap();
+    let [
+        (route, _, request),
+        (_, _, followup),
+        (_, _, new_contact),
+        (_, _, group),
+    ] = model_request.join().unwrap();
     assert_eq!(route, "POST /v1/chat/completions HTTP/1.1");
     assert_eq!(request["model"], "qq-fixture-model");
     assert_eq!(
@@ -544,7 +793,25 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
             {"role":"user","content":"我是新的联系人"},
         ])
     );
-    let [credential, first_reply, followup_reply, new_contact_reply] = qq_requests.join().unwrap();
+    assert_eq!(
+        group["messages"],
+        json!([
+            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"user","content":"独立群聊的公开问题"}
+        ])
+    );
+    let [
+        credential,
+        first_reply,
+        followup_reply,
+        new_contact_reply,
+        group_reply,
+    ] = qq_requests.join().unwrap();
+    assert_eq!(
+        group_reply.0,
+        "POST /v2/groups/allowed_group/messages HTTP/1.1"
+    );
+    assert_eq!(group_reply.2["content"], "群聊回复");
     assert_eq!(credential.0, "POST /app/getAppAccessToken HTTP/1.1");
     for ((route, authorization, reply), (user, id, answer)) in [
         (
@@ -570,7 +837,7 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     let database = rusqlite::Connection::open(root.join("state.sqlite"))?;
     assert_eq!(
         database.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))?,
-        3
+        4
     );
     assert_eq!(protocol::call(root, ClientCommand::List)?, json!([]));
     let receipts = rusqlite::Connection::open(root.join("qq-plugin.sqlite"))?;
@@ -579,7 +846,7 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
             .get::<_, i64>(
             0
         ))?,
-        3
+        4
     );
     assert_eq!(
         receipts.query_row(
@@ -597,7 +864,7 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
             .iter()
             .filter(|entry| entry["event"] == "qq_delivery" && entry["status"] == "succeeded")
             .count()
-            == 3
+            == 4
         {
             let first = entries
                 .iter()
@@ -638,5 +905,63 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     ] {
         assert!(!log.contains(secret));
     }
+
+    let (url, received) = http_fixture::services([
+        r#"{"choices":[{"message":{"content":"{\"action\":\"use_plugin\",\"plugin\":\"qq\",\"operation\":\"message.compose\",\"arguments\":{\"brief\":\"感谢大家的参与\"}}"}}]}"#,
+        r#"{"choices":[{"message":{"content":"给群里的公开草稿"}}]}"#,
+        r#"{"choices":[{"message":{"content":"{\"action\":\"answer\",\"text\":\"草稿已准备好。\"}"}}]}"#,
+    ]);
+    models::save(
+        &vault,
+        None,
+        "owner",
+        &format!("{url}/v1"),
+        None,
+        Some(vec!["owner-model".into()]),
+    )?;
+    let owner_goal = "私有计划 95AB。请代拟一段 QQ 公开感谢，不用发。";
+    let task = protocol::desktop_call(
+        root,
+        serde_json::from_value(json!({"Chat":{
+            "text":owner_goal,"profile":vault.model_ids()?.pop().unwrap(),"model":"owner-model",
+            "conversation":Uuid::new_v4().to_string(),"command_id":Uuid::new_v4().to_string()
+        }}))?,
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let result = protocol::desktop_call(
+            root,
+            ClientCommand::Show {
+                task: task["task"].as_str().unwrap().into(),
+            },
+        )?;
+        if result["state"] == "completed" {
+            assert_eq!(result["artifact"], "草稿已准备好。");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && result["state"] != "failed",
+            "{result}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let [(_, _, plan), (_, _, draft), (_, _, finish)] = received.join().unwrap();
+    for request in [&plan, &finish] {
+        let system = request["messages"][0]["content"].as_str().unwrap();
+        assert!(system.starts_with(crate::integrations::agent::LUNIMA));
+        assert!(!request.to_string().contains("QQ 回放使用的人设"));
+        assert!(!request.to_string().contains("旧版私有指令"));
+        assert!(request["tools"].is_array());
+    }
+    assert_eq!(draft["model"], "owner-model");
+    assert_eq!(
+        draft["messages"],
+        json!([
+            {"role":"system","content":"QQ 回放使用的人设\n\n只拟写可直接发给对方的公开消息正文。"},
+            {"role":"user","content":"感谢大家的参与"}
+        ])
+    );
+    assert!(draft.get("tools").is_none());
+    assert!(finish.to_string().contains("给群里的公开草稿"));
     Ok(())
 }

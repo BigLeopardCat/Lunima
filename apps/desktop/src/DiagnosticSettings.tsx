@@ -20,6 +20,7 @@ const statusLabels: Record<string, string> = {
   parse_error: '解析失败', connecting: '正在连接', connected: '已连接', resumed: '已恢复连接', reconnecting: '正在重连', queued: '已排队',
   duplicate: '重复事件', model_required: '尚未选择模型', model_unavailable: '模型不可用', malformed: '格式无效', queue_full: '队列已满',
   timeout: '超时', transport_error: '网络异常', client_error: '请求遭拒', server_error: '服务异常', rate_limited: '限流', cancelled: '已取消',
+  dns_error: 'DNS 解析失败', tls_error: 'TLS 握手失败', proxy_error: '代理隧道失败', connect_error: '连接失败', connect_timeout: '建立连接超时', body_error: '读取响应失败',
   not_found: '未找到', conflict: '冲突', permission_denied: '权限不足', empty: '无记录', expired: '已过期', partial: '部分完成', waiting: '等待中',
 }
 const displayTime = new Intl.DateTimeFormat('zh-CN', {

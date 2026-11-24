@@ -1,8 +1,9 @@
 use super::*;
+use crate::integrations::models;
 use crate::integrations::qq::{
     Command, PrivateReplies,
     actions::QqOperations,
-    plugin::{relay, run},
+    plugin::{findings, relay, run},
 };
 use lunima_local::{
     chat::{ChatProvider, Message, Selection},
@@ -20,6 +21,7 @@ use std::{
 use uuid::Uuid;
 
 const TEXT: &str = "这个工作区实际收到的 QQ 文本，编号 F3B6。";
+const SEND_REQUEST: &str = "给之前来信的联系人回一句收到。";
 const DENIED: &str = "这条来源未授权的历史消息不可读取。";
 
 #[test]
@@ -30,7 +32,26 @@ fn mailbox_http_fixture() -> Result<()> {
             .ok_or("missing mailbox fixture path")?,
     );
     let vault = Vault::open(&root)?;
-    let config = config();
+    let addr = std::env::var("LUNIMA_TEST_QQ_MAILBOX_MODEL_URL")?;
+    models::save(
+        &vault,
+        None,
+        "回环模型",
+        &addr,
+        None,
+        Some(vec!["fixture-flash".into()]),
+    )?;
+    let profile = models::summaries(&vault)?
+        .into_iter()
+        .next()
+        .and_then(|p| p["id"].as_str().map(str::to_owned))
+        .ok_or("missing fixture model")?;
+    let mut config = config();
+    config.model = Some("fixture-flash".into());
+    config.profile = Some(profile);
+    config.notify_owner = true;
+    config.owner_epoch = Uuid::new_v4();
+    config.reply_style = "QQ 专用口吻 F3B6".into();
     vault.save(CONFIG, &config)?;
     let store = Store::open(&root)?;
     relay::accept(
@@ -45,7 +66,13 @@ fn mailbox_http_fixture() -> Result<()> {
         2,
         Arc::new(crate::integrations::models::Provider::new(root.clone())?),
         vec![Arc::new(QqOperations::new(root.clone()))],
-        |_| Ok(()),
+        |chats| {
+            let root = root.clone();
+            thread::Builder::new()
+                .name("qq-mailbox-fixture-findings".into())
+                .spawn(move || findings::run(&root, chats))?;
+            Ok(())
+        },
     )
 }
 
@@ -61,8 +88,12 @@ fn config() -> Config {
             id: "authorized-sender".into(),
         }],
         private_replies: PrivateReplies::Selected,
+        all_group_mentions: false,
+        notify_owner: false,
+        owner_epoch: Uuid::nil(),
         profile: None,
         model: None,
+        reply_style: String::new(),
         allow_images: false,
         event_intents: Vec::new(),
         epoch: Uuid::new_v4(),
@@ -86,6 +117,16 @@ impl ChatProvider for FixtureModel {
         let Ok(state) = serde_json::from_str::<Value>(content) else {
             return Ok("来访者只获得普通模型回复。".into());
         };
+        if state["goal"] == SEND_REQUEST {
+            let Some(result) = state["plugin_results"].get(0) else {
+                return Ok(json!({"action":"use_plugin","plugin":"qq","operation":"c2c.send",
+                    "arguments":{"path":{"user_openid":"authorized-sender"},"body":{"msg_type":0,"content":"收到"}}}).to_string());
+            };
+            let stored: Value =
+                serde_json::from_str(result["result"].as_str().ok_or("missing QQ send result")?)?;
+            assert_eq!(stored["data"]["id"], "loopback-send-receipt");
+            return Ok(json!({"action":"answer","text":"QQ 已确认送达。"}).to_string());
+        }
         assert_eq!(state["goal"], "QQ 最近收到什么消息？");
         assert!(!content.contains(DENIED));
         assert!(!content.contains("qq-mailbox-fixture-secret"));
@@ -94,6 +135,12 @@ impl ChatProvider for FixtureModel {
                 .as_array()
                 .unwrap()
                 .contains(&json!("inbox.recent"))
+        );
+        assert!(
+            state["plugins"]["qq"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("groups.observed"))
         );
         let Some(receipt) = state["plugin_results"].get(0) else {
             assert!(!content.contains(TEXT));
@@ -191,8 +238,16 @@ impl Drop for Worker {
 fn qq_ingress_can_be_read_by_the_desktop_owner_without_a_qq_reply_model() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
+    #[cfg(debug_assertions)]
+    let (origin, requests) = crate::integrations::tests::services([
+        r#"{"access_token":"loopback-only","expires_in":"3600"}"#,
+        r#"{"id":"loopback-send-receipt"}"#,
+    ]);
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    #[cfg(debug_assertions)]
+    command.env("LUNIMA_TEST_OWNER_QQ_ORIGIN", origin);
     let mut worker = Worker(
-        std::process::Command::new(std::env::current_exe()?)
+        command
             .args([
                 "--ignored",
                 "--exact",
@@ -213,10 +268,39 @@ fn qq_ingress_can_be_read_by_the_desktop_owner_without_a_qq_reply_model() -> Res
         }
         thread::sleep(Duration::from_millis(20));
     }
+    let read = owner_turn(root, "QQ 最近收到什么消息？")?;
+    assert_eq!(read["artifact"], format!("QQ 收到：{TEXT}"));
+    assert!(
+        read["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["action"]["tool"] == "plugin.read")
+    );
+    assert_mailbox_diagnostics(root, read["id"].as_str().ok_or("missing task ID")?)?;
+    #[cfg(debug_assertions)]
+    {
+        let sent = owner_turn(root, SEND_REQUEST)?;
+        assert_eq!(sent["artifact"], "QQ 已确认送达。");
+        assert!(
+            sent["observations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["action"]["tool"] == "plugin.write.preauthorized")
+        );
+        let [(_, _, _), (route, _, body)] = requests.join().unwrap();
+        assert_eq!(route, "POST /v2/users/authorized-sender/messages HTTP/1.1");
+        assert_eq!(body, json!({"msg_type":0,"content":"收到"}));
+    }
+    Ok(())
+}
+
+fn owner_turn(root: &Path, goal: &str) -> Result<Value> {
     let accepted = protocol::desktop_call(
         root,
         serde_json::from_value(json!({"Chat":{
-            "text":"QQ 最近收到什么消息？","profile":Uuid::new_v4().to_string(),"model":"mailbox-test",
+            "text":goal,"profile":Uuid::new_v4().to_string(),"model":"mailbox-test",
             "conversation":Uuid::new_v4().to_string(),"command_id":Uuid::new_v4().to_string()
         }}))?,
     )?;
@@ -225,16 +309,7 @@ fn qq_ingress_can_be_read_by_the_desktop_owner_without_a_qq_reply_model() -> Res
     loop {
         let snapshot = protocol::desktop_call(root, ClientCommand::Show { task: task.into() })?;
         if snapshot["state"] == "completed" {
-            assert_eq!(snapshot["artifact"], format!("QQ 收到：{TEXT}"));
-            assert!(
-                snapshot["observations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|o| o["action"]["tool"] == "plugin.read")
-            );
-            assert_mailbox_diagnostics(root, task)?;
-            return Ok(());
+            return Ok(snapshot);
         }
         if snapshot["state"] == "failed" || Instant::now() >= deadline {
             return Err(format!("QQ mailbox desktop turn did not complete: {snapshot}").into());
@@ -393,8 +468,10 @@ fn reply_excerpts_only_include_confirmed_parts_and_follow_message_retention() ->
         scope,
         message: "message-with-reply",
         epoch: config.epoch,
+        owner_config: None,
         text: Some(TEXT),
         archive_text: Some(TEXT),
+        timestamp: None,
         media: None,
         expires_at: time + 300,
         ignored_reason: "unsupported_message",
@@ -437,5 +514,151 @@ fn reply_excerpts_only_include_confirmed_parts_and_follow_message_retention() ->
     assert_eq!(reply_count()?, 1);
     clear(root)?;
     assert_eq!(reply_count()?, 0);
+    Ok(())
+}
+
+#[test]
+fn group_directory_and_inbox_follow_local_events_and_current_consent() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let store = Store::open(root)?;
+    let vault = Vault::open(root)?;
+    let mut config = config();
+    config.subscriptions = vec![Kind::C2c]; // Both kinds share the Tencent intent bit.
+    vault.save(CONFIG, &config)?;
+    let deliver = |epoch, kind: &str, data: Value| {
+        let event = Event {
+            id: data["id"].as_str().map(str::to_owned),
+            sequence: None,
+            kind: kind.to_owned(),
+            data,
+        };
+        relay::accept(root, &vault, &store, epoch, &event)
+    };
+    let lookup = |config: &Config, operation, args: Value| {
+        query(root, &config.epoch.to_string(), operation, &args)
+    };
+    let added = json!({"id":"join1","group_openid":"group_1","timestamp":100});
+    let removed = json!({"id":"leave1","group_openid":"group_1","timestamp":200});
+    let mention = |id, text| {
+        json!({"id":id,"group_openid":"group_1","author":{"member_openid":"member_1"},"content":text,
+                                    "timestamp":"1970-01-01T00:02:00Z"})
+    };
+    deliver(config.epoch, "GROUP_ADD_ROBOT", added.clone())?;
+    deliver(
+        config.epoch,
+        "GROUP_AT_MESSAGE_CREATE",
+        mention("unsubscribed", "do not capture"),
+    )?;
+    let filtered = lookup(&config, "inbox.status", json!({}))?["last_group_mention"].clone();
+    assert_eq!(filtered["state"], "subscription_disabled");
+    assert_eq!(filtered.as_object().unwrap().len(), 2);
+    assert!(store.events(&config.app_id)?.is_empty());
+    assert!(store.targets(&config.app_id)?.is_empty());
+    assert_eq!(
+        lookup(&config, "groups.observed", json!({}))?["group_subscription_enabled"],
+        false
+    );
+
+    config.subscriptions.push(Kind::Group);
+    vault.save(CONFIG, &config)?;
+    assert_ne!(config.intents() & lunima_qq_plugin::INTENT_GROUP_AND_C2C, 0);
+    deliver(config.epoch, "GROUP_ADD_ROBOT", added.clone())?;
+    let directory = lookup(&config, "groups.observed", json!({}))?;
+    assert_eq!(directory["groups"][0]["group_openid"], "group_1");
+    assert_eq!(directory["groups"][0]["evidence"], "GROUP_ADD_ROBOT");
+    assert_eq!(directory["complete_platform_roster"], false);
+    deliver(
+        config.epoch,
+        "GROUP_AT_MESSAGE_CREATE",
+        mention("denied", DENIED),
+    )?;
+    let first = lookup(&config, "inbox.recent", json!({"kind":"group"}))?;
+    assert_eq!(first["messages"], json!([]));
+    assert_eq!(first["last_group_mention"]["state"], "scope_denied");
+    assert!(first.get("last_private_event").is_none());
+
+    run(
+        root,
+        &vault,
+        Command::Save(serde_json::from_value(
+            json!({"app_id":"123","all_group_mentions":true}),
+        )?),
+    )?;
+    assert!(lookup(&config, "groups.observed", json!({})).is_err());
+    let config = vault.get::<Config>(CONFIG)?.1;
+    deliver(
+        config.epoch,
+        "GROUP_AT_MESSAGE_CREATE",
+        mention("denied", DENIED),
+    )?;
+    deliver(
+        config.epoch,
+        "GROUP_MESSAGE_CREATE",
+        mention("ordinary", "ordinary group message"),
+    )?;
+    deliver(
+        config.epoch,
+        "GROUP_AT_MESSAGE_CREATE",
+        mention("authorized", TEXT),
+    )?;
+    let mentions = lookup(&config, "inbox.recent", json!({"kind":"group"}))?;
+    assert_eq!(mentions["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(mentions["messages"][0]["text"], TEXT);
+    assert_eq!(mentions["last_group_mention"]["state"], "model_required");
+    assert!(store.pending(config.epoch)?.is_empty());
+    assert_eq!(
+        lookup(
+            &config,
+            "inbox.recent",
+            json!({"kind":"group","source_id":"another_group"})
+        )?["messages"],
+        json!([])
+    );
+
+    deliver(config.epoch, "GROUP_DEL_ROBOT", removed)?;
+    deliver(config.epoch, "GROUP_ADD_ROBOT", added)?;
+    deliver(
+        config.epoch,
+        "GROUP_ADD_ROBOT",
+        json!({"id":"delayed","group_openid":"group_1","timestamp":110}),
+    )?;
+    deliver(
+        config.epoch,
+        "GROUP_AT_MESSAGE_CREATE",
+        mention("authorized", TEXT),
+    )?;
+    assert_eq!(
+        lookup(&config, "groups.observed", json!({}))?["groups"],
+        json!([])
+    );
+    assert!(store.targets(&config.app_id)?.is_empty());
+    deliver(
+        config.epoch,
+        "GROUP_ADD_ROBOT",
+        json!({"id":"join2","group_openid":"group_1","timestamp":300}),
+    )?;
+    assert_eq!(
+        lookup(&config, "groups.observed", json!({}))?["groups"][0]["evidence"],
+        "GROUP_ADD_ROBOT"
+    );
+    run(
+        root,
+        &vault,
+        Command::Save(serde_json::from_value(
+            json!({"app_id":"123","all_group_mentions":false}),
+        )?),
+    )?;
+    let config = vault.get::<Config>(CONFIG)?.1;
+    assert_eq!(
+        lookup(&config, "inbox.recent", json!({"kind":"group"}))?["messages"],
+        json!([])
+    );
+    run(root, &vault, Command::Disconnect)?;
+    assert!(store.targets("123")?.is_empty());
+    assert_eq!(
+        store.observed_groups("123", groups::Page::default(), true)?["groups"],
+        json!([])
+    );
     Ok(())
 }

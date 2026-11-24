@@ -1,6 +1,6 @@
 [package]
 name = "lunima-desktop"
-version = "0.6.3"
+version = "0.6.4"
 edition.workspace = true
 rust-version.workspace = true
 
@@ -10,12 +10,14 @@ serde_json.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+lunima-core = { workspace = true, features = ["sqlite"] }
 lunima-local.workspace = true
 lunima-qq-plugin = { path = "../../../crates/lunima-qq-plugin", optional = true }
 clap.workspace = true
 fs2.workspace = true
 base64 = "0.22"
 mail-builder = "0.4"
+native-tls = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "form", "query"] }
 rusqlite.workspace = true
 serde.workspace = true
@@ -26,7 +28,6 @@ url = "2"
 uuid.workspace = true
 
 [dev-dependencies]
-lunima-core = { workspace = true, features = ["sqlite"] }
 lunima-qq-plugin = { path = "../../../crates/lunima-qq-plugin", features = ["test-support"] }
 tempfile.workspace = true
 

@@ -296,11 +296,9 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
     assert_eq!(wait_turn(root.path(), &prior)?["state"], "completed");
     let first_turn = request()?;
     assert_eq!(first_turn["messages"][0]["role"], "system");
-    assert!(
-        first_turn["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("泠月喵")
+    assert_eq!(
+        first_turn["messages"][0]["content"],
+        super::super::agent::LUNIMA
     );
     assert_eq!(
         first_turn["messages"][1],
@@ -348,7 +346,7 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
     let messages = first["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 4);
     assert_eq!(messages[0]["role"], "system");
-    assert!(messages[0]["content"].as_str().unwrap().contains("泠月喵"));
+    assert_eq!(messages[0]["content"], super::super::agent::LUNIMA);
     assert_eq!(
         messages[1],
         json!({"role":"user", "content":"prior plain text"})

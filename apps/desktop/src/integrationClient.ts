@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Provider = 'qq' | 'gmail'
-export type SettingsTab = Provider | 'models' | 'collaboration' | 'agent' | 'diagnostics'
+export type SettingsTab = Provider | 'models' | 'collaboration' | 'diagnostics'
 export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }
@@ -18,9 +18,11 @@ export interface QqConfiguration {
   app_id: string; verified_at: number | null; enabled: boolean; profile: string | null; model: string | null
   scopes: QqScope[]; subscriptions: QqEvent[]; allow_images: boolean; event_intents: QqEventIntent[]; recent_events: QqRecentEvent[]
   state: QqConnectionState; detail: string | null; updated_at: number | null
+  all_group_mentions: boolean; last_group_mention: { state: QqPrivateEventState | 'subscription_disabled' | 'group_departed'; received_at: number } | null
   private_replies: QqPrivateReplies; reply_state: QqReplyState
   last_private_event: { state: QqPrivateEventState; received_at: number } | null
   targets: QqScope[]; uploads: QqUpload[]; upload_revision: string | null
+  reply_style?: string | null; default_reply_style?: string; notify_owner?: boolean
 }
 export type QqCommand =
   | { action: 'install_qq' | 'remove_qq' | 'verify_qq' }
@@ -28,14 +30,15 @@ export type QqCommand =
   | { action: 'stage_qq_media'; name: string; data: string; revision: string }
   | { action: 'remove_qq_media'; id: string }
   | { action: 'save_qq'; app_id: string; secret: string | null; profile: string | null; model: string | null; private_replies: QqPrivateReplies;
-    scopes?: QqScope[]; subscriptions?: QqEvent[]; allow_images?: boolean; event_intents?: QqEventIntent[] }
+    all_group_mentions?: boolean; scopes?: QqScope[]; subscriptions?: QqEvent[]; allow_images?: boolean; event_intents?: QqEventIntent[];
+    reply_style?: string; notify_owner?: boolean }
   | { action: 'disconnect'; provider: 'qq' }
 export interface Connections {
-  instructions: { text: string; revision: string | null; default_text: string }
   models: ModelProfile[]
   qq_available: boolean
   qq_installed: boolean
   qq: QqConfiguration | null
+  qq_defaults?: { reply_style: string; notify_owner: boolean } | null
   gmail: { client_id: string; access: MailAccess; email: string | null; authorized: boolean } | null
   gmail_default_client: boolean
 }
@@ -60,7 +63,6 @@ type DiagnosticQuery = {
 export const readDiagnostics = (query: DiagnosticQuery) => invoke<DiagnosticPage>('diagnostics', { query })
 
 type Command = QqCommand
-  | { action: 'save_instructions'; text: string; previous: string | null }
   | { action: 'save_model'; id: string | null; name: string; base_url: string; api_key: string | null; models: string[] | null }
   | { action: 'remove_model' | 'discover_models'; id: string }
   | { action: 'status' | 'inbox' }

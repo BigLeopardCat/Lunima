@@ -298,11 +298,30 @@ pub(super) fn accept(
     epoch: Uuid,
     event: &Event,
 ) -> Result<()> {
-    let _permission = permission_lock(root, false)?;
+    // A departure orders against an already claimed reply just like a scope revocation.
+    let _permission = permission_lock(root, event.kind == "GROUP_DEL_ROBOT")?;
     let Some(config) = current(vault)?.filter(|config| config.epoch == epoch) else {
         return Ok(());
     };
     let private = event.kind == "C2C_MESSAGE_CREATE";
+    let group_mention = event.kind == "GROUP_AT_MESSAGE_CREATE";
+    if event.kind.starts_with("GROUP_") && !config.subscriptions.contains(&Kind::Group) {
+        if group_mention {
+            // C2C shares Tencent's intent bit. Keep only the outcome and arrival time.
+            diag::record(
+                root,
+                Record::new(Domain::Qq, Level::Debug, DiagnosticEvent::QqInbound)
+                    .action("group.mention_unsubscribed")
+                    .status(Status::Ignored),
+            );
+            return super::groups::mention_status(
+                store.connection(),
+                &epoch.to_string(),
+                "subscription_disabled",
+            );
+        }
+        return Ok(());
+    }
     if private && !config.subscriptions.contains(&Kind::C2c) {
         return Ok(());
     }
@@ -313,14 +332,22 @@ pub(super) fn accept(
             "MESSAGE_CREATE" | "GROUP_MESSAGE_CREATE"
         )
     {
-        if private {
+        if private || group_mention {
             diag::record(
                 root,
                 Record::new(Domain::Qq, Level::Warn, DiagnosticEvent::QqInbound)
-                    .action("qq.private_message")
+                    .action(if private {
+                        "qq.private_message"
+                    } else {
+                        "group"
+                    })
                     .status(Status::Malformed),
             );
-            return store.private_event(epoch, "malformed");
+            return if private {
+                store.private_event(epoch, "malformed")
+            } else {
+                super::groups::mention_status(store.connection(), &epoch.to_string(), "malformed")
+            };
         }
         return record_event(store, &config, event);
     }
@@ -371,8 +398,10 @@ pub(super) fn accept(
         scope: &scope,
         message: &message.message_id,
         epoch,
+        owner_config: Some(&config),
         text: authorized_text,
         archive_text,
+        timestamp: message.timestamp.as_deref(),
         media: media.as_deref(),
         expires_at: now() + window,
         ignored_reason: ignored_reason.unwrap_or("unsupported_message"),
@@ -433,23 +462,28 @@ fn record_event(store: &Store, config: &Config, event: &Event) -> Result<()> {
             })
             .map(str::to_owned)
     };
-    let source = [
-        ("channel", "channel_id"),
-        ("group", "group_openid"),
-        ("guild", "guild_id"),
-        ("c2c", "user_openid"),
-        ("c2c", "openid"),
-    ]
-    .into_iter()
-    .find_map(|(kind, key)| identity(&event.data[key]).map(|id| EventSource { kind, id }));
+    let source = if matches!(event.kind.as_str(), "GROUP_ADD_ROBOT" | "GROUP_DEL_ROBOT") {
+        identity(&event.data["group_openid"]).map(|id| EventSource { kind: "group", id })
+    } else {
+        [
+            ("channel", "channel_id"),
+            ("group", "group_openid"),
+            ("guild", "guild_id"),
+            ("c2c", "user_openid"),
+            ("c2c", "openid"),
+        ]
+        .into_iter()
+        .find_map(|(kind, key)| identity(&event.data[key]).map(|id| EventSource { kind, id }))
+    };
     let id = event.data["id"]
         .as_str()
         .filter(|id| !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control));
     store.record_event(
-        &config.app_id,
+        config,
         &event.kind,
         event.id.as_deref().or(id),
         source,
+        event.data["timestamp"].as_i64(),
     )
 }
 
@@ -500,9 +534,7 @@ fn advance(
         return retire(store, chats, &job, "expired");
     }
     let _permission = permission_lock(root, false)?;
-    let Some(config) = current(vault)?
-        .filter(|c| c.epoch == gateway.epoch && c.app_id == job.app && c.authorize(&job.scope))
-    else {
+    let Some(config) = permitted(vault, gateway.epoch, &job, store)? else {
         return retire(store, chats, &job, "revoked");
     };
     let chat = conversation(chats, &job)?;
@@ -590,7 +622,8 @@ fn fetch_and_submit(root: &Path, chats: &ExternalChats, epoch: Uuid, job: &Job) 
     .unwrap_or_default();
     let _permission = permission_lock(root, false)?;
     let vault = Vault::open(root)?;
-    let Some(config) = permitted(&vault, epoch, job)? else {
+    let store = Store::open(root)?;
+    let Some(config) = permitted(&vault, epoch, job, &store)? else {
         return Ok(());
     };
     if !config.allow_images || now() >= job.expires_at {
@@ -608,7 +641,7 @@ fn fetch_and_submit(root: &Path, chats: &ExternalChats, epoch: Uuid, job: &Job) 
             attachments.push(reference.id);
         }
     }
-    submit(root, &Store::open(root)?, &config, &chat, job, &attachments)
+    submit(root, &store, &config, &chat, job, &attachments)
 }
 
 fn submit(
@@ -622,11 +655,13 @@ fn submit(
     let selection = config.selection().ok_or("QQ 模型未配置。")?;
     let text = job.text.as_deref().ok_or("QQ 消息已失效。")?;
     let command = command_id(job);
-    let task = if ids.is_empty() {
-        chat.submit(&command, text, &selection)?
-    } else {
-        chat.submit_with_attachments(&command, text, &selection, ids)?
-    };
+    let task = chat.submit_with_revision(
+        &command,
+        text,
+        &selection,
+        ids,
+        Some(&config.epoch.to_string()),
+    )?;
     store.submitted(job.number, &task)?;
     diag::record(
         root,
@@ -643,7 +678,10 @@ fn command_id(job: &Job) -> String {
     format!("qq-message:{}", job.message)
 }
 
-fn permitted(vault: &Vault, epoch: Uuid, job: &Job) -> Result<Option<Config>> {
+fn permitted(vault: &Vault, epoch: Uuid, job: &Job, store: &Store) -> Result<Option<Config>> {
+    if !store.reply_eligible(job)? {
+        return Ok(None);
+    }
     Ok(current(vault)?
         .filter(|c| c.epoch == epoch && c.app_id == job.app && c.authorize(&job.scope)))
 }
@@ -717,7 +755,7 @@ fn dispatch(
             diag::record(root, entry(Level::Warn, Status::Expired));
             return store.finish(job.number, "expired");
         }
-        if permitted(&vault, epoch, job)?.is_none() {
+        if permitted(&vault, epoch, job, &store)?.is_none() {
             diag::record(root, entry(Level::Info, Status::NotAuthorized));
             return store.finish(job.number, "revoked");
         }

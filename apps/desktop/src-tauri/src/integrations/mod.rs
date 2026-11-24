@@ -54,10 +54,6 @@ impl Activities {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Status,
-    SaveInstructions {
-        text: String,
-        previous: Option<String>,
-    },
     SaveModel {
         id: Option<String>,
         name: String,
@@ -122,9 +118,6 @@ impl Action {
     pub(crate) fn diagnostic(&self) -> Option<(Domain, Event, &'static str)> {
         let result = match self {
             Self::Status => return None,
-            Self::SaveInstructions { .. } => {
-                (Domain::Desktop, Event::SettingsChanged, "instructions.save")
-            }
             Self::SaveModel { .. } => (Domain::Model, Event::SettingsChanged, "model.save"),
             Self::RemoveModel { .. } => (Domain::Model, Event::SettingsChanged, "model.remove"),
             Self::DiscoverModels { .. } => {
@@ -197,7 +190,7 @@ fn now() -> u64 {
 fn status(root: &Path, vault: &Vault) -> Result<Value> {
     let (qq_installed, qq) = qq::settings(root, vault)?;
     Ok(
-        json!({"qq_available": cfg!(feature = "qq-plugin"), "qq_installed": qq_installed, "qq": qq, "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?, "instructions":agent::load(vault)?}),
+        json!({"qq_available": cfg!(feature = "qq-plugin"), "qq_installed": qq_installed, "qq": qq, "qq_defaults": qq::defaults(), "gmail": gmail::summary(vault)?, "gmail_default_client": gmail::has_bundled_client(), "models":models::summaries(vault)?}),
     )
 }
 
@@ -205,9 +198,6 @@ pub fn run(root: &Path, activities: &Activities, action: Action) -> Result<Value
     let vault = Vault::open(root)?;
     match action {
         Action::Status => {}
-        Action::SaveInstructions { text, previous } => {
-            agent::save(&vault, &text, previous.as_deref())?
-        }
         Action::SaveModel {
             id,
             name,

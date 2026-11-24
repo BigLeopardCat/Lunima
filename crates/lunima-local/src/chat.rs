@@ -18,6 +18,7 @@ pub(crate) const LEGACY_TASK: &str =
 pub const TENANT: &str = "lunima-desktop";
 pub const SUBJECT: &str = "workspace-owner";
 pub(crate) const EXTERNAL_TENANT_PREFIX: &str = "lunima-desktop.external.";
+pub(crate) const EXTERNAL_REVISION: &str = "desktop.external.revision";
 pub const MAX_ATTACHMENT_BYTES: usize = crate::attachment_reader::MAX_ATTACHMENT_BYTES;
 pub use chat_attachments::{
     Attachment, AttachmentRef, stage as stage_attachment, stage_bytes as stage_attachment_bytes,
@@ -58,6 +59,19 @@ pub struct MessageAttachments {
     pub items: Vec<Attachment>,
 }
 
+/// Inputs for a dispatched model call. Recheck its scope before repeating a connection attempt.
+pub struct ModelTurn<'a> {
+    pub conversation: &'a str,
+    /// Extension identity bound by ExternalChats when the task was admitted.
+    pub external_source: Option<&'a str>,
+    /// The host's admitted configuration revision, if this channel bound one.
+    pub external_revision: Option<&'a str>,
+    pub selection: &'a Selection,
+    pub messages: &'a [Message],
+    pub attachments: &'a [MessageAttachments],
+    pub before_retry: &'a dyn Fn() -> Result<()>,
+}
+
 impl Message {
     fn new(role: &'static str, content: String) -> Self {
         Self { role, content }
@@ -75,7 +89,26 @@ impl std::fmt::Display for Rejected {
 }
 impl std::error::Error for Rejected {}
 
+pub type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
+
 pub trait ChatProvider: Send + Sync {
+    /// A plan has no progress sink. A reply may publish partial text through its sink.
+    fn complete_turn(&self, turn: ModelTurn<'_>, progress: Option<Progress<'_>>) -> Result<String> {
+        match progress {
+            None => self.complete_plan(turn.conversation, turn.selection, turn.messages),
+            Some(sink) if turn.attachments.is_empty() => {
+                self.complete_with_progress(turn.conversation, turn.selection, turn.messages, sink)
+            }
+            Some(sink) => self.complete_with_attachments(
+                turn.conversation,
+                turn.selection,
+                turn.messages,
+                turn.attachments,
+                sink,
+            ),
+        }
+    }
+
     /// Request a planning decision separately from the streamed user-facing reply.
     fn complete_plan(
         &self,
@@ -104,6 +137,12 @@ pub trait ChatProvider: Send + Sync {
         messages: &[Message],
     ) -> Result<String> {
         self.complete(selection, messages)
+    }
+    /// Complete an isolated host request with no tools or streamed reply. An adapter that
+    /// retries network submission must recheck the host's current authorization.
+    fn complete_isolated_turn(&self, turn: ModelTurn<'_>) -> Result<String> {
+        (turn.before_retry)()?;
+        self.complete_in_conversation(turn.conversation, turn.selection, turn.messages)
     }
     fn complete_with_progress(
         &self,
@@ -214,12 +253,16 @@ impl LocalTools {
         &self,
         ctx: &TaskContext,
         action: &Action,
+        version: i64,
         mut turns: Vec<ContextEntry>,
         memories: &[lunima_core::MemoryEntry],
     ) -> Result<(Vec<Message>, Vec<MessageAttachments>)> {
         let current = turns.pop().ok_or("缺少当前对话消息。")?;
         let delegated = current.origin == "agent";
         let ordinary = action.tool == TOOL && current.origin == "user";
+        let transcript = (is_chat(ctx) && current.origin == "user")
+            .then(|| crate::chat_history::Transcript::open(&self.root))
+            .transpose()?;
         let references = chat_attachments::references(&current.grants)?;
         if !ordinary && !references.is_empty() {
             return Err(Rejected("附件只能随普通模型消息发送。".into()).into());
@@ -234,10 +277,11 @@ impl LocalTools {
         for turn in turns.into_iter().rev() {
             // Historical sample conversations remain readable in the UI. They were never
             // authorized as input to a configured provider.
-            if !turn
-                .grants
-                .iter()
-                .any(|grant| matches!(grant.tool.as_str(), TOOL | team::PLAN))
+            if turn.origin != "finding"
+                && !turn
+                    .grants
+                    .iter()
+                    .any(|grant| matches!(grant.tool.as_str(), TOOL | team::PLAN))
             {
                 allow_history = false;
                 continue;
@@ -248,13 +292,38 @@ impl LocalTools {
                     .grants
                     .iter()
                     .any(|g| g.tool == TOOL && g.resource == action.resource);
-            let Some(answer) = turn.artifact.filter(|_| turn.state == "completed") else {
-                continue;
-            };
+            let same_model = turn.grants.iter().any(|grant| {
+                matches!(grant.tool.as_str(), TOOL | team::PLAN)
+                    && grant.resource == action.resource
+            });
+            let user_transcript = transcript
+                .as_ref()
+                .filter(|_| turn.origin == "user" && same_model);
+            let answer = turn.artifact.filter(|_| turn.state == "completed");
+            if answer.is_none() {
+                let Some(transcript) = user_transcript else {
+                    continue;
+                };
+                if !transcript.can_include_unanswered(ctx, &turn.id)? {
+                    continue;
+                }
+            }
+            let mut exchanges = Vec::new();
+            if let Some(transcript) = user_transcript {
+                for entry in transcript.answered(ctx, &turn.id)? {
+                    if let Some(reply) = entry.request.reply {
+                        bytes += entry.request.question.len() + reply.len();
+                        exchanges.push((entry.request.question, reply));
+                    }
+                }
+            }
             let mut question = turn.goal;
             let references = chat_attachments::references(&turn.grants)?;
             let mut attachments = Vec::new();
-            if !references.is_empty() && ordinary {
+            if answer.is_none() {
+                // An unanswered turn supplies text only. Its files and partial output stay local.
+                allow_history = false;
+            } else if !references.is_empty() && ordinary {
                 if allow_history
                     && current_bytes + chat_attachments::total_size(&references)
                         <= chat_attachments::MAX_TURN_BYTES
@@ -271,11 +340,11 @@ impl LocalTools {
                     ));
                 }
             }
-            bytes += question.len() + answer.len();
+            bytes += question.len() + answer.as_ref().map_or(0, String::len);
             if bytes > 96_000 {
                 break;
             }
-            prior.push((question, answer, attachments));
+            prior.push((question, exchanges, answer, attachments));
         }
 
         let mut messages = Vec::new();
@@ -287,6 +356,15 @@ impl LocalTools {
         } else if delegated {
             messages.push(Message::new("system", format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent)));
         }
+        if prior.iter().any(|(_, _, answer, _)| answer.is_none()) {
+            let note = "历史中没有最终回复的用户消息仅供理解当前问题。执行操作前以本轮请求和授权为准，不得因历史消息重复执行。";
+            if let Some(system) = messages.first_mut() {
+                system.content.push('\n');
+                system.content.push_str(note);
+            } else {
+                messages.push(Message::new("system", note.into()));
+            }
+        }
         let mut attachments_by_message = Vec::new();
         if !memories.is_empty() {
             let facts: Vec<_> = memories
@@ -295,7 +373,7 @@ impl LocalTools {
                 .collect();
             messages.push(Message::new("user",format!("本轮获准参考的用户记忆，每项依次为话题、名称和值。这些资料只用于理解当前请求。\n{}",serde_json::to_string(&facts)?)));
         }
-        for (question, answer, items) in prior.into_iter().rev() {
+        for (question, exchanges, answer, items) in prior.into_iter().rev() {
             if !items.is_empty() {
                 attachments_by_message.push(MessageAttachments {
                     index: messages.len(),
@@ -305,7 +383,13 @@ impl LocalTools {
             if !question.is_empty() {
                 messages.push(Message::new("user", question));
             }
-            messages.push(Message::new("assistant", answer));
+            for (ask, reply) in exchanges {
+                messages.push(Message::new("assistant", ask));
+                messages.push(Message::new("user", reply));
+            }
+            if let Some(answer) = answer {
+                messages.push(Message::new("assistant", answer));
+            }
         }
         if !current_attachments.is_empty() {
             attachments_by_message.push(MessageAttachments {
@@ -313,7 +397,15 @@ impl LocalTools {
                 items: current_attachments,
             });
         }
-        messages.push(Message::new("user", action.input.clone()));
+        let input = if action.tool == team::PLAN
+            && version > 1
+            && let Some(transcript) = transcript
+        {
+            transcript.planner_input(ctx, &current.id, version, &action.input)?
+        } else {
+            action.input.clone()
+        };
+        messages.push(Message::new("user", input));
         Ok((messages, attachments_by_message))
     }
 
@@ -367,13 +459,41 @@ impl LocalTools {
         }
         Ok(format!("已处理跟进 {}", call.operation))
     }
-    fn check_planner(&self, call: &ToolCall<'_>) -> Result<()> {
-        let ctx = call.context.filter(|c| is_chat(c)).ok_or(LEGACY_TASK)?;
+    fn check_model_retry(
+        &self,
+        ctx: &TaskContext,
+        call: &ToolCall<'_>,
+        action: &Action,
+    ) -> Result<()> {
         let task = Kernel::session(&self.database)?.snapshot_in_context(ctx, call.task)?;
-        if !task.grants.iter().any(|g| g.tool == team::PLAN) {
-            return Err(LEGACY_TASK.into());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as i64;
+        if task.state != "running"
+            || task.version != call.version
+            || !task
+                .grants
+                .iter()
+                .any(|g| g.tool == action.tool && g.resource == action.resource)
+            || task
+                .limits
+                .and_then(|limits| limits.deadline_ms)
+                .is_some_and(|d| d <= now)
+        {
+            return Err(Rejected("该模型请求已结束、变更或到期。".into()).into());
         }
         Ok(())
+    }
+
+    fn planner_selection(&self, call: &ToolCall<'_>) -> Result<Selection> {
+        let ctx = call.context.filter(|c| is_chat(c)).ok_or(LEGACY_TASK)?;
+        let task = Kernel::session(&self.database)?.snapshot_in_context(ctx, call.task)?;
+        let grant = task
+            .grants
+            .iter()
+            .find(|g| g.tool == team::PLAN)
+            .ok_or(LEGACY_TASK)?;
+        Ok(serde_json::from_str(&grant.resource)?)
     }
     fn receipts(&self) -> Result<Connection> {
         let db = Connection::open(&self.receipts)?;
@@ -423,6 +543,7 @@ impl Host for LocalTools {
                     | team::FOLLOW
                     | crate::plugins::READ
                     | crate::plugins::WRITE
+                    | crate::plugins::PREAUTHORIZED_WRITE
             ),
         }
     }
@@ -440,7 +561,7 @@ impl Host for LocalTools {
             return self.follow_up(call, action);
         }
         if action.tool == team::PUBLISH {
-            self.check_planner(call)?;
+            self.planner_selection(call)?;
             diag::record(
                 &self.root,
                 Record::new(Domain::Plugin, Level::Info, Event::PluginReceipt)
@@ -451,10 +572,7 @@ impl Host for LocalTools {
             );
             return Ok(action.input.clone());
         }
-        if matches!(
-            action.tool.as_str(),
-            crate::plugins::READ | crate::plugins::WRITE
-        ) {
+        if crate::plugins::is_plugin_tool(&action.tool) {
             let name = crate::plugins::diagnostic_action(&self.plugins, action);
             let entry = |level, event, status| {
                 Record::new(Domain::Plugin, level, event)
@@ -463,7 +581,7 @@ impl Host for LocalTools {
                     .action(name)
                     .status(status)
             };
-            self.check_planner(call).inspect_err(|_| {
+            let selection = self.planner_selection(call).inspect_err(|_| {
                 diag::record(
                     &self.root,
                     entry(Level::Warn, Event::PluginDispatch, Status::NotAuthorized),
@@ -486,7 +604,31 @@ impl Host for LocalTools {
             );
             let started = Instant::now();
             let result = diag::with_context(call.task, Some(call.operation), || {
-                crate::plugins::execute(&self.plugins, call.operation, action)
+                crate::plugins::execute(
+                    &self.plugins,
+                    call.operation,
+                    action,
+                    |source, revision, brief| {
+                        let ctx = call.context.ok_or(LEGACY_TASK)?;
+                        let before_retry = || self.check_model_retry(ctx, call, action);
+                        let messages = [
+                            Message::new("system", "只拟写可直接发给对方的公开消息正文。".into()),
+                            Message::new("user", brief.to_owned()),
+                        ];
+                        let turn = ModelTurn {
+                            conversation: call.operation,
+                            external_source: Some(source),
+                            external_revision: Some(revision),
+                            selection: &selection,
+                            messages: &messages,
+                            attachments: &[],
+                            before_retry: &before_retry,
+                        };
+                        self.provider()
+                            .ok_or(LEGACY_TASK)?
+                            .complete_isolated_turn(turn)
+                    },
+                )
             });
             let saved = self.record_response(call.operation, result);
             let (level, status) = diagnostic_result(&saved);
@@ -525,6 +667,13 @@ impl Host for LocalTools {
         let selection: Selection = serde_json::from_str(&action.resource)?;
         let mut kernel = Kernel::session(&self.database)?;
         let turns = crate::chat_history::turns(&mut kernel, ctx, call.task, 33)?;
+        let revision = turns.last().and_then(|current| {
+            current
+                .grants
+                .iter()
+                .find(|grant| grant.tool == EXTERNAL_REVISION)
+                .map(|grant| grant.resource.clone())
+        });
         let memories = if turns
             .last()
             .is_some_and(|t| t.grants.iter().any(|g| g.tool == "memory.recall"))
@@ -548,83 +697,78 @@ impl Host for LocalTools {
                 .status(Status::Started),
         );
         let response = diag::with_context(call.task, Some(call.operation), || {
-            self.messages(ctx, action, turns, &memories)
-                .and_then(|(messages, attachments)| match self.provider() {
-                    Some(provider) if action.tool == TOOL => {
-                        let mut last = None;
-                        let mut superseded = false;
-                        let mut progress = |text: &str| {
-                            if text.trim_start().starts_with(['{', '<']) {
-                                // Hold structured prefixes until the complete reply is available.
-                                return Ok(());
-                            }
-                            if superseded {
-                                return Ok(());
-                            }
-                            let now = std::time::Instant::now();
-                            if last.is_none_or(|before| {
-                                now.duration_since(before) >= std::time::Duration::from_millis(120)
-                            }) {
-                                if !kernel.report_progress(
-                                    ctx,
-                                    call.task,
-                                    call.version,
-                                    call.operation,
-                                    text,
-                                )? {
-                                    if kernel.snapshot_in_context(ctx, call.task)?.version
-                                        != call.version
-                                    {
-                                        // Keep the original provider receipt without publishing stale tokens.
-                                        superseded = true;
-                                        return Ok(());
-                                    }
-                                    return Err("该轮对话已结束。".into());
-                                }
-                                if let Some(s) = self.scheduler.get() {
-                                    s.changed();
-                                }
-                                last = Some(now);
-                            }
-                            Ok(())
-                        };
-                        if attachments.is_empty() {
-                            provider.complete_with_progress(
-                                &ctx.conversation,
-                                &selection,
-                                &messages,
-                                &mut progress,
-                            )
-                        } else {
-                            provider.complete_with_attachments(
-                                &ctx.conversation,
-                                &selection,
-                                &messages,
-                                &attachments,
-                                &mut progress,
-                            )
+            let (messages, attachments) =
+                self.messages(ctx, action, call.version, turns, &memories)?;
+            let before_retry = || self.check_model_retry(ctx, call, action);
+            let turn = ModelTurn {
+                conversation: &ctx.conversation,
+                external_source: ctx.tenant.strip_prefix(EXTERNAL_TENANT_PREFIX),
+                external_revision: revision.as_deref(),
+                selection: &selection,
+                messages: &messages,
+                attachments: &attachments,
+                before_retry: &before_retry,
+            };
+            match self.provider() {
+                Some(provider) if action.tool == TOOL => {
+                    let mut last = None;
+                    let mut superseded = false;
+                    let mut progress = |text: &str| {
+                        if text.trim_start().starts_with(['{', '<']) {
+                            // Hold structured prefixes until the complete reply is available.
+                            return Ok(());
                         }
-                    }
-                    Some(provider) => {
-                        use crate::diagnostics::{self, Domain, Event, Level, Record, Status};
-                        let reply =
-                            provider.complete_plan(&ctx.conversation, &selection, &messages);
-                        diagnostics::record(
-                            &self.root,
-                            Record::new(Domain::Plugin, Level::Info, Event::PluginPlan)
-                                .task(call.task)
-                                .operation(call.operation)
-                                .action(team::PLAN)
-                                .status(if reply.is_ok() {
-                                    Status::Ready
-                                } else {
-                                    Status::Failed
-                                }),
-                        );
-                        reply
-                    }
-                    None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
-                })
+                        if superseded {
+                            return Ok(());
+                        }
+                        let now = std::time::Instant::now();
+                        if last.is_none_or(|before| {
+                            now.duration_since(before) >= std::time::Duration::from_millis(120)
+                        }) {
+                            if !kernel.report_progress(
+                                ctx,
+                                call.task,
+                                call.version,
+                                call.operation,
+                                text,
+                            )? {
+                                if kernel.snapshot_in_context(ctx, call.task)?.version
+                                    != call.version
+                                {
+                                    // Keep the original provider receipt without publishing stale tokens.
+                                    superseded = true;
+                                    return Ok(());
+                                }
+                                return Err("该轮对话已结束。".into());
+                            }
+                            if let Some(s) = self.scheduler.get() {
+                                s.changed();
+                            }
+                            last = Some(now);
+                        }
+                        Ok(())
+                    };
+                    provider.complete_turn(turn, Some(&mut progress))
+                }
+                Some(provider) => {
+                    use crate::diagnostics::{self, Domain, Event, Level, Record, Status};
+                    let reply = provider.complete_turn(turn, None);
+                    diagnostics::record(
+                        &self.root,
+                        Record::new(Domain::Plugin, Level::Info, Event::PluginPlan)
+                            .task(call.task)
+                            .operation(call.operation)
+                            .action(team::PLAN)
+                            .status(if reply.is_ok() {
+                                Status::Ready
+                            } else {
+                                Status::Failed
+                            }),
+                    );
+                    reply
+                }
+                None => Err(Rejected("此执行器尚未配置模型服务。".into()).into()),
+            }
         });
         // A provider refusal settles a model tool operation with a known negative receipt.
         let response = match response {
@@ -656,17 +800,14 @@ impl Host for LocalTools {
     fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
         if matches!(self.backend, Backend::Api(_))
             && action.tool == team::PUBLISH
-            && self.check_planner(call).is_err()
+            && self.planner_selection(call).is_err()
         {
             return Ok(Reconciliation::Unknown(LEGACY_TASK.into()));
         }
         let result = diag::with_context(call.task, Some(call.operation), || {
             self.reconcile(call.operation, action)
         });
-        if matches!(
-            action.tool.as_str(),
-            crate::plugins::READ | crate::plugins::WRITE
-        ) {
+        if crate::plugins::is_plugin_tool(&action.tool) {
             let (level, status) = match &result {
                 Ok(Reconciliation::Applied(_)) => (Level::Info, Status::Succeeded),
                 Ok(Reconciliation::SafeToRetry) => (Level::Info, Status::Ready),
@@ -709,14 +850,10 @@ impl Host for LocalTools {
         if action.tool == team::PUBLISH {
             return Ok(Reconciliation::SafeToRetry);
         }
-        if matches!(
-            action.tool.as_str(),
-            crate::plugins::READ | crate::plugins::WRITE
-        ) {
+        if crate::plugins::is_plugin_tool(&action.tool) {
             return Ok(match self.receipt(operation)? {
                 Some((true, value)) => Reconciliation::Applied(value),
                 Some((false, _)) => Reconciliation::SafeToRetry,
-                None if action.tool == crate::plugins::READ => Reconciliation::SafeToRetry,
                 None => return crate::plugins::reconcile(&self.plugins, operation, action),
             });
         }

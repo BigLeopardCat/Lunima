@@ -1,3 +1,5 @@
+pub(super) mod findings;
+mod groups;
 pub(super) mod mailbox;
 mod media;
 mod relay;
@@ -25,6 +27,7 @@ use uuid::Uuid;
 
 const CONFIG: &str = "qq";
 const INSTALLATION: &str = "qq_plugin_installed";
+pub(super) const DEFAULT_REPLY_STYLE: &str = "你是 Lunima 的 QQ 回复角色泠月喵，一位亲切活泼、有自己见解的猫娘女仆。把来访的人当朋友，闲聊时自然简短，偶尔带一点猫系俏皮。沿用对方明确喜欢的称呼和语气。认真办事时先把事情讲清楚，遵守对方要求的语言、格式和篇幅。";
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Config {
@@ -39,8 +42,16 @@ struct Config {
     scopes: Vec<Scope>,
     #[serde(default)]
     private_replies: PrivateReplies,
+    #[serde(default)]
+    all_group_mentions: bool,
     profile: Option<String>,
     model: Option<String>,
+    #[serde(default)]
+    reply_style: String,
+    #[serde(default)]
+    notify_owner: bool,
+    #[serde(default)]
+    owner_epoch: Uuid,
     #[serde(default)]
     allow_images: bool,
     #[serde(default)]
@@ -53,8 +64,35 @@ fn default_subscriptions() -> Vec<Kind> {
     vec![Kind::C2c]
 }
 
+pub(in crate::integrations) fn reply_style(
+    vault: &Vault,
+    revision: Option<&str>,
+) -> Result<std::borrow::Cow<'static, str>> {
+    // Old queued turns predate the binding. Only the public default is safe to use for those.
+    let Some(revision) = revision else {
+        return Ok(DEFAULT_REPLY_STYLE.into());
+    };
+    let (_, config) = vault.get::<Config>(CONFIG)?;
+    if !config.enabled || config.verified_at.is_none() || config.epoch.to_string() != revision {
+        return Err(lunima_local::chat::Rejected("QQ 连接或授权已变更。".into()).into());
+    }
+    Ok(if config.reply_style.is_empty() {
+        DEFAULT_REPLY_STYLE.into()
+    } else {
+        config.reply_style.into()
+    })
+}
+
 impl Config {
     fn client(&self) -> Result<QqClient> {
+        #[cfg(all(test, debug_assertions))]
+        if let Ok(origin) = std::env::var("LUNIMA_TEST_OWNER_QQ_ORIGIN") {
+            return Ok(QqClient::for_test_loopback(
+                &self.app_id,
+                &self.secret,
+                &origin,
+            )?);
+        }
         Ok(QqClient::new(&self.app_id, &self.secret)?)
     }
 
@@ -72,6 +110,7 @@ impl Config {
     fn allows_source(&self, scope: &Scope) -> bool {
         self.subscriptions.contains(&scope.kind)
             && ((scope.kind == Kind::C2c && self.private_replies == PrivateReplies::All)
+                || (scope.kind == Kind::Group && self.all_group_mentions)
                 || self.scopes.contains(scope))
     }
 
@@ -92,6 +131,7 @@ impl Config {
             return problem;
         }
         if (self.private_replies == PrivateReplies::All && self.subscriptions.contains(&Kind::C2c))
+            || (self.all_group_mentions && self.subscriptions.contains(&Kind::Group))
             || self.scopes.iter().any(|scope| self.authorize(scope))
         {
             "ready"
@@ -213,6 +253,24 @@ pub(crate) fn native_epoch(vault: &Vault) -> Result<Option<String>> {
     }))
 }
 
+pub(super) fn allows_message(root: &Path, scope: &Scope) -> Result<bool> {
+    let Some((_, config)) = Vault::open(root)?.load::<Config>(CONFIG)? else {
+        return Ok(false);
+    };
+    if !config.authorize(scope) {
+        return Ok(false);
+    }
+    let store = Store::open(root)?;
+    if scope.kind == Kind::Group && store.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM group_observations WHERE app=?1 AND target=?2 AND event='GROUP_DEL_ROBOT')",
+        rusqlite::params![config.app_id, scope.id], |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(false);
+    }
+    Ok(config.scopes.contains(scope)
+        || mailbox::has_recent_sender(store.connection(), &config.app_id, scope)?)
+}
+
 pub(crate) fn with_native_client<T>(
     root: &Path,
     expected_epoch: &str,
@@ -243,6 +301,7 @@ pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
     let mut targets = Vec::new();
     let mut recent_events = Vec::new();
     let mut last_private_event = None;
+    let mut last_group_mention = None;
     let upload_revision =
         (config.enabled && config.verified_at.is_some()).then(|| config.epoch.to_string());
     let uploads = match upload_revision.as_deref() {
@@ -261,12 +320,14 @@ pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
             store.targets(&config.app_id)?,
             store.events(&config.app_id)?,
             store.last_private_event(&config.app_id, config.epoch)?,
+            store.last_group_mention(config.epoch)?,
         ))
     }) {
-        Ok((status, seen, events, private_event)) => {
+        Ok((status, seen, events, private_event, group_mention)) => {
             targets = seen;
             recent_events = events;
             last_private_event = private_event;
+            last_group_mention = group_mention;
             if config.enabled
                 && let Some(current) = status
                 && (current.state == "error" || now().saturating_sub(current.updated_at) <= 45)
@@ -287,12 +348,15 @@ pub(super) fn settings(root: &Path, vault: &Vault) -> Result<(bool, Value)> {
         json!({
             "app_id":config.app_id,"verified_at":config.verified_at,"enabled":config.enabled,
             "profile":config.profile,"model":config.model,"scopes":config.scopes,
+            "reply_style":config.reply_style,"default_reply_style":DEFAULT_REPLY_STYLE,
+            "notify_owner":config.notify_owner,
             "subscriptions":config.subscriptions,"state":state,"detail":detail,
             "updated_at":updated_at,"targets":targets,"allow_images":config.allow_images,
             "event_intents":config.event_intents,"recent_events":recent_events,
             "upload_revision":upload_revision,"uploads":uploads,
             "private_replies":config.private_replies,"reply_state":config.reply_state(vault),
             "last_private_event":last_private_event,
+            "all_group_mentions":config.all_group_mentions,"last_group_mention":last_group_mention,
         }),
     ))
 }
@@ -333,6 +397,9 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
                 }
                 config.epoch = Uuid::new_v4();
                 vault.update(CONFIG, &revision, &config)?;
+                if !enabled {
+                    findings::revoke(root, &config)?;
+                }
                 return uploads::clear(root);
             }
             if enabled {
@@ -360,6 +427,9 @@ pub(super) fn run(root: &Path, vault: &Vault, command: Command) -> Result<()> {
 fn disconnect(root: &Path, vault: &Vault, uninstall: bool) -> Result<()> {
     let previous = vault.load::<Config>(CONFIG)?;
     vault.remove_qq(uninstall)?;
+    if let Some((_, old)) = &previous {
+        findings::revoke(root, old)?;
+    }
     let archive = mailbox::clear(root);
     if let Some((_, config)) = previous
         && let Ok(store) = Store::open(root)
@@ -376,9 +446,12 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
         secret,
         profile,
         model,
+        reply_style,
+        notify_owner,
         scopes,
         subscriptions,
         private_replies,
+        all_group_mentions,
         allow_images,
         event_intents,
     } = setup;
@@ -408,8 +481,12 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
         subscriptions: default_subscriptions(),
         scopes: Vec::new(),
         private_replies: PrivateReplies::All,
+        all_group_mentions: false,
         profile: None,
         model: None,
+        reply_style: String::new(),
+        notify_owner: false,
+        owner_epoch: Uuid::nil(),
         allow_images: false,
         event_intents: Vec::new(),
         epoch: Uuid::new_v4(),
@@ -418,6 +495,17 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
         config.secret = secret.into();
         config.verified_at = None;
         config.enabled = false;
+    }
+    if let Some(style) = reply_style {
+        let style = style.trim();
+        if style.chars().count() > 8000 || style.contains('\0') {
+            return Err("QQ 回复风格最多 8000 个字符，且不能含空字符。".into());
+        }
+        config.reply_style = style.to_owned();
+    }
+    if let Some(notify_owner) = notify_owner.filter(|notify| *notify != config.notify_owner) {
+        config.notify_owner = notify_owner;
+        config.owner_epoch = Uuid::new_v4();
     }
     if profile.is_some() || model.is_some() || scopes.is_some() || subscriptions.is_some() {
         if profile.is_some() != model.is_some() {
@@ -446,6 +534,9 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
     if let Some(allow_images) = allow_images {
         config.allow_images = allow_images;
     }
+    if let Some(all) = all_group_mentions {
+        config.all_group_mentions = all;
+    }
     if let Some(private_replies) = private_replies {
         config.private_replies = private_replies;
     }
@@ -468,6 +559,7 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
             || old.scopes != config.scopes
             || old.profile != config.profile
             || old.model != config.model
+            || old.all_group_mentions != config.all_group_mentions
             || old.private_replies != config.private_replies
             || old.allow_images != config.allow_images
             || old.event_intents != config.event_intents
@@ -477,19 +569,32 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
     }
     if same_app.is_none_or(|old| old.secret != config.secret) {
         mailbox::clear(root)?;
+        if let Some((_, previous)) = &previous {
+            Store::open(root)?.clear_discovery(&previous.app_id)?;
+        }
     } else if same_app.is_some_and(|old| {
         old.subscriptions != config.subscriptions
             || old.scopes != config.scopes
+            || old.all_group_mentions != config.all_group_mentions
             || old.private_replies != config.private_replies
     }) {
         mailbox::clear_revoked(root, &config)?;
     }
     if let Some((revision, _)) = &previous {
-        if changed {
+        if changed
+            || same_app.is_some_and(|old| {
+                old.reply_style != config.reply_style || old.notify_owner != config.notify_owner
+            })
+        {
             vault.update(CONFIG, revision, &config)?;
         }
     } else {
         vault.insert(CONFIG, &config)?;
+    }
+    if let Some((_, old)) = &previous
+        && (changed || old.owner_epoch != config.owner_epoch)
+    {
+        findings::revoke(root, old)?;
     }
     if changed {
         uploads::clear(root)?;
@@ -498,6 +603,11 @@ fn save(root: &Path, vault: &Vault, setup: Setup) -> Result<()> {
 }
 
 pub(super) fn start(root: &Path, chats: ExternalChats) -> Result<()> {
+    let owner_root = root.to_path_buf();
+    let owner_chats = chats.clone();
+    std::thread::Builder::new()
+        .name("lunima-qq-findings".into())
+        .spawn(move || findings::run(&owner_root, owner_chats))?;
     let root = root.to_path_buf();
     // A failed QQ connection must leave the ordinary desktop executor available.
     std::thread::Builder::new()

@@ -6,7 +6,11 @@ use lunima_core::{CommandError, Result, Scheduler, TaskSummary};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    time::Duration,
+};
 
 pub(super) struct Conversations {
     db: Connection,
@@ -51,6 +55,32 @@ impl Conversations {
             }
             scheduler.wait_for_activity(generation, left);
         }
+    }
+
+    pub(super) fn display_goals(&self, tasks: &mut [TaskSummary]) -> Result<()> {
+        let mut openings = HashSet::new();
+        let mut original = self.db.prepare_cached(
+            "SELECT submission FROM tasks WHERE id=?1
+            AND EXISTS (SELECT 1 FROM task_steering WHERE task=?1)
+            AND NOT EXISTS (SELECT 1 FROM background_checks WHERE task=?1)",
+        )?;
+        // The sidebar uses the first visible turn of each room as its title.
+        for task in tasks.iter_mut().rev() {
+            let Some(context) = task.context.as_ref().filter(|c| chat::is_chat(c)) else {
+                continue;
+            };
+            if openings.insert(context.conversation.as_str())
+                && task.version > 1
+                && let Some(submission) = original
+                    .query_row([&task.id], |r| r.get::<_, String>(0))
+                    .optional()?
+            {
+                let (goal, _): (String, serde::de::IgnoredAny) = serde_json::from_str(&submission)?;
+                task.goal = goal;
+            }
+            task.goal = task.goal.chars().take(80).collect();
+        }
+        Ok(())
     }
 
     pub(super) fn flags<'a>(

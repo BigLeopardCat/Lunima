@@ -30,13 +30,15 @@ const privateEventLabel: Record<QqPrivateEventState, string> = {
   queued: '已接收并排队', duplicate: '重复事件已忽略', scope_denied: '来源未获授权', model_required: '尚未选择模型', model_unavailable: '回复模型不可用',
   malformed: '消息格式无效', unsupported_message: '暂不支持该消息', queue_full: '回复队列已满', legacy_ignored: '旧版已收到，等待重新发送',
 }
+const groupEventLabel = { ...privateEventLabel, subscription_disabled: '平台已送达，本机未订阅群 @', group_departed: '退群前的迟到消息已忽略' }
 const eventName = (kind: QqEvent) => events.find(event => event.kind === kind)?.label ?? kind
 const scopeKey = ({ kind, id }: QqScope) => `${kind}:${id}`
 const mebibyte = 1024 * 1024
 
 type Form = {
   appId: string; secret: string; profile: string; model: string; subscriptions: QqEvent[]; scopes: QqScope[]
-  allowImages: boolean; eventIntents: QqEventIntent[]; privateReplies: QqPrivateReplies
+  allGroupMentions: boolean; allowImages: boolean; eventIntents: QqEventIntent[]; privateReplies: QqPrivateReplies
+  replyStyle: string; notifyOwner: boolean
 }
 type LiveStatus = { initial: QqConfiguration; latest: QqConfiguration | null }
 
@@ -50,10 +52,12 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
   const [live, setLive] = useState<LiveStatus | null>(null)
   const pickerRevision = useRef<string | null>(null)
   const modelService = useRef<HTMLSelectElement>(null)
+  const originalAccountDraft = useRef<Form | null>(null)
   const saved: Form = {
     appId: qq?.app_id ?? '', secret: '', profile: qq?.profile ?? '', model: qq?.model ?? '',
     subscriptions: qq?.subscriptions ?? ['c2c'], scopes: qq?.scopes ?? [], allowImages: qq?.allow_images ?? false,
-    eventIntents: qq?.event_intents ?? [], privateReplies: qq ? qq.private_replies ?? 'selected' : 'all',
+    allGroupMentions: qq?.all_group_mentions ?? false, eventIntents: qq?.event_intents ?? [], privateReplies: qq ? qq.private_replies ?? 'selected' : 'all',
+    replyStyle: qq?.reply_style ?? '', notifyOwner: qq?.notify_owner ?? false,
   }
   const form = draft ?? saved
   const status = live?.initial === qq ? live.latest : qq
@@ -79,7 +83,10 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
   function perform(command: QqCommand, message: string, reset = false) {
     void run(async () => {
       const next = await integrate<Connections>(command)
-      if (reset) { setDraft(null); setSource({ kind: 'c2c', id: '' }) }
+      if (reset) {
+        originalAccountDraft.current = null
+        setDraft(null); setSource({ kind: 'c2c', id: '' })
+      }
       apply(next)
       notify(message)
     })
@@ -87,7 +94,9 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
   function saveConfiguration(value: Form, message: string) {
     perform({ action: 'save_qq', app_id: value.appId.trim(), secret: value.secret.trim() || null, profile: value.profile || null,
       model: value.model || null, scopes: value.scopes, subscriptions: value.subscriptions, allow_images: value.allowImages,
-      event_intents: value.eventIntents, private_replies: value.privateReplies }, message, true)
+      all_group_mentions: value.allGroupMentions, event_intents: value.eventIntents, private_replies: value.privateReplies,
+      reply_style: replyStyleChanged ? value.replyStyle.trim() : undefined,
+      notify_owner: notifyOwnerChanged ? value.notifyOwner : undefined }, message, true)
   }
 
   const uploads = status?.uploads ?? []
@@ -108,13 +117,18 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
   const appId = form.appId.trim()
   const secret = form.secret.trim()
   const replacingAccount = Boolean(qq && appId !== qq.app_id)
+  const defaultStyle = qq?.default_reply_style ?? connections.qq_defaults?.reply_style
+  const canNotifyOwner = typeof (qq?.notify_owner ?? connections.qq_defaults?.notify_owner) === 'boolean'
+  const replyStyleChanged = Boolean(defaultStyle && form.replyStyle.trim() !== (replacingAccount ? '' : saved.replyStyle))
+  const notifyOwnerChanged = canNotifyOwner && form.notifyOwner !== (!replacingAccount && saved.notifyOwner)
   const selected = models.find(profile => profile.id === form.profile)
   const validModel = Boolean(form.model && selected?.models.includes(form.model))
   const services = models.filter(profile => profile.models.length > 0)
   const scopeOutsideSubscription = form.scopes.some(scope => !form.subscriptions.includes(scope.kind))
   const hasSubscription = form.subscriptions.length > 0 || form.eventIntents.length > 0
   const otherChanges = appId !== saved.appId || Boolean(secret) || form.allowImages !== saved.allowImages ||
-    form.privateReplies !== saved.privateReplies ||
+    form.privateReplies !== saved.privateReplies || form.allGroupMentions !== saved.allGroupMentions ||
+    replyStyleChanged || notifyOwnerChanged ||
     events.some(({ kind }) => form.subscriptions.includes(kind) !== saved.subscriptions.includes(kind)) ||
     advancedEvents.some(({ kind }) => form.eventIntents.includes(kind) !== saved.eventIntents.includes(kind)) ||
     form.scopes.map(scopeKey).sort().join() !== saved.scopes.map(scopeKey).sort().join()
@@ -124,8 +138,9 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
   const canEnable = Boolean(qq?.verified_at && !dirty && hasSubscription && !scopeOutsideSubscription)
   const privateSubscribed = form.subscriptions.includes('c2c')
   const allPrivate = form.privateReplies === 'all'
-  const sourceTypes = events.filter(({ kind }) => form.subscriptions.includes(kind) && (kind !== 'c2c' || !allPrivate))
-  const visibleScopes = form.scopes.filter(({ kind }) => kind !== 'c2c' || !allPrivate || !privateSubscribed)
+  const sourceTypes = events.filter(({ kind }) => form.subscriptions.includes(kind) && (kind !== 'c2c' || !allPrivate) && (kind !== 'group' || !form.allGroupMentions))
+  const visibleScopes = form.scopes.filter(({ kind }) => (kind !== 'c2c' || !allPrivate || !privateSubscribed) &&
+    (kind !== 'group' || !form.allGroupMentions || !form.subscriptions.includes('group')))
   const scopeId = source.id.trim()
   const sourceKind = sourceTypes.find(({ kind }) => kind === source.kind)?.kind ?? sourceTypes[0]?.kind
   const addSource = { kind: sourceKind ?? source.kind, id: scopeId }
@@ -159,6 +174,9 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
       {status?.enabled && status.subscriptions.includes('c2c') && <p className="qq-help" role="status">
         {privateEvent ? <>最近私聊 · {privateEventLabel[privateEvent.state]} · {new Date(privateEvent.received_at * 1000).toLocaleString()}</> : '尚未收到私聊'}
       </p>}
+      {status?.enabled && (status.subscriptions.includes('group') || status.last_group_mention) && <p className="qq-help" role="status">
+        {status.last_group_mention ? <>最近群 @ · {groupEventLabel[status.last_group_mention.state]} · {new Date(status.last_group_mention.received_at * 1000).toLocaleString()}</> : '本次配置下尚未收到群 @'}
+      </p>}
       {privateEvent?.state === 'legacy_ignored' && <p className="qq-help">旧版收到过私聊，当时未保存消息正文。开启回复后，请重新发送。</p>}
       {quickSetup && <div className="qq-quick-reply" aria-label="快速开启私聊自动回复" role="region">
         <p>让机器人从每个人发来的第一条私聊消息开始回复。</p>
@@ -176,7 +194,7 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
           {qq.enabled ? <button type="button" disabled={busy} onClick={() => perform({ action: 'set_qq_enabled', enabled: false }, 'QQ 机器人已停用。')}>停用并断开</button> :
             <button type="button" disabled={busy || !canEnable} onClick={() => perform({ action: 'set_qq_enabled', enabled: true }, '已启用 QQ 机器人，正在启动连接。')}>启用并连接</button>}
         </div>
-        {!qq.enabled && <p className="qq-help">启用后，工作区所有者可在桌面文字对话中使用 QQ 操作，写入操作需逐次确认。</p>}
+        {!qq.enabled && <p className="qq-help">启用后，工作区所有者可在桌面文字对话中使用 QQ 操作，群发、管理操作和向新来源发送消息时会请求确认。</p>}
       </div>}
       {qq && <details className="qq-disclosure"><summary><span>最近 QQ 事件{recentEvents.length > 0 && `（${recentEvents.length}）`}</span><ChevronRight size={14} aria-hidden="true"/></summary>
         {recentEvents.length > 0 ? <ol className="qq-events" aria-label="最近收到的平台事件">
@@ -224,8 +242,15 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
           <h4>机器人账号</h4>
           <label>AppID<input value={form.appId} onChange={e => {
             const value = e.target.value
-            if (qq && !replacingAccount && value.trim() !== qq.app_id) change({ appId: value, scopes: [], allowImages: false, eventIntents: [], privateReplies: 'all' })
-            else change({ appId: value })
+            if (qq && !replacingAccount && value.trim() !== qq.app_id) {
+              originalAccountDraft.current = form
+              change({ appId: value, secret: '', scopes: [], allGroupMentions: false, allowImages: false, eventIntents: [],
+                privateReplies: 'all', replyStyle: '', notifyOwner: false })
+            } else if (qq && replacingAccount && value.trim() === qq.app_id) {
+              const previous = originalAccountDraft.current ?? saved
+              setDraft({ ...previous, appId: value })
+              originalAccountDraft.current = null
+            } else change({ appId: value })
           }} inputMode="numeric" autoComplete="off" maxLength={32} disabled={busy} required/></label>
           <label>AppSecret<input type="password" value={form.secret} onChange={e => change({ secret: e.target.value })} disabled={busy} maxLength={1024}
             autoComplete="new-password" placeholder={qq && appId === qq.app_id ? '留空沿用已保存的密钥' : '输入机器人密钥'} required={!qq || appId !== qq.app_id}/></label>
@@ -255,6 +280,18 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
             </select></label>
           </div>
           {form.model && !validModel && <p className="qq-help">请选择其他回复模型。已保存的模型当前不可用。</p>}
+          {defaultStyle && <>
+            <label>QQ 回复口吻<textarea value={form.replyStyle} rows={3} maxLength={8000} disabled={busy}
+              placeholder="留空使用泠月喵的默认口吻" aria-describedby="qq-reply-style-help" onChange={e => change({ replyStyle: e.target.value })}/></label>
+            <p className="qq-help" id="qq-reply-style-help">只应用于发往 QQ 的回复。</p>
+            <details className="qq-disclosure"><summary><span>查看默认口吻</span><ChevronRight size={14} aria-hidden="true"/></summary>
+              <p className="qq-help">{defaultStyle}</p></details>
+          </>}
+          {canNotifyOwner && <>
+            <label className="check-field"><input type="checkbox" checked={form.notifyOwner} disabled={busy} aria-describedby="qq-owner-notices-help"
+              onChange={e => change({ notifyOwner: e.target.checked })}/>让 Lunima 主动告诉我值得关注的 QQ 动态</label>
+            <p className="qq-help" id="qq-owner-notices-help">Lunima 用所选模型判断已授权来源的消息和活动，在桌面通知里分享有趣、有用或重要的发现。</p>
+          </>}
         </div>
 
         <div className="qq-form-section">
@@ -266,6 +303,11 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
           </fieldset>
           <p className="qq-help">QQ 私聊和群聊共用一个网关订阅，Lunima 只处理勾选的事件类型。</p>
           {!hasSubscription && <p className="qq-help">至少选择一种事件。</p>}
+          {form.subscriptions.includes('group') && <>
+            <label className="check-field"><input type="checkbox" checked={form.allGroupMentions} disabled={busy}
+              onChange={e => change({ allGroupMentions: e.target.checked })}/>接收并回复所有群里的 @机器人</label>
+            <p className="qq-help">未勾选时，仅保存回复名单内的群 @。选好模型后，机器人会在原群回复。桌面对话可查询本机收到的群 @ 和已观察到的群。</p>
+          </>}
           {privateSubscribed && <div className="qq-private-replies">
             <label>私聊回复范围<select aria-label="私聊回复范围" value={form.privateReplies} disabled={busy}
               onChange={e => change({ privateReplies: e.target.value as QqPrivateReplies })}>
