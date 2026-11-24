@@ -281,7 +281,7 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
           </div>
           {form.model && !validModel && <p className="qq-help">请选择其他回复模型。已保存的模型当前不可用。</p>}
           {defaultStyle && <>
-            <label>QQ 回复口吻<textarea value={form.replyStyle} rows={3} maxLength={8000} disabled={busy}
+            <label><span id="qq-reply-style-label">QQ 回复口吻</span><textarea aria-labelledby="qq-reply-style-label" value={form.replyStyle} rows={3} maxLength={8000} disabled={busy}
               placeholder="留空使用泠月喵的默认口吻" aria-describedby="qq-reply-style-help" onChange={e => change({ replyStyle: e.target.value })}/></label>
             <p className="qq-help" id="qq-reply-style-help">只应用于发往 QQ 的回复。</p>
             <details className="qq-disclosure"><summary><span>查看默认口吻</span><ChevronRight size={14} aria-hidden="true"/></summary>
