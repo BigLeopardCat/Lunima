@@ -142,7 +142,9 @@ class ContextPolicy:
                                 {
                                     "kind": "history",
                                     "source": turn["id"],
-                                    "location": location,
+                                    "location": "received_message"
+                                    if turn["origin"] == "message"
+                                    else location,
                                     "revision": turn["version"],
                                     "conversation": ctx.conversation,
                                     "text": value,

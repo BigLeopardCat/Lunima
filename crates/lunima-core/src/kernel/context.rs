@@ -11,9 +11,13 @@ use crate::{
 const VISIBLE_TURNS: &str = "FROM task_context c JOIN tasks t ON t.id=c.task
     LEFT JOIN follow_ups f ON f.task=t.id LEFT JOIN agent_requests a ON a.child=t.id
     LEFT JOIN background_checks b ON b.task=t.id
+    LEFT JOIN conversation_messages m ON m.turn=t.id
+    LEFT JOIN task_context sender ON sender.task=m.source_task AND sender.tenant=c.tenant
+        AND sender.subject=c.subject AND sender.agent=c.agent
     WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
     AND (b.task IS NULL OR b.published=1)";
 const TURN_ORIGIN: &str = "CASE WHEN b.published=1 THEN 'finding'
+    WHEN m.turn IS NOT NULL THEN 'message'
     WHEN f.task IS NOT NULL THEN 'follow_up' WHEN a.child IS NOT NULL THEN 'agent' ELSE 'user' END";
 
 fn opening_title(title: String, original: Option<String>) -> Result<String> {
@@ -248,7 +252,7 @@ impl Kernel {
         let mut rows = self.db.all(
             &format!("SELECT t.id,CASE WHEN b.published=1 THEN '' ELSE t.goal END,t.state,t.artifact,t.problem,t.grants,
                {TURN_ORIGIN}, CASE WHEN b.task IS NULL AND EXISTS (SELECT 1 FROM task_steering s WHERE s.task=t.id)
-               THEN t.submission END,t.version {VISIBLE_TURNS}
+               THEN t.submission END,t.version,sender.conversation,m.received_at_ms {VISIBLE_TURNS}
                AND t.rowid<=(SELECT rowid FROM tasks WHERE id=?5) ORDER BY t.rowid DESC LIMIT ?6"),
             params![ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, through, limit.clamp(1,100)],
             |r| {
@@ -261,7 +265,8 @@ impl Kernel {
                     None => (None,Vec::new()),
                 };
                 Ok(crate::ContextEntry { id, goal:r.get(1)?, state:r.get(2)?, artifact:r.get(3)?,
-                    problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)?, origin:r.get(6)?,original_goal,steering })
+                    problem:r.get(4)?, grants:serde_json::from_str(&r.get::<String>(5)?)?, origin:r.get(6)?,original_goal,steering,
+                    source_conversation:r.get(9)?,received_at_ms:r.get(10)? })
             },
         )?;
         rows.reverse();
@@ -290,7 +295,7 @@ impl Kernel {
         let mut turns = tx.all(
             &format!(
                 "SELECT t.id,t.version,t.state,{TURN_ORIGIN},
-                CASE WHEN b.task IS NULL THEN t.goal END,t.artifact {VISIBLE_TURNS}
+                CASE WHEN b.task IS NULL THEN t.goal END,t.artifact,sender.conversation,m.received_at_ms {VISIBLE_TURNS}
                 AND t.rowid<?5 ORDER BY t.rowid DESC LIMIT ?6"
             ),
             params![
@@ -309,6 +314,8 @@ impl Kernel {
                     origin: row.get(3)?,
                     goal: row.get(4)?,
                     artifact: row.get(5)?,
+                    source_conversation: row.get(6)?,
+                    received_at_ms: row.get(7)?,
                 })
             },
         )?;

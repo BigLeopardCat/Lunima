@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS task_context (
     conversation TEXT NOT NULL, agent TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS task_context_scope ON task_context(tenant,subject,conversation,agent);
 
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    turn TEXT PRIMARY KEY REFERENCES tasks(id), source_task TEXT NOT NULL REFERENCES tasks(id),
+    operation TEXT NOT NULL UNIQUE, received_at_ms BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS conversation_messages_source ON conversation_messages(source_task);
+
 CREATE TABLE IF NOT EXISTS input_requests (
     /* insertion order */
     id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), version BIGINT NOT NULL,

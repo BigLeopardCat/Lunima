@@ -64,7 +64,9 @@ class ConversationTurn(TypedDict):
     id: str
     version: int
     state: TaskState
-    origin: Literal["user", "agent", "follow_up", "finding"]
+    origin: Literal["user", "agent", "follow_up", "finding", "message"]
+    source_conversation: NotRequired[str]
+    received_at_ms: NotRequired[int]
     goal: str | None
     artifact: str | None
 

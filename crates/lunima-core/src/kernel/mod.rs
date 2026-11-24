@@ -14,6 +14,7 @@ mod approval;
 mod background;
 mod context;
 mod control;
+mod conversation_message;
 mod delivery;
 mod follow_up;
 mod initiative;

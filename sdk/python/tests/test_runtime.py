@@ -1,6 +1,7 @@
 """Contracts exercised against the installed wheel and its bundled native process."""
 
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -156,6 +157,80 @@ class RuntimeContract(unittest.IsolatedAsyncioTestCase):
                 [e["title"] for e in (await rt.conversations(self.ctx))["conversations"]],
                 ["Newest", "Public finding", "Oldest room"],
             )
+
+    async def test_conversation_message_arrives_while_recipient_is_busy(self):
+        recipient = replace(self.ctx, conversation="permanent-room")
+        entered, release = asyncio.Event(), asyncio.Event()
+        send = Grant("conversation.send", "owner-directed")
+        text = "晚上好！"
+        body = {"destination": recipient.conversation, "text": text}
+        calls = []
+
+        def model(task):
+            if task["observations"]:
+                return Decision.complete(task["observations"][0]["output"])
+            if task["goal"] == "send":
+                return Decision.act(send.tool, send.resource, json.dumps(body))
+            return choose(task)
+
+        async def lookup(call):
+            entered.set()
+            await release.wait()
+            return call.input
+
+        async def deliver(call):
+            calls.append(call)
+
+            async def write():
+                return await rt.send_conversation_message(
+                    call.context, call.task, operation=call.operation, version=call.version, **body
+                )
+
+            first, second = await asyncio.gather(write(), write())
+            self.assertEqual(first, second)
+            return first
+
+        tools = {READ.tool: Tool(lookup), send.tool: Tool(deliver)}
+        async with Runtime(**self.database, model=model, tools=tools, workers=2) as rt:
+            busy = await rt.submit(recipient, "independent work", grants=[READ])
+            try:
+                await asyncio.wait_for(entered.wait(), 10)
+                task = await rt.submit(self.ctx, "send", grants=[send], command_id="greet")
+                turn = (await task.wait(timeout=10))["artifact"]
+                self.assertEqual((await busy.snapshot())["state"], "running")
+                existing, received = (await rt.history(recipient))["turns"]
+                self.assertEqual(existing["id"], busy.id)
+                self.assertEqual(
+                    (received["id"], received["origin"], received["goal"], received["state"]),
+                    (turn, "message", text, "completed"),
+                )
+                self.assertEqual(received["source_conversation"], self.ctx.conversation)
+                self.assertGreater(received["received_at_ms"], 0)
+            finally:
+                release.set()
+            self.assertEqual((await busy.wait(timeout=10))["artifact"], "independent work")
+
+        async with Runtime(**self.database, model=model, tools=tools) as rt:
+            self.assertEqual(
+                (await rt.submit(self.ctx, "send", grants=[send], command_id="greet")).id, task.id
+            )
+            [call] = calls
+            self.assertEqual(
+                await rt.conversation_message_receipt(self.ctx, task.id, operation=call.operation),
+                turn,
+            )
+            with self.assertRaises(NotFound):
+                await rt.conversation_message_receipt(recipient, task.id, operation=call.operation)
+            with self.assertRaises(NotFound):
+                await rt.change_memory(
+                    recipient,
+                    source_task=turn,
+                    topic="preferences",
+                    key="greeting",
+                    expected_revision=0,
+                    value=text,
+                )
+            self.assertEqual((await rt.history(recipient))["turns"][-1], received)
 
     async def test_runtime_ownership_survives_concurrent_open_and_close(self):
         runtime = self.host(lambda call: call.input)

@@ -311,6 +311,10 @@ pub struct ContextEntry {
     #[serde(default)]
     pub origin: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_conversation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_goal: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steering: Vec<SteeringMessage>,
@@ -323,6 +327,10 @@ pub struct ConversationTurn {
     pub version: i64,
     pub state: String,
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_conversation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_at_ms: Option<i64>,
     /// Background findings expose only their published message.
     pub goal: Option<String>,
     pub artifact: Option<String>,

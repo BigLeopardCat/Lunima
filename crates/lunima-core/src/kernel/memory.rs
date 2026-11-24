@@ -137,6 +137,7 @@ impl Kernel {
         )?;
         if context::get(&tx, &change.source_task)?.as_ref() != Some(ctx) || tx.exists(
             "SELECT 1 FROM agent_requests WHERE child=?1 UNION ALL SELECT 1 FROM follow_ups WHERE task=?1
+             UNION ALL SELECT 1 FROM conversation_messages WHERE turn=?1
              UNION ALL SELECT 1 FROM deliveries WHERE executor=?1 AND task<>?1 LIMIT 1",
             params![change.source_task])? {
             return Err(CommandError::NotFound.into());

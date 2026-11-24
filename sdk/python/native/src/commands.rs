@@ -8,6 +8,17 @@ use serde_json::{Value, json};
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum Command {
+    SendConversationMessage {
+        task: String,
+        version: i64,
+        operation: String,
+        destination: String,
+        text: String,
+    },
+    ConversationMessageReceipt {
+        task: String,
+        operation: String,
+    },
     ApprovalPolicy,
     SetApprovalPolicy {
         rules: Vec<ApprovalRule>,
@@ -135,6 +146,21 @@ pub fn run(
     cmd: Command,
 ) -> Result<Value> {
     let value = match cmd {
+        Command::SendConversationMessage {
+            task,
+            version,
+            operation,
+            destination,
+            text,
+        } => {
+            let turn =
+                k.send_conversation_message(ctx, &task, version, &operation, &destination, &text)?;
+            scheduler.changed();
+            json!(turn)
+        }
+        Command::ConversationMessageReceipt { task, operation } => {
+            json!(k.conversation_message_receipt(ctx, &task, &operation)?)
+        }
         Command::ApprovalPolicy => json!(k.approval_policy(ctx)?),
         Command::SetApprovalPolicy {
             rules,
@@ -180,7 +206,9 @@ pub fn run(
         Command::History { before, limit } => {
             json!(k.conversation_history(ctx, before.as_deref(), limit)?)
         }
-        Command::Conversations { before, limit } => json!(k.conversation_directory(ctx, before.as_deref(), limit)?),
+        Command::Conversations { before, limit } => {
+            json!(k.conversation_directory(ctx, before.as_deref(), limit)?)
+        }
         Command::Events { task, after, limit } => {
             json!(k.event_page_in_context(ctx, &task, after, limit)?)
         }

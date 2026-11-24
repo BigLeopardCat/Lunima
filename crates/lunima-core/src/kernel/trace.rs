@@ -42,6 +42,7 @@ fn record(db: &Db, task: &str, kind: &str, detail: &str, operation: Option<&str>
     if matches!(
         kind,
         "agent_received"
+            | "conversation_message_received"
             | "agent_replies_received"
             | "follow_up_fired"
             | "input_requested"

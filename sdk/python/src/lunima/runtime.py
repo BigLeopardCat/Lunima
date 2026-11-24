@@ -51,7 +51,7 @@ from .contracts import (
 from .registry import ToolRegistry
 
 FRAME_LIMIT = 8 * 1024 * 1024
-_PROTOCOL = 4
+_PROTOCOL = 5
 
 
 def _runtime_binary() -> Path:
@@ -395,6 +395,28 @@ class Runtime:
         if not 1 <= limit <= 100 or before == "":
             raise ValueError("invalid conversation directory bounds")
         return await self._command("conversations", ctx, before=before, limit=limit)
+
+    async def send_conversation_message(
+        self, ctx: Context, task: str, *, version: int, operation: str, destination: str, text: str
+    ) -> str:
+        """Deliver the current conversation.send operation and return the recipient turn ID."""
+        return await self._command(
+            "send_conversation_message",
+            ctx,
+            task=task,
+            version=version,
+            operation=operation,
+            destination=destination,
+            text=text,
+        )
+
+    async def conversation_message_receipt(
+        self, ctx: Context, task: str, *, operation: str
+    ) -> str | None:
+        """Read the turn ID for an existing delivery without creating another message."""
+        return await self._command(
+            "conversation_message_receipt", ctx, task=task, operation=operation
+        )
 
     async def metrics(self) -> RuntimeMetrics:
         """Sample this scheduler owner's capacity and cumulative callback counters."""
