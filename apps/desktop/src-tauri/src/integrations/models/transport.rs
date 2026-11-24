@@ -39,7 +39,7 @@ impl Failure {
             Status::ProxyError => "无法建立模型 API 的代理隧道，请检查代理连接和认证。",
             Status::ConnectError => "无法连接模型 API，请检查网络、地址及服务状态。",
             Status::ConnectTimeout => "建立模型 API 连接超时，请检查网络及代理。",
-            Status::Timeout => "模型服务请求超时，未取得完整回复。",
+            Status::Timeout => "等待模型 API 的 HTTP 响应头超时。",
             _ => "模型服务连接中断，未取得完整回复。",
         }
     }

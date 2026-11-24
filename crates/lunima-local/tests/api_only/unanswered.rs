@@ -158,6 +158,19 @@ fn appended_question_keeps_answered_clarification_across_late_timeout_and_restar
     let task = result["task"].as_str().unwrap();
     let asked = wait(&mut kernel, task, "waiting")?;
     let request = &asked.input_requests[0].id;
+    let status = |id| {
+        call(
+            root,
+            json!({"TaskStatus":{"task":task,"conversation":room,"command_id":id,"text":"进度如何？"}}),
+        )
+    };
+    let before_reply = status("before-reply")?;
+    assert!(
+        before_reply["reply"]
+            .as_str()
+            .unwrap()
+            .contains("正在等你回答")
+    );
     call(
         root,
         json!({"Reply":{"target":{"command_id":"reply","version":1,"task":task},"request":request,"text":REQUIREMENT}}),
@@ -170,6 +183,13 @@ fn appended_question_keeps_answered_clarification_across_late_timeout_and_restar
         );
         thread::sleep(Duration::from_millis(15));
     }
+    let after_reply = status("after-reply")?;
+    assert!(
+        after_reply["reply"]
+            .as_str()
+            .unwrap()
+            .contains("已收到你对本版澄清问题的答复")
+    );
     let steer = |version, mode: &str, text: &str| {
         call(
             root,
@@ -229,7 +249,19 @@ fn appended_question_keeps_answered_clarification_across_late_timeout_and_restar
     assert_eq!(last_plan()?["user_replies"], json!([]));
     let refresh = call(root, json!({"Refresh":{"task":task}}))?;
     let questions = refresh["turns"][0]["input_requests"].as_array().unwrap();
-    assert_eq!(questions[0], expected[0]);
+    assert_eq!(questions[0]["reply"], expected[0]["reply"]);
+    assert!(
+        questions[0]["question_sequence"].as_i64().unwrap()
+            < before_reply["sequence"].as_i64().unwrap()
+    );
+    assert!(
+        before_reply["sequence"].as_i64().unwrap()
+            < questions[0]["reply_sequence"].as_i64().unwrap()
+    );
+    assert!(
+        questions[0]["reply_sequence"].as_i64().unwrap()
+            < after_reply["sequence"].as_i64().unwrap()
+    );
     assert_eq!(questions.len(), 3);
     assert_eq!(questions[1]["state"], "withdrawn");
     assert_eq!(questions[2]["state"], "withdrawn");
@@ -264,6 +296,17 @@ fn unknown_plugin_write_stays_with_its_original_task() -> Result<()> {
     let interrupted = wait(&mut kernel, &prior, "waiting")?;
     let receipt = &interrupted.pending_receipts[0];
     assert_eq!(receipt.action.tool, "plugin.write.preauthorized");
+    let status = call(
+        root,
+        json!({"TaskStatus":{"task":prior,"conversation":room,"command_id":"verify","text":"发出去了吗？"}}),
+    )?;
+    assert!(
+        status["reply"]
+            .as_str()
+            .unwrap()
+            .contains("插件写入（send）结果待核实")
+    );
+    assert!(!status["reply"].as_str().unwrap().contains(goal));
     let follow = submit("more", "?")?;
     wait(&mut kernel, &follow, "completed")?;
     let calls = fs::read_to_string(root.join("unanswered.jsonl"))?;

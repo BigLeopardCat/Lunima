@@ -19,8 +19,8 @@ const categories = [
   { id: 'diagnostics', name: '诊断日志', short: '日志', group: '应用', keywords: '问题排查 工具 关联编号 回执 级别 diagnostic log', icon: Activity },
 ] as const
 
-export default function ConnectionSettings({ close, initialTab, changed, collaboration, setCollaboration, canCollaborate, conversationName, peerRooms }: {
-  close: () => void; initialTab: SettingsTab; changed: (value: Connections) => void
+export default function ConnectionSettings({ close, initialTab, initialDiagnosticOperation, changed, collaboration, setCollaboration, canCollaborate, conversationName, peerRooms }: {
+  close: () => void; initialTab: SettingsTab; initialDiagnosticOperation?: string; changed: (value: Connections) => void
   collaboration?: Collaboration; setCollaboration: (value: Collaboration | undefined) => void
   canCollaborate: boolean; conversationName: string; peerRooms: Summary[]
 }) {
@@ -169,7 +169,7 @@ export default function ConnectionSettings({ close, initialTab, changed, collabo
           </div>}
         </section>
         <section hidden={tab !== 'diagnostics'} aria-label="诊断日志设置">
-          <DiagnosticSettings active={tab === 'diagnostics'}/>
+          <DiagnosticSettings active={tab === 'diagnostics'} initialOperation={initialDiagnosticOperation}/>
         </section>
         {busy && pending.current && <button className="stop-connection" onClick={stop}>停止等待</button>}
         {(error || notice) && <p className={'connection-feedback' + (tab === 'qq' ? ' qq-feedback' : '')} role={error ? 'alert' : 'status'}>{error || notice}</p>}

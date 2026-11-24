@@ -4,7 +4,7 @@ import WindowBar from './WindowBar'
 import ConversationSearch from './ConversationSearch'
 import ConversationHistory from './ConversationHistory'
 import { chatRoom, conversationKey, labels, modelForTurn, request, source, title, type Command, type ConversationAction, type ReviewChoice, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary } from './client'
-import { canContinueChat, inputAddress, review, routeMessage, waitingOnlyOnModel } from './conversationInput'
+import { canContinueChat, inputAddress, modelCall, review, routeMessage, waitingOnlyOnModel, waitingReceipts } from './conversationInput'
 import Composer from './Composer'
 import { Conversation, type Actions } from './Conversation'
 import type { DocumentData } from './DocumentView'
@@ -30,7 +30,7 @@ export default function App() {
   const approval = task?.state === 'waiting' ? review(task) : undefined
   const [rail, setRail] = useState(() => window.innerWidth >= 720)
   const [searching, setSearching] = useState(false)
-  const [settings, setSettings] = useState<SettingsTab | null>(null)
+  const [settings, setSettings] = useState<{ tab: SettingsTab; operation?: string } | null>(null)
   const [activity, setActivity] = useState(false)
   const [profiles, setProfiles] = useState<ModelProfile[]>([])
   const [preferences, setPreferences] = useState<Record<string, string>>({})
@@ -51,7 +51,6 @@ export default function App() {
   const room = chatRoom(task)
   const waitingForPeers = task?.state === 'waiting' && task.delegates?.some(d => ['accepted', 'running', 'waiting'].includes(d.state))
   const generating = task?.state === 'accepted' || task?.state === 'running' || Boolean(waitingForPeers)
-  const controlsTask = Boolean(generating || (task?.state === 'waiting' && !waitingOnlyOnModel(task)))
   const store = work.info ? 'models:' + work.info.workspace : null
   const scope = room ?? chatRoom(work.tasks.find(row => row.id === work.id)) ?? work.id ?? 'new'
   const draft = drafts.get(scope) ?? emptyDraft
@@ -71,6 +70,7 @@ export default function App() {
   const activeProfile = !readOnly ? available.find(p => p.models.some(m => JSON.stringify([p.id, m]) === preference)) : undefined
   const modelId = activeProfile?.models.find(m => JSON.stringify([activeProfile.id, m]) === preference)
   const selectedModel = activeProfile && modelId ? JSON.stringify([activeProfile.id, modelId]) : ''
+  const controlsTask = Boolean(generating || (task?.state === 'waiting' && (!waitingOnlyOnModel(task) || !selectedModel)))
   const rooms = useMemo(() => {
     const entries = new Map<string, Summary>()
     for (const row of work.tasks) {
@@ -163,7 +163,7 @@ export default function App() {
     }
     work.reload(true)
   }
-  async function mutate<Result extends { task: string } | Snapshot>(key: string, make: (id: string) => Command | Promise<Command>,
+  async function mutate<Result extends object>(key: string, make: (id: string) => Command | Promise<Command>,
     submitted = false, received?: (result: Result) => void) {
     if (mutating.current) return false
     mutating.current = true
@@ -178,7 +178,7 @@ export default function App() {
       retries.current.delete(scope)
       if (activeId.current === selectedAtStart) {
         setDoc(null); follow.current = true
-        if (submitted && 'task' in result) choose(result.task)
+        if (submitted && 'task' in result && typeof result.task === 'string') choose(result.task)
       }
       received?.(result)
       work.reload()
@@ -226,7 +226,8 @@ export default function App() {
     if (!work.info || busy || loading || readOnly || updatingReview) return
     const { text, collaboration } = draft
     if (!text.trim() && !draft.attachments.length) return
-    if (expired) {
+    const intent = routeMessage(task, taskVersion, work.info, Boolean(activeProfile), text, finding)
+    if (expired && intent.kind !== 'status') {
       // Re-addressing is a local acknowledgement. No request leaves the composer on this send.
       updateDraft(current => ({ ...current, address }))
       const destination = openInput ? '回复当前问题' : task?.delivery?.state === 'pending' ? '处理当前的共享请求' :
@@ -234,10 +235,13 @@ export default function App() {
       setNotice(`已保留草稿。再次发送将${destination}。`)
       return
     }
-    const intent = routeMessage(task, taskVersion, work.info, Boolean(activeProfile), text, finding)
     let accepted: boolean
     if (intent.kind === 'notice') { setNotice(intent.text); return }
-    if (intent.kind === 'control') {
+    if (intent.kind === 'status') {
+      accepted = await mutate(JSON.stringify(['status', intent.task, text]), id => ({
+        TaskStatus: { task: intent.task, conversation: intent.conversation, command_id: id, text },
+      }))
+    } else if (intent.kind === 'control') {
       const command = intent.command('')
       accepted = await mutate(JSON.stringify(command), intent.command)
       if (accepted && task?.id === activeId.current) {
@@ -286,6 +290,11 @@ export default function App() {
     void mutate(JSON.stringify(decision('')), decision, false,
       () => acceptedReviews.current.set(task.id, request))
   }
+  function showCall(id: string, operation: string) {
+    if (task?.id === id && activeId.current === id && waitingReceipts(task).some(p => p.operation === operation && modelCall(p.action.tool))) {
+      setSettings({ tab: 'diagnostics', operation })
+    }
+  }
   async function showSource(name: string) {
     if (!task) return
     try {
@@ -321,7 +330,7 @@ export default function App() {
       {work.info?.supports_collaboration && <button className="activity-inbox" type="button" aria-label="通知与跟进" title="通知与跟进"
         aria-haspopup="dialog" onClick={()=>setActivity(true)}><Bell size={19}/>{work.inbox.some(n=>!n.read) && <i aria-label="有未读通知"/>}</button>}
       <button type="button" className="settings-entry" title="设置" aria-label="设置" aria-haspopup="dialog"
-        onClick={() => setSettings('models')}><Settings size={20}/></button>
+        onClick={() => setSettings({ tab: 'models' })}><Settings size={20}/></button>
     </nav>
     {rail && <button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>}
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
@@ -339,7 +348,7 @@ export default function App() {
       {task && <span className={'task-state state-' + task.state}>{approval?.kind === 'action_approval' ? '待确认' :
         approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
-        {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms}
+        {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall}
           reviewControls={approval && !readOnly ? { disabled: busy || updatingReview, submitted: reviewSubmitted, decide: decideReview,
             stop: () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) } : undefined}/> :
           task ? <Conversation task={task} actions={actions}/> :
@@ -352,7 +361,7 @@ export default function App() {
           <button type="button" onClick={() => choose(null)}>开始新对话</button>}</div> :
       <Composer key={scope} loading={loading || !work.info} busy={busy || updatingReview}
         stop={generating ? () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) : undefined}
-        profiles={available} selectedModel={selectedModel} chooseModel={chooseModel} configureModel={() => setSettings('models')}
+        profiles={available} selectedModel={selectedModel} chooseModel={chooseModel} configureModel={() => setSettings({ tab: 'models' })}
         supportsAttachments={Boolean(work.info?.supports_attachments)} draft={draft} onText={writeDraft}
         controlsTask={controlsTask}
         expired={expired}
@@ -365,7 +374,7 @@ export default function App() {
         feedback={feedback} awaitingReply={Boolean(openInput)} reviewingAction={Boolean(approval)} onSend={send}/>}
     </main></div>
     {searching && <ConversationSearch tasks={rooms} index={work.conversations} choose={choose} close={() => setSearching(false)}/>}
-    {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings} changed={next => setProfiles(next.models)} close={() => setSettings(null)}
+    {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings.tab} initialDiagnosticOperation={settings.operation} changed={next => setProfiles(next.models)} close={() => setSettings(null)}
       collaboration={draft.collaboration} setCollaboration={value => updateDraft(current => ({ ...current, collaboration: value }))}
       canCollaborate={Boolean(work.info?.supports_collaboration && activeProfile)}
       conversationName={roomSummary?.goal ?? (task ? title(task.goal) : '新对话')}

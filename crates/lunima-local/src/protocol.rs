@@ -217,6 +217,15 @@ pub enum ClientCommand {
         mode: lunima_core::SteeringMode,
         text: String,
     },
+    /// Record an immediate progress answer in the original desktop chat.
+    TaskStatus {
+        task: String,
+        #[arg(long)]
+        conversation: String,
+        #[arg(long)]
+        command_id: String,
+        text: String,
+    },
     Refresh {
         #[arg(long)]
         after: Option<i64>,
@@ -292,6 +301,8 @@ pub struct MemoryTarget {
 
 #[derive(Serialize, Deserialize)]
 pub struct Endpoint {
+    #[serde(default)]
+    pub supports_task_status: bool,
     #[serde(default)]
     pub supports_conversation_management: bool,
     #[serde(default)]
@@ -370,6 +381,9 @@ pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
 }
 
 fn call_endpoint(endpoint: Endpoint, command: ClientCommand) -> Result<serde_json::Value> {
+    if matches!(&command, ClientCommand::TaskStatus { .. }) && !endpoint.supports_task_status {
+        return Err("请重启新版 Lunima 后台执行器，再查询本轮进度。".into());
+    }
     if !endpoint.supports_memory
         && matches!(&command, ClientCommand::Chat { memory_topic, .. } if !memory_topic.is_empty())
     {

@@ -54,12 +54,12 @@ function DiagnosticRow({ entry, find }: { entry: DiagnosticEntry; find: (value: 
   </li>
 }
 
-export default function DiagnosticSettings({ active }: { active: boolean }) {
-  const [domain, setDomain] = useState<DiagnosticDomain | ''>('')
+export default function DiagnosticSettings({ active, initialOperation = '' }: { active: boolean; initialOperation?: string }) {
+  const [domain, setDomain] = useState<DiagnosticDomain | ''>(initialOperation ? 'model' : '')
   const [level, setLevel] = useState<DiagnosticLevel | ''>('')
   const [status, setStatus] = useState('')
-  const [filterText, setFilterText] = useState('')
-  const [identifier, setIdentifier] = useState('')
+  const [filterText, setFilterText] = useState(initialOperation)
+  const [identifier, setIdentifier] = useState(initialOperation)
   const [data, setData] = useState<DiagnosticPage | null>(null)
   const [loading, setLoading] = useState(false)
   const [readFailed, setReadFailed] = useState(false)

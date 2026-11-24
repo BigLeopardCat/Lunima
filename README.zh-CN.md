@@ -35,9 +35,9 @@ Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core
 
 ### 嵌入网站后端
 
-Core 0.4.1 和 Python SDK 0.3.1 支持结构化工具、任务内定时等待、按任务限制执行、带来源的检索和获得同意后的主动联系。安装 wheel 后，在仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_tool_contract.py -v`，终端将显示参数纠错、审批和工具回执的逐项结果。[双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
+Core 0.4.2 和 Python SDK 0.3.2 支持结构化工具、任务内定时等待、执行限额和带来源的检索。宿主收到已授权事件后，可以提交观察，并按需附上一条值得分享的发现。Core 应用联系策略，在同一事务记录判断与收件箱消息。安装候选 wheel 后，从仓库根目录执行 `python -I -m unittest discover -s sdk/python/tests -p test_initiative.py -v`，终端显示逐项结果。[主动联系与重放契约](sdk/python/docs/initiative.zh-CN.md) · [双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
 
-安装 wheel 后，运行 `python -I sdk/python/evals/evidence.py --check-fixture` 可查看冻结题集的数量和摘要。检索与记忆复验将逐任务证据报告写入 `target/evidence-evaluation/`。[复验环境、命令与结果](sdk/python/docs/evidence.zh-CN.md)
+安装可选的 Inspect 评测依赖并下载固定版本的 Berkeley BFCL 数据 wheel 后，执行 `python -X utf8 -I sdk/python/evals/bfcl.py --data-wheel target/bfcl-wheel/bfcl_eval-2026.3.23-py3-none-any.whl`，即可通过 SDK 和原生内核运行固定公开样本。在 `target/bfcl-inspect/` 的 Inspect 日志可核对工具提议、得分和实际派发。默认使用预写答案复验接线。[依赖、真实模型运行方式与评分范围](sdk/python/docs/bfcl.zh-CN.md)
 
 Python 后端在应用生命周期内打开一个 `Runtime`，由同一事件循环上的多个请求协程并发调用。每次请求用已认证的用户上下文提交任务，取回编号即可返回。后续请求可按版本追加要求、取消，或按事件游标取回进展。多进程网站可以把同一数据库的任务路由给持有该运行时的进程。[Python SDK](sdk/python/README.zh-CN.md) · [异步客服示例](sdk/python/examples/support.py)
 
@@ -102,15 +102,18 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 
 #### 设置模型和连接
 
+安装 Lunima 和腾讯官方 Python SDK 后，从仓库根目录执行 `python -I -m unittest discover -s examples/qq-botpy -v`，可在终端验证模拟群 @ 是否产生独立草稿，重启后重复事件是否沿用原任务。[示例宿主与安装方法](examples/qq-botpy/README.zh-CN.md)
+
 点击窗口最左侧活动栏底部的齿轮打开设置。收起会话列表时齿轮仍可用。设置面板左侧切换分类，右侧编辑对应内容。
 
-- **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。回到对话，点发送按钮左侧的模型名称即可切换。所选服务会收到下一条消息和本会话最近已完成的问答。新对话从空历史开始。
-- **智能体**　桌面和 QQ 默认沿用泠月喵的人设。在这里保存自定义系统指令，或恢复泠月喵。已有指令在升级、切换模型和重启后继续生效。Python 宿主可以按身份配置自己的指令。[系统指令](sdk/python/docs/policies.zh-CN.md)
+- **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。点发送按钮旁的模型名称可切换模型。所选服务会收到新消息和本会话近期交流。模型超时后，继续使用同一服务和模型追问，可以带回未获回复的原话以及你补充的澄清。新对话从空历史开始。
 - **诊断日志**　遇到异常回复，打开「设置 → 诊断日志」，点任务编号查看这一轮的模型决策、插件调度和执行回执。QQ 收件箱查询的操作名是 `inbox.recent`。可以刷新或复制筛选后的记录。每个工作区的 `diagnostics.sqlite` 最多保存近七天的 2,000 条事件，字段包括操作名、状态、耗时和关联编号。日志从 0.6.2 开始记录，排查时无需提供聊天正文、密钥或联系人。
-- **QQ 机器人**　安装工作区插件，保存并验证凭据，选择回复模型，启用 WebSocket。新配置可从第一条私聊开始回复。升级保留现有联系人授权，旧版仅发现来源的配置可一键「开启私聊自动回复」。设置分别显示网关连接状态和自动回复状态。在普通桌面对话里可以查询授权来源最近七天内已接收的记录，每个机器人最多保留 200 条，正文在本机加密保存。旧版收到后忽略且未保存正文的消息需要重新发送。[接入步骤、权限与离线验收](apps/desktop/qq-bot.zh-CN.md)
+- **QQ 机器人**　验证插件凭据、选择回复模型并启用 WebSocket。要接收群里的 @，勾选「群聊 @机器人」，然后选具体的群或「接收并回复所有群里的 @机器人」。在桌面对话可以问「机器人见过哪些群」或「最近是谁 @ 了你」。给已知且已授权对象的普通文字可以直接发送。敏感操作在对话里点「允许执行」或「拒绝」，等待时也可以直接输入新的要求。本地加密收件箱保留最近七天内收到的消息，每个机器人最多 200 条。[接入步骤、群聊和验收命令](apps/desktop/qq-bot.zh-CN.md)
 - **Gmail**　选择读取、整理或代发权限，点「使用 Google 账号登录」，在系统浏览器选择账号并同意授权。带有发行方客户端的安装包和已有配置均可直接登录。自建版本可在「自定义 OAuth 客户端」选择已启用 Gmail API 的桌面客户端 JSON。取消选择会留在 Gmail 设置，取消授权会保留此前的连接。发送邮件仍需核对收件人、主题和正文。[Google 桌面授权流程](https://developers.google.com/identity/protocols/oauth2/native-app) · [Gmail 权限范围](https://developers.google.com/workspace/gmail/api/auth/scopes)
 
-连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 和 Gmail 各自使用相应授权。
+你在桌面和 Lunima 私下商量如何运营 QQ 账号。「QQ 回复口吻」控制机器人对外的回复和代拟稿。勾选「让 Lunima 主动告诉我值得关注的 QQ 动态」后，即使没人交代任务，Lunima 在群里看到一个有意思的发现，也可以来和你聊。点铃铛里的消息就能看到来源，在原对话继续追问。按 QQ 接入文档运行 WebView2 验收会生成 `target/qq-inbox-qa/qq-owner-finding.png`。[接入与验收命令](apps/desktop/qq-bot.zh-CN.md)
+
+连接密钥和 Google 令牌由 Windows 当前用户的 DPAPI 加密，保存在工作区的 `connections.sqlite`。聊天记录存入本地任务数据库。模型对话、QQ 和 Gmail 各自使用相应授权。Python 宿主可以按可信身份配置系统指令。[SDK 配置](sdk/python/docs/policies.zh-CN.md)
 
 #### 多智能体与主动跟进
 
@@ -122,7 +125,7 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 
 OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/inference/go/openai/v1`，模型 ID 为 `deepseek-v4.1-flash`。Lunima 为同一对话发送稳定的会话标识。若该模型被工作区的地域策略拦截，可在 OpenCode 控制台查看「Settings → Privacy → Regions」中是否允许 Global。[OpenCode Go 官方说明](https://opencode.ai/docs/console/go/)
 
-要验证并行，可以在两个对话各发送一项耗时请求，然后在其中一个对话取消任务。桌面自动验收将两个对话连到可控的 HTTP 模型端点，等两次请求都进入后再取消第一项，核对第二项的最终答复，并按两个请求的实际起止时间计算交集。[桌面并行验收](apps/desktop/tests/parallel.mjs)
+在两个对话各发一项耗时请求。两次调用都在进行时，在其中一个对话发 `？` 可以查看当前查实的进度；取消其中一项，另一项仍能交付。模型服务开始流式输出后，普通对话和启用工具的对话都会逐段显示面向你的正文。在 Windows 运行 `./scripts/check.ps1 -Desktop`，会在真实 WebView2 窗口用可控端点复验，并将结果输出到终端。[桌面并行验收](apps/desktop/tests/parallel.mjs)
 
 默认工作区在 `%LOCALAPPDATA%\dev.lunima.desktop\workspace`。私稿在 `drafts/`，已确认的副本在 `shared/`。也可以用 `./scripts/desktop.ps1 -Workspace D:\LunimaTrial` 指定独立目录。客户端和执行进程使用同一个可执行文件，无需单独启动服务。桌面对话框的样式改编自[泠月喵对话框](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/frontend/public/live2d-widgets/chat-ui.css)。
 

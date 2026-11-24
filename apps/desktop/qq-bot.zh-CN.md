@@ -38,6 +38,8 @@ QQ 来访者的模型授权只适用于自己的会话，机器人的管理工�
 
 首轮对话连接失败时，在「设置 → 诊断日志」按任务查 `model.plan`。请求发出前的临时连接拒绝或连接超时可在 300 毫秒后重试一次，两次尝试共用截止时间并核对当前授权。日志区分 DNS、TLS、代理、建立连接及 HTTP 错误。已接收 POST 后丢失响应的情况保留给调用方处理。
 
+模型调用的总时限是 120 秒。等待 HTTP 响应头超时会记录实际用时，HTTP 状态留空。网关明确返回 HTTP 504 时，日志会记录 504。已经开始返回响应后发生的流式传输中断或 JSON 正文读取失败也有各自的记录。按操作编号查看，可分清同一任务中哪一次请求超时、哪一次属于后来的追问。
+
 ## 让 Lunima 帮你运营 QQ
 
 在桌面直接告诉 Lunima 给谁回复、想说什么。指定原文时可以照发。请她代拟时，只读操作 `message.compose` 会把可对外使用的写作要求和 QQ 口吻交给所选模型。你可以在桌面讨论、修改草稿，再请她发送。「设置 → QQ 机器人 → QQ 回复口吻」控制对外表达，留空使用泠月喵的默认口吻。桌面规划、操作回执和私下交流都使用 Lunima 自己的声音。升级会保存在本机的旧版全局指令，不再将其用于对话。Python 宿主可通过 `Runtime(system_instructions=...)` 按可信身份配置指令。[QQ 默认口吻来源](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/agent/products/blog/persona.py) · [SDK 配置](../../sdk/python/docs/policies.zh-CN.md)

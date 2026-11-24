@@ -318,6 +318,14 @@ impl ChatProvider for Provider {
         self.reply(turn, progress, planner)
     }
 
+    fn complete_planning_turn(
+        &self,
+        turn: ModelTurn<'_>,
+        progress: Progress<'_>,
+    ) -> Result<String> {
+        self.reply(turn, Some(progress), true)
+    }
+
     fn validate_selection(&self, selection: &Selection) -> Result<()> {
         validate_configured_selection(&Vault::open(&self.root)?, selection)
     }
@@ -621,13 +629,17 @@ impl Provider {
                 .status(status)
                 .action(action)
         };
-        let deadline = Instant::now() + transport::REQUEST_TIMEOUT;
+        let requested_at = Instant::now();
+        let deadline = requested_at + transport::REQUEST_TIMEOUT;
         let mut retried_connection = false;
         let response = loop {
             let started = Instant::now();
-            let remaining = deadline
-                .checked_duration_since(started)
-                .ok_or("模型服务请求超时，未取得完整回复。")?;
+            let remaining = deadline.checked_duration_since(started).ok_or_else(|| {
+                format!(
+                    "模型请求已用完 {} 秒时限。",
+                    transport::REQUEST_TIMEOUT.as_secs()
+                )
+            })?;
             let result = profile
                 .request(
                     &self.http,
@@ -656,7 +668,15 @@ impl Provider {
                         before_retry()?;
                         continue;
                     }
-                    return if error.is_connect() {
+                    return if matches!(failure.status(), Status::Timeout) {
+                        Err(format!(
+                            "{} 已等待 {:.1} 秒，本次请求时限为 {} 秒。",
+                            failure.message(),
+                            requested_at.elapsed().as_secs_f64(),
+                            transport::REQUEST_TIMEOUT.as_secs()
+                        )
+                        .into())
+                    } else if error.is_connect() {
                         Err(Rejected(failure.message().into()).into())
                     } else {
                         Err(failure.message().into())
@@ -894,6 +914,40 @@ impl StreamDecision {
     }
 }
 
+/// Only answers and questions addressed to the user carry visible text.
+/// An incomplete escape or UTF-16 surrogate is held until its next fragment arrives.
+fn answer_preview(raw: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Answer {
+        action: String,
+        text: String,
+    }
+
+    let raw = raw.trim_start();
+    // The planner protocol specifies action first. With any other field ordering,
+    // wait for a complete object before deciding whether its text is publishable.
+    let parse = |s: &str| serde_json::from_str::<Answer>(s).ok();
+    let answer = if raw.trim_end().ends_with('}') {
+        parse(raw)?
+    } else {
+        let mut rest = raw;
+        for token in ["{", "\"action\"", ":"] {
+            rest = rest.trim_start().strip_prefix(token)?;
+        }
+        let value = rest.trim_start();
+        rest = value
+            .strip_prefix("\"answer\"")
+            .or_else(|| value.strip_prefix("\"ask\""))?;
+        for token in [",", "\"text\"", ":", "\""] {
+            rest = rest.trim_start().strip_prefix(token)?;
+        }
+        parse(&format!("{raw}\"}}"))?
+    };
+    (matches!(answer.action.as_str(), "answer" | "ask") && !answer.text.trim().is_empty())
+        .then_some(answer.text)
+}
+
 fn stream_reply(
     input: impl Read,
     mut progress: Option<Progress<'_>>,
@@ -906,6 +960,7 @@ fn stream_reply(
     let mut line = String::new();
     let mut finished = false;
     let mut decision: Option<StreamDecision> = None;
+    let mut last_preview: Option<Instant> = None;
     loop {
         line.clear();
         let count = reader.read_line(&mut line)?;
@@ -936,8 +991,24 @@ fn stream_reply(
                         return Err("模型回复超过 64,000 字节。".into());
                     }
                     text.push_str(delta);
-                    if let Some(report) = progress.as_deref_mut() {
+                    if !planner && let Some(report) = progress.as_deref_mut() {
                         report(&text)?;
+                    }
+                }
+                if planner
+                    && let Some(report) = progress.as_deref_mut()
+                    && last_preview.is_none_or(|t| t.elapsed() >= Duration::from_millis(120))
+                {
+                    let raw = match &decision {
+                        Some(call) if !call.invalid && call.name == DECISION_TOOL => {
+                            &call.arguments
+                        }
+                        Some(_) => "",
+                        None => &text,
+                    };
+                    if let Some(answer) = answer_preview(raw) {
+                        report(&answer)?;
+                        last_preview = Some(Instant::now());
                     }
                 }
                 if choice["finish_reason"].is_string() {
@@ -973,6 +1044,59 @@ fn stream_reply(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_plans_publish_only_the_answer_text() -> Result<()> {
+        let partial = r#"{"action":"answer","text":"先看这里"#;
+        let tail = r#"。"}"#;
+        for native in [false, true] {
+            let delta = |part: &str, first: bool| {
+                if native {
+                    json!({"reasoning_content":"private reasoning", "tool_calls":[{
+                        "index":0,"function":{"name":if first { DECISION_TOOL } else { "" },"arguments":part}
+                    }]})
+                } else {
+                    json!({"content":part,"reasoning_content":"private reasoning"})
+                }
+            };
+            let frames = [delta(partial, true), delta(tail, false)]
+                .map(|delta| format!("data: {}\n\n", json!({"choices":[{"delta":delta}]})))
+                .concat()
+                + "data: [DONE]\n\n";
+            let mut previews = vec![];
+            let answer = stream_reply(
+                frames.as_bytes(),
+                Some(&mut |text| {
+                    previews.push(text.to_owned());
+                    Ok(())
+                }),
+                true,
+            )?;
+            assert_eq!(previews.first().map(String::as_str), Some("先看这里"));
+            assert_eq!(answer, format!("{partial}{tail}"));
+        }
+        assert_eq!(
+            answer_preview(r#"{"action":"answer","text":"a\uD83D"#),
+            None
+        );
+        assert_eq!(
+            answer_preview(r#"{"action":"answer","text":"a\uD83D\uDE00"#).as_deref(),
+            Some("a😀")
+        );
+        for hidden in [
+            r#"{"action":"use_plugin","arguments":{"text":"private"#,
+            r#"{"action":"follow_up","text":"private"}"#,
+            r#"{"text":"private","action":"update_plan"}"#,
+            r#"{"action":"answer","extra":1,"text":"private"}"#,
+        ] {
+            assert_eq!(answer_preview(hidden), None);
+        }
+        assert_eq!(
+            answer_preview(r#"{"action":"ask","text":"哪一天"#).as_deref(),
+            Some("哪一天")
+        );
+        Ok(())
+    }
 
     #[test]
     fn planner_accepts_one_native_decision_and_assembles_streamed_arguments() -> Result<()> {

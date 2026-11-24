@@ -107,6 +107,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             "supports_collaboration": endpoint.api_models_only && endpoint.supports_collaboration,
             "supports_attachments": endpoint.api_models_only && endpoint.supports_attachments,
             "supports_steering": endpoint.api_models_only && endpoint.supports_steering,
+            "supports_task_status": endpoint.api_models_only && endpoint.supports_task_status,
             "supports_conversation_management": endpoint.api_models_only && endpoint.supports_conversation_management,
         }))
     })

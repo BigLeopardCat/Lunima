@@ -9,7 +9,7 @@ export const waitingReceipts = (task: Snapshot) => (task.pending_receipts ?? [])
   p.evidence || task.waiting_on?.some(w => 'operation' in w && w.operation === p.operation))
 export const atCheckpoint = (task: Snapshot) => task.state === 'waiting' &&
   (task.waiting_on?.some(w => w.kind === 'before_dispatch') || task.problem?.startsWith('paused before'))
-const modelCall = (tool: string) => tool === 'model.reply' || tool === 'model.plan'
+export const modelCall = (tool: string) => tool === 'model.reply' || tool === 'model.plan'
 export function waitingOnlyOnModel(task: Snapshot | null) {
   if (task?.state !== 'waiting' || pendingQuestion(task) || pendingDelivery(task)) return false
   const receipts = task.pending_receipts ?? []
@@ -34,6 +34,7 @@ type Control = Extract<Command, { Cancel: unknown } | { Reply: unknown } |
 type Intent =
   | { kind: 'control'; command: (commandId: string) => Control }
   | { kind: 'steer'; mode: SteeringMode }
+  | { kind: 'status'; task: string; conversation: string }
   | { kind: 'chat' }
   | { kind: 'notice'; text: string }
 
@@ -42,6 +43,13 @@ const control = (command: (id: string) => Control): Intent => ({ kind: 'control'
 const replaces = (text: string) => !/[?？]$/u.test(text) &&
   /^(?:(?:把|将)?(?:原(?:来|先)?的?|当前的?)?(?:目标|任务|要求)(?:改成|改为|换成|换为)|(?:改成|改为|换成|换个目标[，,：:\s])|(?:不做原来的了|原计划作废)[，,：:\s]|新目标[：:])/u.test(text)
 const cancelTask = /^(?:(?:取消|停止|终止)(?:当前|本轮|这项|这个|这次)?(?:的)?(?:任务|委托|回复|生成)|取消本轮|停止本轮)$/u
+const progressQuestion = /^(?:(?:请问\s*)?(?:这个任务|这项任务|当前任务|本轮任务|任务)?(?:现在|当前|目前)?(?:的)?(?:进度(?:怎么样|如何|到哪(?:一步)?了)|进展(?:怎么样|如何|到哪(?:一步)?了)|(?:做|进行|处理)到哪(?:儿|里|一步)?了|做完了吗|完成了吗))$/u
+const shortStatusQuestions = new Set(['进度', '现在什么情况', '有进展吗', '怎么样了', 'any progress', 'status'])
+function asksStatus(raw: string) {
+  const text = raw.trim()
+  const question = text.replace(/[?？。！!]+$/u, '').trim().toLowerCase()
+  return /^[?？]+$/u.test(text) || shortStatusQuestions.has(question) || progressQuestion.test(question)
+}
 
 export function canContinueChat(task: Snapshot, finding: boolean) {
   return Boolean(chatRoom(task) && (modelForTurn(task) || finding))
@@ -55,8 +63,12 @@ export function routeMessage(task: Snapshot | null, version: number, workspace: 
     const delivery = pendingDelivery(task)
     const running = active(task)
     const request = pendingQuestion(task)
+    const conversation = chatRoom(task)
     if (running && (cancelTask.test(text) || (!request && !delivery && /^(?:不用继续了|先停一下|停下来|停止)$/u.test(text)))) {
       return control(id => ({ Cancel: target(id) }))
+    }
+    if (running && conversation && asksStatus(raw)) {
+      return workspace.supports_task_status ? { kind: 'status', task: task.id, conversation } : notice('请重启 Lunima 后再次查看任务状态。')
     }
     if (!canContinueChat(task, finding)) return notice('这条历史记录仅供查看。可以新建对话继续。')
     if (delivery) return notice('这项交付需要在发起请求的宿主中核对。')

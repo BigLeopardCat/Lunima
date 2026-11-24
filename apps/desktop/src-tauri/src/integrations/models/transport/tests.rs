@@ -122,6 +122,34 @@ fn classifies_dns_tls_and_proxy_setup_without_exposing_the_error_chain() -> Resu
 }
 
 #[test]
+fn a_request_without_response_headers_times_out_without_resubmission() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let server = thread::spawn(move || -> Result<()> {
+        let mut stream = accept(&listener)?;
+        attachment_test::read_request(&mut stream)?;
+        let _ = hold.recv_timeout(Duration::from_secs(8));
+        Ok(())
+    });
+    let error = Client::builder()
+        .no_proxy()
+        .build()?
+        .post(format!("http://{address}/v1/chat/completions"))
+        .json(&serde_json::json!({"model":"fixture","messages":[]}))
+        .timeout(Duration::from_millis(500))
+        .send()
+        .unwrap_err();
+    let _ = release.send(());
+    server.join().unwrap()?;
+    let failure = super::Failure::classify(&error);
+    assert_eq!(failure.status().key(), "timeout");
+    assert!(failure.message().contains("HTTP 响应头"));
+    assert!(!failure.retryable());
+    Ok(())
+}
+
+#[test]
 fn restarted_profile_retries_refused_connection_before_one_planning_post() -> Result<()> {
     let root = tempfile::tempdir()?;
     let reserved = TcpListener::bind("127.0.0.1:0")?;

@@ -10,7 +10,10 @@ export interface SteeringReceipt {
   in_flight: number; withdrawn_peers: number; retained_peers: number
 }
 interface InputRequest { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }
-export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[]; input_requests?: (InputRequest & { version: number })[]; earlier_questions_omitted?: boolean }
+export interface StatusExchange { sequence: number; version: number; at_ms: number; question: string; reply: string }
+export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[]
+  input_requests?: (InputRequest & { version: number; question_sequence?: number; reply_sequence?: number })[]; earlier_questions_omitted?: boolean
+  status_exchanges?: StatusExchange[]; earlier_statuses_omitted?: boolean }
 export function chatRoom(task?: Summary | null) {
   const c = task?.context
   if (c?.tenant === 'lunima-desktop' && c.subject === 'workspace-owner') return c.conversation
@@ -59,12 +62,14 @@ export interface Workspace {
   supports_attachments?: boolean
   supports_steering?: boolean
   supports_conversation_management?: boolean
+  supports_task_status?: boolean
 }
 export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[]; conversations?: ConversationIndex }
 type Target = { task: string; version: number; command_id: string }
 export type Command =
   | { ManageConversation: { task: string; action: ConversationAction } }
   | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[] } }
+  | { TaskStatus: { task: string; conversation: string; command_id: string; text: string } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Watch: {after: number | null} }
   | { Inbox:{before:number|null} } | 'FollowUps'

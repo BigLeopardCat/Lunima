@@ -122,6 +122,7 @@ fn serve(
     let mut conversations = Conversations::start(root)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = Endpoint {
+        supports_task_status: api_only,
         supports_conversation_management: api_only,
         api_models_only: api_only,
         supports_memory: true,
@@ -262,6 +263,8 @@ struct ChatTurn {
     attachments: Vec<chat::AttachmentRef>,
     #[serde(flatten)]
     clarifications: crate::chat_history::TranscriptPage,
+    #[serde(flatten)]
+    status: conversations::StatusPage,
 }
 
 fn read_command(stream: &mut TcpStream, token: &str) -> Result<ClientCommand> {
@@ -391,6 +394,20 @@ fn handle(
     }
     let (target, change) = match command {
         ClientCommand::Watch { .. } => unreachable!("handled by the event listeners"),
+        ClientCommand::TaskStatus {
+            task,
+            conversation,
+            command_id,
+            text,
+        } => {
+            if host.provider().is_none() {
+                return Err(chat::LEGACY_TASK.into());
+            }
+            let exchange =
+                conversations.report_status(kernel, &task, &conversation, &command_id, &text)?;
+            scheduler.changed();
+            return Ok(serde_json::to_value(exchange)?);
+        }
         ClientCommand::ManageConversation { task, action } => {
             if host.provider().is_none() {
                 return Err("请在桌面工作区管理对话。".into());
@@ -704,6 +721,7 @@ fn handle(
                     let turn = ChatTurn {
                         attachments: chat_attachments::references(&turn.grants)?,
                         clarifications: transcript.visible_questions(ctx, &turn.id)?,
+                        status: conversations.status_history(ctx, &turn.id)?,
                         turn,
                     };
                     bytes += serde_json::to_vec(&turn)?.len();

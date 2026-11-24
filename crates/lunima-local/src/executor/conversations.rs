@@ -15,6 +15,8 @@ use std::{
 pub(super) struct Conversations {
     db: Connection,
 }
+mod status;
+pub(super) use status::StatusPage;
 
 #[derive(Default, Serialize)]
 pub(super) struct RoomFlags {

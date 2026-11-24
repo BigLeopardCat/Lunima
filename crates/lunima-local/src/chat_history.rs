@@ -7,6 +7,10 @@ use std::path::Path;
 #[derive(Serialize)]
 pub(crate) struct Clarification {
     pub version: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question_sequence: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_sequence: Option<i64>,
     #[serde(flatten)]
     pub request: InputRequest,
 }
@@ -114,7 +118,13 @@ impl Transcript {
                 SELECT l.version-1 FROM lineage l JOIN task_steering s
                 ON s.task=?1 AND s.version=l.version WHERE json_extract(s.feedback,'$.mode')='append'
             )
-            SELECT i.version,i.id,i.question,i.state,i.reply
+            SELECT i.version,i.id,i.question,i.state,i.reply,
+                CASE WHEN NOT ?7 THEN (SELECT e.sequence FROM events e WHERE e.task=i.task
+                    AND e.kind='input_requested' AND json_valid(e.detail)
+                    AND json_extract(e.detail,'$.request')=i.id LIMIT 1) END,
+                CASE WHEN NOT ?7 THEN (SELECT e.sequence FROM events e WHERE e.task=i.task
+                    AND e.kind='input_replied' AND json_valid(e.detail)
+                    AND json_extract(e.detail,'$.change.Reply.request')=i.id LIMIT 1) END
             FROM input_requests i JOIN visible v ON v.task=i.task AND i.version<=v.version
             WHERE NOT ?7 OR (i.state='answered' AND i.reply IS NOT NULL
                 AND i.version >= (SELECT MIN(version) FROM lineage))
@@ -146,6 +156,8 @@ impl Transcript {
             }
             questions.push(Clarification {
                 version: row.get(0)?,
+                question_sequence: row.get(5)?,
+                reply_sequence: row.get(6)?,
                 request,
             });
         }

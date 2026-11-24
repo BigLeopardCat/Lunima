@@ -1,6 +1,13 @@
 CREATE TABLE IF NOT EXISTS desktop_history_revision (offset INTEGER NOT NULL);
 INSERT INTO desktop_history_revision SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM desktop_history_revision);
 
+CREATE UNIQUE INDEX IF NOT EXISTS desktop_status_commands ON events(task,json_extract(detail,'$.command_id'))
+    WHERE kind='desktop_status';
+CREATE INDEX IF NOT EXISTS desktop_question_sequences ON events(task,json_extract(detail,'$.request'))
+    WHERE kind='input_requested' AND json_valid(detail);
+CREATE INDEX IF NOT EXISTS desktop_reply_sequences ON events(task,json_extract(detail,'$.change.Reply.request'))
+    WHERE kind='input_replied' AND json_valid(detail);
+
 -- Notifications and open inbox pages hold these cursors across restarts. SQLite would
 -- otherwise recycle the newest rowid after the owner erases its conversation.
 CREATE TABLE IF NOT EXISTS desktop_inbox_sequence (id INTEGER PRIMARY KEY, latest INTEGER NOT NULL);

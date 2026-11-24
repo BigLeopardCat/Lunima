@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 #[path = "api_only/conversations.rs"]
 mod conversations;
+#[path = "api_only/status.rs"]
+mod status;
 #[path = "api_only/unanswered.rs"]
 mod unanswered;
 
@@ -133,6 +135,36 @@ impl WorkspacePlugin for FixturePlugin {
 }
 
 impl ChatProvider for EchoApi {
+    fn complete_planning_turn(
+        &self,
+        turn: chat::ModelTurn<'_>,
+        progress: chat::Progress<'_>,
+    ) -> Result<String> {
+        let input = &turn.messages.last().unwrap().content;
+        if serde_json::from_str::<Value>(input)
+            .is_ok_and(|v| v["goal"] == "handle the second request")
+        {
+            progress("private partial model output")?;
+        }
+        self.complete(turn.selection, turn.messages)
+    }
+
+    fn complete_with_progress(
+        &self,
+        _: &str,
+        selection: &Selection,
+        messages: &[Message],
+        progress: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<String> {
+        if messages
+            .last()
+            .is_some_and(|message| message.content == "handle the second request")
+        {
+            progress("private partial model output")?;
+        }
+        self.complete(selection, messages)
+    }
+
     fn complete(&self, selection: &Selection, messages: &[Message]) -> Result<String> {
         assert_eq!(selection.model, "api-fixture");
         assert!(
@@ -144,6 +176,9 @@ impl ChatProvider for EchoApi {
             return Ok(answer);
         }
         if let Some(answer) = conversations::model_response(&messages.last().unwrap().content)? {
+            return Ok(answer);
+        }
+        if let Some(answer) = status::model_response(&messages.last().unwrap().content)? {
             return Ok(answer);
         }
         if let Ok(state) = serde_json::from_str::<Value>(&messages.last().unwrap().content) {
@@ -278,7 +313,12 @@ fn api_worker() -> Result<()> {
             }) as Arc<dyn WorkspacePlugin>
         })
         .collect();
-    serve_desktop_with(&root, 2, Arc::new(EchoApi), plugins, |_| Ok(()))
+    let workers = if root.join("single-worker").is_file() {
+        1
+    } else {
+        2
+    };
+    serve_desktop_with(&root, workers, Arc::new(EchoApi), plugins, |_| Ok(()))
 }
 
 struct Worker(Child);

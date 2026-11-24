@@ -15,6 +15,7 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
   const first = '比较两份方案'
   const second = '请单独复核交付日期'
   const followUp = '窗口关闭期间的跟进'
+  const partial = '交付日期已'
   const done = '交付日期已复核。'
   const arrived = new EventEmitter()
   const calls = new Map()
@@ -24,16 +25,33 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     for await (const chunk of req) chunks.push(chunk)
     const payload = JSON.parse(Buffer.concat(chunks))
     assert.equal(payload.model, 'parallel-api')
-    const text = payload.messages.at(-1).content
+    const input = payload.messages.at(-1).content
+    const text = input.startsWith('{') ? JSON.parse(input).goal : input
     let release
     const gate = new Promise(resolve => { release = resolve })
-    const call = {start:performance.now(), end:null, release}
+    let startStream
+    const partialGate = new Promise(resolve => { startStream = resolve })
+    const call = {start:performance.now(), end:null, release, startStream}
     calls.set(text, call)
     arrived.emit(text)
-    if (text === first || text === second) await gate
+    if (text === second) {
+      assert.equal(payload.stream, true)
+      assert.ok(payload.tools?.length, 'the planner has its decision tool')
+      const delta = content => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n'
+      const prefix = '{"action":"answer","text":"' + partial
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.flushHeaders()
+      await partialGate
+      res.write(delta(prefix))
+      await gate
+      call.end = performance.now()
+      res.end(delta(done.slice(partial.length) + '"}') + 'data: [DONE]\n\n')
+      return
+    }
+    if (text === first) await gate
     call.end = performance.now()
     res.setHeader('content-type', 'application/json')
-    res.end(JSON.stringify({choices:[{message:{content:text === first ? '已取消的迟到回复' : text === second ? done : '到期后发起的 API 回复'}}]}))
+    res.end(JSON.stringify({choices:[{message:{content:text === first ? '已取消的迟到回复' : '到期后发起的 API 回复'}}]}))
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -60,10 +78,49 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     }
     const cancelled = await start(first)
     await button('新对话').click()
+    await button('设置').click()
+    await button('本轮协作').click()
+    await page.getByLabel('允许委派给协作者').check()
+    await button('关闭设置').click()
     const sibling = await start(second)
     assert.notEqual(cancelled, sibling)
     assert.equal(calls.get(first).end, null)
     assert.equal(calls.get(second).end, null)
+    await button(first).click()
+    await button('停止回复').waitFor()
+    const waiting = page.getByRole('status', { name: '等待模型回复', exact: true })
+    await waiting.waitFor()
+    assert.equal(await waiting.innerText(), '')
+    assert.equal(await waiting.locator('i').count(), 1)
+    await page.locator('.composer input[type=file]').setInputFiles({ name: '状态草稿.png', mimeType: 'image/png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64') })
+    const draft = page.getByRole('list', { name: '待发送附件' }).getByText('状态草稿.png', { exact: true })
+    await draft.waitFor()
+    const startStatus = performance.now()
+    const questions = ['?', '进度怎么样？']
+    for (const [index, question] of questions.entries()) {
+      await input().fill(question)
+      await input().press('Enter')
+      await page.getByRole('status', { name: '任务状态回复' }).nth(index).filter({ hasText: '模型回复请求已发出' }).waitFor({ timeout: 5000 })
+    }
+    const statusMs = Math.round(performance.now() - startStatus)
+    assert.deepEqual(await page.locator('.task-status-exchange .bubble').allTextContents(), questions)
+    await draft.waitFor()
+    await button('移除 状态草稿.png').click()
+    assert.equal((await callTestExecutor(workspace, { Show: { task: cancelled } })).version, 1)
+    assert.equal(await selected(), cancelled)
+    assert.equal(calls.size, 2)
+    assert.equal(calls.get(first).end, null)
+    assert.equal(calls.get(second).end, null)
+
+    await button(second).click()
+    await waiting.waitFor()
+    calls.get(second).startStream()
+    await page.getByText(partial, { exact: true }).waitFor()
+    assert.equal(await waiting.count(), 0)
+    assert.equal(await page.getByText(done, { exact: true }).count(), 0)
+    assert.equal(calls.get(second).end, null)
+    assert.equal((await callTestExecutor(workspace, { Show: { task: sibling } })).state, 'running')
     await button(first).click()
     await button('停止回复').waitFor()
     await input().fill('请停止当前任务。')
@@ -86,7 +143,8 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     assert.equal((await callTestExecutor(workspace, {Show:{task:sibling}})).artifact, done)
     const overlapMs = Math.round(Math.min(calls.get(first).end, calls.get(second).end) - Math.max(calls.get(first).start, calls.get(second).start))
     assert.ok(overlapMs > 0)
-    const results = {workspace, tool:'model.reply', transport:'HTTP loopback', overlapMs, cancelMs, cancelled, sibling}
+    const results = {workspace, transport:'HTTP loopback', overlapMs, cancelMs, statusMs, cancelled, sibling,
+      fullSlotsStatusQueries: questions.length, plannerTextVisibleBeforeCompletion: true}
     if (process.env.LUNIMA_PARALLEL_REPORT) await writeFile(process.env.LUNIMA_PARALLEL_REPORT, JSON.stringify(results, null, 2))
     console.log(JSON.stringify(results))
     await button('通知与跟进').click()
@@ -112,7 +170,7 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
     await page.getByText('到期后发起的 API 回复', {exact:true}).waitFor()
     console.log(JSON.stringify({closedWindowFollowUp:'API replied while closed; opened from inbox'}))
   } finally {
-    for (const call of calls.values()) call.release()
+    for (const call of calls.values()) { call.startStream(); call.release() }
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
   }

@@ -92,7 +92,7 @@ impl std::error::Error for Rejected {}
 pub type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
 
 pub trait ChatProvider: Send + Sync {
-    /// A plan has no progress sink. A reply may publish partial text through its sink.
+    /// A reply may publish partial text through its sink.
     fn complete_turn(&self, turn: ModelTurn<'_>, progress: Option<Progress<'_>>) -> Result<String> {
         match progress {
             None => self.complete_plan(turn.conversation, turn.selection, turn.messages),
@@ -107,6 +107,16 @@ pub trait ChatProvider: Send + Sync {
                 sink,
             ),
         }
+    }
+
+    /// Publish only user-facing answer text while assembling a planning decision.
+    /// Adapters that cannot separate answers from tool arguments buffer the decision.
+    fn complete_planning_turn(
+        &self,
+        turn: ModelTurn<'_>,
+        _progress: Progress<'_>,
+    ) -> Result<String> {
+        self.complete_turn(turn, None)
     }
 
     /// Request a planning decision separately from the streamed user-facing reply.
@@ -710,7 +720,7 @@ impl Host for LocalTools {
                 before_retry: &before_retry,
             };
             match self.provider() {
-                Some(provider) if action.tool == TOOL => {
+                Some(provider) => {
                     let mut last = None;
                     let mut superseded = false;
                     let mut progress = |text: &str| {
@@ -748,12 +758,11 @@ impl Host for LocalTools {
                         }
                         Ok(())
                     };
-                    provider.complete_turn(turn, Some(&mut progress))
-                }
-                Some(provider) => {
-                    use crate::diagnostics::{self, Domain, Event, Level, Record, Status};
-                    let reply = provider.complete_turn(turn, None);
-                    diagnostics::record(
+                    if action.tool == TOOL {
+                        return provider.complete_turn(turn, Some(&mut progress));
+                    }
+                    let reply = provider.complete_planning_turn(turn, &mut progress);
+                    diag::record(
                         &self.root,
                         Record::new(Domain::Plugin, Level::Info, Event::PluginPlan)
                             .task(call.task)

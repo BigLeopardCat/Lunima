@@ -8,14 +8,15 @@ export async function testChatTimeout(page, reopen, shot) {
   const original = '请准备六月活动的邀请文案'
   const firstQuestion = '初稿需要两个细节。'
   const firstReply = '面向设计志愿者，周五晚上前完成。'
-  const punctuation = '？'
+  const addition = '请补充一句，欢迎第一次参与的人。'
   const nextQuestion = '需要在第一段加报名链接吗？'
   const nextReply = '请先保留链接的位置。'
   const completed = '已按周五截止的安排准备邀请文案。'
   const continued = '请确认文案的收件范围'
   const continuedAnswer = '已确认收件范围。'
   const timeoutFirst = '请在活动备忘中记下蓝色雨棚'
-  const timeoutFollowUp = '?'
+  const statusQuestion = '？'
+  const timeoutFollowUp = '请再确认备忘是蓝色还是绿色？'
   const timeoutAnswer = '我看到了蓝色雨棚这条备忘。'
   const other = '独立的会话检查'
   const otherAnswer = '这是另一场会话的回复。'
@@ -47,7 +48,7 @@ export async function testChatTimeout(page, reopen, shot) {
       await delayed
       res.writeHead(504, { 'content-type': 'application/json' })
       return res.end(JSON.stringify({ error: { message: 'Fixture gateway timeout' } }))
-    } else if (plan?.goal === `${original}\n\n${punctuation}`) {
+    } else if (plan?.goal === `${original}\n\n${addition}`) {
       content = JSON.stringify(plan.user_replies.some(r => r.reply === nextReply)
         ? { action: 'answer', text: completed } : { action: 'ask', text: nextQuestion })
     } else return res.writeHead(422).end()
@@ -74,9 +75,9 @@ export async function testChatTimeout(page, reopen, shot) {
     await thread().getByText(nextQuestion, { exact: true }).waitFor()
     await thread().locator('.clarification strong').filter({ hasText: '收件范围' }).waitFor()
     assert.deepEqual(await thread().locator('.clarification ol li').allTextContents(), ['收件范围', '截止时间'])
-    assert.deepEqual(await thread().locator('section > .user-message .bubble, .clarification [aria-label="Lunima 的问题"] > p:first-child, .clarification .bubble').allTextContents(), markers)
+    assert.deepEqual(await thread().locator('.exchange > .user-message .bubble, .clarification > p:first-child').allTextContents(), markers)
     assert.equal(await roomRow(original).count(), 1)
-    assert.equal(await roomRow(punctuation).count(), 0)
+    assert.equal(await roomRow(addition).count(), 0)
     await page.getByRole('heading', { level: 1, name: original, exact: true }).waitFor()
   }
 
@@ -104,10 +105,10 @@ export async function testChatTimeout(page, reopen, shot) {
     await send(firstReply)
     await resumed
     await button('停止回复').waitFor()
-    await send(punctuation)
-    const markers = [original, firstQuestion, firstReply, punctuation, nextQuestion]
+    await send(addition)
+    const markers = [original, firstQuestion, firstReply, addition, nextQuestion]
     await checkTranscript(markers)
-    const revisedRequest = calls.find(call => call.plan?.goal === `${original}\n\n${punctuation}`).plan
+    const revisedRequest = calls.find(call => call.plan?.goal === `${original}\n\n${addition}`).plan
     assert.ok(revisedRequest.user_replies.some(r => r.version === 1 && r.state === 'answered' && r.reply === firstReply),
       'the original user reply reached the revised planner')
     assert.equal(await selected(), task)
@@ -116,6 +117,20 @@ export async function testChatTimeout(page, reopen, shot) {
       const log = await window.__TAURI_INTERNALS__.invoke('diagnostics', { query: { domain: 'model', identifier: id } })
       return log.entries.some(entry => entry.http_status === 504)
     }, task)
+    const priorReceipt = thread().getByRole('region', { name: '第 1 版模型规划回执' })
+    await priorReceipt.getByText(/HTTP 504（网关超时）/).waitFor()
+    const { operation } = (await showTask(task)).pending_receipts.find(p => p.version === 1 && p.action.tool === 'model.plan')
+    await priorReceipt.getByRole('button', { name: '查看调用记录', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: '设置', exact: true })
+    const logs = settings.getByRole('list', { name: '诊断记录' }).getByRole('listitem')
+    await logs.filter({ hasText: 'HTTP 504' }).waitFor()
+    assert.equal(await settings.getByRole('searchbox', { name: '关联编号' }).inputValue(), operation)
+    assert.equal(await settings.getByLabel('日志来源').inputValue(), 'model')
+    assert.ok((await logs.allTextContents()).every(row => row.includes(operation)))
+    await settings.getByRole('button', { name: '关闭设置' }).click()
+    await checkTranscript(markers)
+    assert.equal(await selected(), task)
+    assert.equal(calls.length, 4)
     await roomRow(other).click()
     await thread().getByText(otherAnswer, { exact: true }).waitFor()
     assert.equal(await thread().getByText(firstReply, { exact: true }).count(), 0)
@@ -140,10 +155,16 @@ export async function testChatTimeout(page, reopen, shot) {
 
     await button('新对话').click()
     await send(timeoutFirst)
-    await thread().getByText(/model\.reply 的结果待核实/).waitFor()
+    await thread().getByRole('heading', { name: '模型回复的结果待核实' }).waitFor()
     const held = await showTask(await selected())
     assert.equal(held.state, 'waiting')
     assert.equal(held.pending_receipts.length, 1)
+    const beforeStatus = calls.length
+    await send(statusQuestion)
+    await thread().getByRole('status', { name: '任务状态回复' }).filter({ hasText: '模型回复结果待核实' }).waitFor()
+    assert.equal(await selected(), held.id)
+    assert.equal((await showTask(held.id)).version, held.version)
+    assert.equal(calls.length, beforeStatus)
     await send(timeoutFollowUp)
     await thread().getByText(timeoutAnswer, { exact: true }).waitFor()
     const next = await showTask(await selected())
@@ -156,18 +177,18 @@ export async function testChatTimeout(page, reopen, shot) {
       { role: 'user', content: timeoutFirst }, { role: 'user', content: timeoutFollowUp },
     ])
     await thread().getByRole('button', { name: '打开待处理任务', exact: true }).click()
-    await thread().getByText(/model\.reply 的结果待核实/).waitFor()
+    await thread().getByRole('heading', { name: '模型回复的结果待核实' }).waitFor()
     assert.equal(await selected(), held.id)
     await button('返回最新消息').click()
     await thread().getByText(timeoutAnswer, { exact: true }).waitFor()
     await page.reload()
     await thread().getByText(timeoutAnswer, { exact: true }).waitFor()
-    assert.deepEqual(await thread().locator('.user-message .bubble').allTextContents(), [timeoutFirst, timeoutFollowUp])
+    assert.deepEqual(await thread().locator('.user-message .bubble').allTextContents(), [timeoutFirst, statusQuestion, timeoutFollowUp])
     assert.equal(await roomRow(timeoutFirst).count(), 1)
     assert.equal(await roomRow(timeoutFollowUp).count(), 0)
     console.log(JSON.stringify({ chatTimeout: 'late HTTP 504 after steering', sameTaskThroughRevision: true,
       rendering: 'ordered Markdown questions and user replies', persistedAcrossExecutorRestart: true,
-      continuedAfterTimeout: 'same room, original receipt preserved, one new model request' }))
+      continuedAfterTimeout: 'same room, original receipt preserved, one new model request', callRecord: 'read-only filter by operation' }))
     return page
   } finally {
     expire()
