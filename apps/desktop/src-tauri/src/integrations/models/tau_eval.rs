@@ -33,7 +33,15 @@ fn configured_desktop_tau2_airline() -> Result<()> {
     let python = root.join("target/tau2-bench/venv/Scripts/python.exe");
     let mut child = Command::new(python)
         .current_dir(&root)
-        .args(["-I", "-S", "-X", "utf8", "scripts/tau2-go.py"])
+        .args([
+            "-I",
+            "-S",
+            "-X",
+            "utf8",
+            "-X",
+            "faulthandler",
+            "scripts/tau2-go.py",
+        ])
         .arg(output)
         .stdin(Stdio::piped())
         .spawn()?;
@@ -41,8 +49,12 @@ fn configured_desktop_tau2_airline() -> Result<()> {
     serde_json::to_writer(&mut pipe, &profile.key)?;
     pipe.flush()?;
     drop(pipe);
-    if !child.wait()?.success() {
-        return Err("The benchmark stopped; inspect its local run report.".into());
+    let status = child.wait()?;
+    if !status.success() {
+        return Err(format!(
+            "The benchmark broker ended with {status}; inspect its stderr and local run report."
+        )
+        .into());
     }
     Ok(())
 }

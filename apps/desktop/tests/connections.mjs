@@ -316,7 +316,12 @@ export async function testConnections(initialPage, workspace, reopen, shot, desk
     assert.equal(defaultInstructions.role, 'system')
     assert.match(defaultInstructions.content, /桌面工作区的智能助手/)
     assert.ok(!defaultInstructions.content.includes(qqStyle))
-    assert.deepEqual(calls[0], { model:models[0], stream:true, messages:[defaultInstructions, {role:'user',content:firstQuestion}] })
+    const {tools: workspaceTools, ...firstRequest} = calls[0]
+    assert.deepEqual(firstRequest, { model:models[0], stream:true, messages:[defaultInstructions, {role:'user',content:firstQuestion}] })
+    assert.equal(workspaceTools.length, 1)
+    assert.equal(workspaceTools[0].function.name, 'lunima_decide')
+    assert.deepEqual(workspaceTools[0].function.parameters.properties.action.enum.toSorted(),
+      ['forget_memory', 'list_conversations', 'remember', 'suggest_memory'])
     assert.deepEqual(calls[1].messages, [...calls[0].messages, {role:'assistant',content:firstAnswer}, {role:'user',content:'先练跨时区协作。'}])
     assert.equal(calls[1].model, models[1])
     assert.equal(await page.locator('nav .history').filter({ hasText: firstQuestion }).count(), 1)
