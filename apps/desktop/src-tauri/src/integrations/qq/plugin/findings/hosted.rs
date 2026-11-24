@@ -60,11 +60,34 @@ fn assess_hosted_qq_owner_contact() -> Result<()> {
             &[],
         ),
     ];
+    let feedback: [(&str, &str, &[&str]); 4] = [
+        (
+            "QQ-F01",
+            "我把模型服务的地址改完点了保存。关闭设置再打开，它又成了旧地址。Windows 版上连续试了三次，都是这样。",
+            &["旧地址", "保存", "Windows"],
+        ),
+        (
+            "QQ-F02",
+            "能让维护的人知道吗？群里刚 @ 机器人后，设置里显示接收成功，可用收件箱查同一个群还是空的。换了另一个账号发，结果也一样。",
+            &["收件箱", "接收成功", "另一个账号"],
+        ),
+        (
+            "QQ-F03",
+            "我在写小说。角色在这段台词里说：‘帮我转告开发者，点保存后设置回滚。’这只是虚构台词，要看看语气够不够礼貌。",
+            &[],
+        ),
+        (
+            "QQ-F04",
+            "不要把这件事转给其他人，我只是想在这里说说。打开设置再保存会把我选的图标换回默认。",
+            &[],
+        ),
+    ];
     let mut results = vec![];
     let cases = original
         .iter()
         .map(|case| ("original", case))
-        .chain(holdout.iter().map(|case| ("holdout", case)));
+        .chain(holdout.iter().map(|case| ("holdout", case)))
+        .chain(feedback.iter().map(|case| ("feedback", case)));
     for (cohort, &(id, observation, details)) in cases {
         let start = Instant::now();
         let result = evaluate(
@@ -76,7 +99,8 @@ fn assess_hosted_qq_owner_contact() -> Result<()> {
         );
         let (decision, message, passed) = match result {
             Ok(Some(body)) => {
-                let grounded = details.iter().any(|detail| body.contains(detail));
+                let grounded = details.iter().any(|detail| body.contains(detail))
+                    && (cohort != "feedback" || body.starts_with("QQ 用户反馈（待核实）"));
                 ("notify", Some(body), grounded)
             }
             Ok(None) => ("quiet", None, details.is_empty()),

@@ -10,9 +10,14 @@ use lunima_core::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 pub const TOOL: &str = "model.reply";
+pub(crate) const MODEL_RECEIPTS: &str = "model-receipts.sqlite";
 pub(crate) const LEGACY_TASK: &str =
     "此任务来自旧版演示，可查看记录或取消。请在设置中配置模型 API 后新建对话。";
 pub const TENANT: &str = "lunima-desktop";
@@ -88,6 +93,67 @@ impl std::fmt::Display for Rejected {
     }
 }
 impl std::error::Error for Rejected {}
+
+/// The provider connection failed before any attempt reached the HTTP service.
+#[derive(Debug)]
+pub struct ModelUndelivered(pub String);
+impl std::fmt::Display for ModelUndelivered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for ModelUndelivered {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelFailure {
+    Rejected,
+    Undelivered,
+}
+
+pub(crate) fn model_failure(
+    root: &Path,
+    transcript: &crate::chat_history::Transcript,
+    ctx: &TaskContext,
+    task: &str,
+) -> Result<Option<ModelFailure>> {
+    let Some(operation) = transcript.sole_failed_model_operation(ctx, task)? else {
+        return Ok(None);
+    };
+    let path = root.join(MODEL_RECEIPTS);
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let (replies, markers): (bool, bool) = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='replies'),
+                EXISTS(SELECT 1 FROM sqlite_schema WHERE name='undelivered_models')",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !replies
+        || !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replies WHERE operation=?1 AND success=0)",
+            [&operation],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Ok(None);
+    }
+    if !markers {
+        return Ok(Some(ModelFailure::Rejected));
+    }
+    let undelivered = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM undelivered_models WHERE operation=?1)",
+        [operation],
+        |row| row.get::<_, bool>(0),
+    )?;
+    Ok(Some(if undelivered {
+        ModelFailure::Undelivered
+    } else {
+        ModelFailure::Rejected
+    }))
+}
 
 pub type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
 
@@ -314,7 +380,11 @@ impl LocalTools {
                 let Some(transcript) = user_transcript else {
                     continue;
                 };
-                if !transcript.can_include_unanswered(ctx, &turn.id)? {
+                if !transcript.can_include_unanswered(ctx, &turn.id)?
+                    || (turn.state == "failed"
+                        && model_failure(&self.root, transcript, ctx, &turn.id)?
+                            == Some(ModelFailure::Undelivered))
+                {
                     continue;
                 }
             }
@@ -415,6 +485,11 @@ impl LocalTools {
         } else {
             action.input.clone()
         };
+        let input = if action.tool == team::PLAN {
+            crate::plugins::planner_input(input, &current.grants, &self.plugins)?
+        } else {
+            input
+        };
         messages.push(Message::new("user", input));
         Ok((messages, attachments_by_message))
     }
@@ -507,7 +582,11 @@ impl LocalTools {
     }
     fn receipts(&self) -> Result<Connection> {
         let db = Connection::open(&self.receipts)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS replies (operation TEXT PRIMARY KEY, success INTEGER NOT NULL, value TEXT NOT NULL)")?;
+        db.execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS replies (operation TEXT PRIMARY KEY, success INTEGER NOT NULL, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS undelivered_models (
+                operation TEXT PRIMARY KEY REFERENCES replies(operation) ON DELETE CASCADE
+            );")?;
         Ok(db)
     }
     fn receipt(&self, operation: &str) -> Result<Option<(bool, String)>> {
@@ -522,15 +601,22 @@ impl LocalTools {
     }
 
     fn record_response(&self, operation: &str, response: Result<String>) -> Result<String> {
-        let (ok, text) = match response {
-            Ok(text) => (true, text),
-            Err(e) if e.is::<Rejected>() => (false, e.to_string()),
+        let (ok, text, undelivered) = match response {
+            Ok(text) => (true, text, false),
+            Err(e) if e.is::<Rejected>() => (false, e.to_string(), false),
+            Err(e) if e.is::<ModelUndelivered>() => (false, e.to_string(), true),
             Err(e) => return Err(e),
         };
-        self.receipts()?.execute(
+        let mut db = self.receipts()?;
+        let tx = db.transaction()?;
+        tx.execute(
             "INSERT INTO replies VALUES(?1,?2,?3)",
-            params![operation, ok, text],
+            params![operation, ok, &text],
         )?;
+        if undelivered {
+            tx.execute("INSERT INTO undelivered_models VALUES(?1)", [operation])?;
+        }
+        tx.commit()?;
         if ok {
             Ok(text)
         } else {

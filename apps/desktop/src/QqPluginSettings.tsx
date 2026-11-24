@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { fileBase64 } from './chatAttachments'
-import { integrate, type Connections, type QqCommand, type QqConfiguration, type QqConnectionState, type QqEvent, type QqEventIntent,
+import { integrate, type Connections, type QqCommand, type QqConfiguration, type QqConnectionState, type QqEvent, type QqEventIntent, type QqOwnerAssessment,
   type QqPrivateEventState, type QqPrivateReplies, type QqReplyState, type QqScope } from './integrationClient'
 
 const events: { kind: QqEvent; label: string }[] = [
@@ -31,6 +31,10 @@ const privateEventLabel: Record<QqPrivateEventState, string> = {
   malformed: '消息格式无效', unsupported_message: '暂不支持该消息', queue_full: '回复队列已满', legacy_ignored: '旧版已收到，等待重新发送',
 }
 const groupEventLabel = { ...privateEventLabel, subscription_disabled: '平台已送达，本机未订阅群 @', group_departed: '退群前的迟到消息已忽略' }
+const ownerAssessmentLabel: Record<QqOwnerAssessment['state'], string> = {
+  awaiting: '等待评估结果', quiet: '评估后安静略过', suppressed: '通知策略未发布',
+  published: '已写入桌面通知', failed: '模型评估失败，已结束重试', unavailable: '暂无可核实的回执',
+}
 const eventName = (kind: QqEvent) => events.find(event => event.kind === kind)?.label ?? kind
 const scopeKey = ({ kind, id }: QqScope) => `${kind}:${id}`
 const mebibyte = 1024 * 1024
@@ -151,6 +155,7 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
   const ready = status?.reply_state === 'ready' && status.state === 'connected'
   const reply = ready ? '可自动回复' : status ? replyLabel[status.reply_state] : qq?.enabled ? '状态暂不可用' : '已暂停'
   const privateEvent = status?.last_private_event
+  const ownerAssessment = status?.last_owner_assessment
   const quickSetup = qq?.enabled && qq.verified_at && qq.private_replies === 'selected' &&
     qq.subscriptions.includes('c2c') && !qq.scopes.some(({ kind }) => kind === 'c2c')
   const quickModel = validModel && selected ? { profile: selected, id: form.model } :
@@ -176,6 +181,10 @@ export default function QqPluginSettings({ connections, active, busy, apply, run
       </p>}
       {status?.enabled && (status.subscriptions.includes('group') || status.last_group_mention) && <p className="qq-help" role="status">
         {status.last_group_mention ? <>最近群 @ · {groupEventLabel[status.last_group_mention.state]} · {new Date(status.last_group_mention.received_at * 1000).toLocaleString()}</> : '本次配置下尚未收到群 @'}
+      </p>}
+      {status?.enabled && status.notify_owner && <p className="qq-help" role="status">
+        最近主动提醒评估 · {ownerAssessment ? ownerAssessmentLabel[ownerAssessment.state] : '本次授权下暂无评估记录'}
+        {ownerAssessment?.at_ms != null && ` · ${new Date(ownerAssessment.at_ms).toLocaleString()}`}
       </p>}
       {privateEvent?.state === 'legacy_ignored' && <p className="qq-help">旧版收到过私聊，当时未保存消息正文。开启回复后，请重新发送。</p>}
       {quickSetup && <div className="qq-quick-reply" aria-label="快速开启私聊自动回复" role="region">

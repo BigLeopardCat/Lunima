@@ -12,6 +12,7 @@ import { testSteering } from './steering.mjs'
 import { testParallel } from './parallel.mjs'
 import { testHistory } from './history.mjs'
 import { testChatTimeout } from './chat-timeout.mjs'
+import { testChatUndelivered } from './chat-undelivered.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -141,6 +142,7 @@ try {
   await testSteering(page, shot)
   page = await testHistory(page, workspace, async () => { await closeWindow(); return launch() }, shot)
   page = await testChatTimeout(page, async () => { await closeWindow(); await stopTestExecutor(workspace); return launch() }, shot)
+  await testChatUndelivered(page)
   await testParallel(page, workspace, closeWindow, launch, shot)
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({ launchAndConnectMs: launchMs, workspace, result: 'passed' }))

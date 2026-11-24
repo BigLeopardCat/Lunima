@@ -106,7 +106,7 @@ fn serve(
         plugins,
         database: database.clone(),
         root: root.to_path_buf(),
-        receipts: root.join("model-receipts.sqlite"),
+        receipts: root.join(chat::MODEL_RECEIPTS),
         scheduler: Default::default(),
     });
     let api_only = host.provider().is_some();
@@ -259,6 +259,8 @@ fn respond(stream: &mut TcpStream, result: Result<serde_json::Value>) {
 struct ChatTurn {
     #[serde(flatten)]
     turn: ContextEntry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_failure: Option<chat::ModelFailure>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<chat::AttachmentRef>,
     #[serde(flatten)]
@@ -719,6 +721,11 @@ fn handle(
                     .rev()
                 {
                     let turn = ChatTurn {
+                        model_failure: if turn.origin == "user" && turn.state == "failed" {
+                            chat::model_failure(&host.root, &transcript, ctx, &turn.id)?
+                        } else {
+                            None
+                        },
                         attachments: chat_attachments::references(&turn.grants)?,
                         clarifications: transcript.visible_questions(ctx, &turn.id)?,
                         status: conversations.status_history(ctx, &turn.id)?,

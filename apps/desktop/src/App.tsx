@@ -3,7 +3,7 @@ import { Bell, ChevronRight, Settings, SquarePen } from 'lucide-react'
 import WindowBar from './WindowBar'
 import ConversationSearch from './ConversationSearch'
 import ConversationHistory from './ConversationHistory'
-import { chatRoom, conversationKey, labels, modelForTurn, request, source, title, type Command, type ConversationAction, type ReviewChoice, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary } from './client'
+import { chatRoom, conversationKey, labels, modelForTurn, request, source, title, type Command, type ConversationAction, type ReviewChoice, type Snapshot, type SteeringMode, type SteeringReceipt, type Summary, type Turn } from './client'
 import { canContinueChat, inputAddress, modelCall, review, routeMessage, waitingOnlyOnModel, waitingReceipts } from './conversationInput'
 import Composer from './Composer'
 import { Conversation, type Actions } from './Conversation'
@@ -17,6 +17,7 @@ import { emptyDraft, stageChatAttachment, withAttachments, type Draft } from './
 const DocumentView = lazy(() => import('./DocumentView'))
 const ConnectionSettings = lazy(() => import('./ConnectionSettings'))
 const ActivityCenter = lazy(() => import('./ActivityCenter'))
+const draftInUse = (draft: Draft) => Boolean(draft.text || draft.attachments.length || draft.pendingFiles || draft.collaboration)
 
 export default function App() {
   const work = useWorkspace()
@@ -46,6 +47,8 @@ export default function App() {
   const acceptedReviews = useRef(new Map<string, string>())
   const retries = useRef(new Map<string, { key: string; id: string; command?: Command }>())
   const staged = useRef(new WeakMap<File, { conversation: string; id: string }>())
+  const pendingSends = useRef(new Map<string, Draft>())
+  const undeliveredSends = useRef(new Map<string, Draft>())
   const activeId = useRef(work.id)
   activeId.current = work.id
   const room = chatRoom(task)
@@ -58,6 +61,7 @@ export default function App() {
   const reviewSubmitted = Boolean(task && approval?.kind === 'action_approval' && acceptedReviews.current.get(task.id) === approval.request)
   const updatingReview = reviewSubmitted || Boolean(approval && task?.version !== taskVersion)
   const address = inputAddress(task, taskVersion)
+  const canRestoreDraft = !busy && !readOnly && address === 'message'
   const expired = draft.address !== undefined && draft.address !== address
   const loading = Boolean(work.id && !task)
   const available = work.info?.supports_chat ? profiles.filter(p => p.models.length > 0) : []
@@ -104,6 +108,26 @@ export default function App() {
     })
   }, [work.turns])
   useEffect(() => {
+    for (const row of work.tasks) {
+      if (row.state === 'completed' || row.state === 'cancelled') pendingSends.current.delete(row.id)
+    }
+    if (!room || !canRestoreDraft) return
+    let unsent: Draft | undefined
+    for (const turn of work.turns) {
+      const saved = pendingSends.current.get(turn.id)
+      if (!saved || turn.state !== 'failed') continue
+      pendingSends.current.delete(turn.id)
+      if (turn.model_failure === 'undelivered') {
+        unsent = { ...saved, address: undefined }
+        undeliveredSends.current.set(turn.id, unsent)
+      }
+    }
+    if (unsent) {
+      const next = unsent
+      setDrafts(current => draftInUse(current.get(room) ?? emptyDraft) ? current : new Map(current).set(room, next))
+    }
+  }, [canRestoreDraft, room, work.tasks, work.turns])
+  useEffect(() => {
     if (!store) return
     let alive = true
     try { setPreferences(JSON.parse(localStorage.getItem(store) ?? '{}') ?? {}) } catch { setPreferences({}) }
@@ -148,7 +172,11 @@ export default function App() {
         for (const id of ids) delete next[id]
         return next
       })
-      for (const id of ids) acceptedReviews.current.delete(id)
+      for (const id of ids) {
+        acceptedReviews.current.delete(id)
+        pendingSends.current.delete(id)
+        undeliveredSends.current.delete(id)
+      }
       setPreferences(current => {
         if (!(key in current)) return current
         const next = { ...current }
@@ -197,6 +225,14 @@ export default function App() {
   function writeDraft(text: string) {
     setNotice(''); setFeedback('')
     updateDraft(current => ({ ...current, text, address: text.trim() ? current.address ?? address : undefined }))
+  }
+  function restoreUnsent(turn: Turn) {
+    if (!canRestoreDraft || !turn.model_failure) return
+    const saved = undeliveredSends.current.get(turn.id) ??
+      (turn.model_failure === 'undelivered' ? pendingSends.current.get(turn.id) : undefined)
+    const recovered = saved ? { ...saved, address: undefined } : { ...emptyDraft, text: turn.original_goal ?? turn.goal }
+    updateDraft(current => draftInUse(current) ? current : recovered)
+    if (!saved && turn.attachments?.length) setFeedback('已恢复文字。发送前请重新添加原附件。')
   }
   function steer(mode: SteeringMode, text: string) {
     const turn = task!
@@ -256,7 +292,7 @@ export default function App() {
         (draft.attachments.length && (!work.info.supports_attachments || collaboration))) return
       const key = JSON.stringify(['chat', room, task?.id, activeProfile.id, modelId, text, collaboration,
         draft.attachments.map(a => a.id)])
-      accepted = await mutate(key, async id => {
+      accepted = await mutate<{ task: string }>(key, async id => {
         const conversation = room ?? id
         const attachmentIds = []
         for (const { file } of draft.attachments) {
@@ -271,7 +307,7 @@ export default function App() {
         return { Chat: { command_id: id, conversation, profile: activeProfile.id, model: modelId, text,
           anchor: room ? task?.id : undefined, coordinated: Boolean(collaboration), peer: collaboration?.peers ?? [], allow_follow_up: collaboration?.followUp ?? false,
           attachment_ids: attachmentIds.length ? attachmentIds : undefined } }
-      }, true)
+      }, true, result => pendingSends.current.set(result.task, draft))
     }
     if (!accepted) return
     const sent = new Set(intent.kind === 'chat' ? draft.attachments.map(a => a.id) : [])
@@ -349,6 +385,7 @@ export default function App() {
         approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
         {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall}
+          restoreUnsent={canRestoreDraft && !draftInUse(draft) ? restoreUnsent : undefined}
           reviewControls={approval && !readOnly ? { disabled: busy || updatingReview, submitted: reviewSubmitted, decide: decideReview,
             stop: () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) } : undefined}/> :
           task ? <Conversation task={task} actions={actions}/> :

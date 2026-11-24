@@ -206,9 +206,10 @@ impl Conversations {
             q.query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        let receipts = root.join("model-receipts.sqlite");
+        let receipts = root.join(chat::MODEL_RECEIPTS);
         if !operations.is_empty() && receipts.try_exists()? {
             let mut db = Connection::open(receipts)?;
+            db.pragma_update(None, "foreign_keys", true)?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='replies')",

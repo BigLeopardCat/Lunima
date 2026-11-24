@@ -4,7 +4,7 @@ use lunima_local::{
     Result,
     chat::{
         Attachment, ChatProvider, Message, MessageAttachments, ModelRateLimited, ModelTurn,
-        Progress, Rejected, Selection,
+        ModelUndelivered, Progress, Rejected, Selection,
     },
     diagnostics::{self as diag, Domain, Event, Level, Record, Status},
 };
@@ -634,6 +634,7 @@ impl Provider {
         let requested_at = Instant::now();
         let deadline = requested_at + transport::REQUEST_TIMEOUT;
         let mut retried_connection = false;
+        let mut reached_http = false;
         let response = loop {
             let started = Instant::now();
             let remaining = deadline.checked_duration_since(started).ok_or_else(|| {
@@ -678,6 +679,8 @@ impl Provider {
                             transport::REQUEST_TIMEOUT.as_secs()
                         )
                         .into())
+                    } else if error.is_connect() && !reached_http {
+                        Err(ModelUndelivered(failure.message().into()).into())
                     } else if error.is_connect() {
                         Err(Rejected(failure.message().into()).into())
                     } else {
@@ -685,6 +688,7 @@ impl Provider {
                     };
                 }
             };
+            reached_http = true;
             let status = response.status();
             let level = if status.is_success() {
                 Level::Debug

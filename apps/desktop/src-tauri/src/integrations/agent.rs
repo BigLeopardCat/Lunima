@@ -12,7 +12,7 @@ pub(super) fn reply_instructions(
 ) -> Result<Cow<'static, str>> {
     #[cfg(feature = "qq-plugin")]
     if external_source == Some("qq") && !planner {
-        return super::qq::reply_style(vault, external_revision);
+        return super::qq::channel_instructions(vault, external_revision);
     }
     #[cfg(not(feature = "qq-plugin"))]
     let _ = (vault, external_source, external_revision, planner);

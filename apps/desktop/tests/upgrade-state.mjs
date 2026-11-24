@@ -66,8 +66,10 @@ try {
   const status = () => integrate({ action: 'status' })
   // The API-only desktop introduced persistent system instructions alongside the
   // removal of the built-in demo model. Preserve a separate fixture for 0.5.0.
-  const mode = before?.mode ?? ((await status()).instructions ? 'api' : 'demo')
-  assert.ok(['demo', 'api'].includes(mode))
+  const connection = await status()
+  const mode = before?.mode ?? (connection.instructions ? 'api' : connection.qq_defaults ? 'scoped' : 'demo')
+  assert.ok(['demo', 'api', 'scoped'].includes(mode))
+  const voice = mode === 'scoped' ? 'QQ 回复使用简短语句。' : ''
   const workspaceKey = await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('connect')).workspace)
 
   async function send(text) {
@@ -83,7 +85,9 @@ try {
   }
 
   async function seed() {
-    await integrate({ action: 'save_qq', app_id: '100000041', secret: 'test-only' })
+    if (mode === 'scoped' && !connection.qq_installed) await integrate({ action: 'install_qq' })
+    await integrate({ action: 'save_qq', app_id: '100000041', secret: 'test-only',
+      ...(mode === 'scoped' ? { reply_style: voice } : {}) })
     await integrate({ action: 'save_gmail', client_json: JSON.stringify({
       installed: { client_id: 'upgrade-fixture.apps.googleusercontent.com', client_secret: apiKey },
     }), access: { mailbox: 'manage', send: true } })
@@ -103,7 +107,7 @@ try {
     await textBox('模型 ID').fill('saved-model')
     await button('保存模型服务').click()
     await button('编辑 升级测试').waitFor()
-    await saveInstructions(instruction)
+    if (mode === 'api') await saveInstructions(instruction)
     await button('关闭设置').click()
     await button('切换模型，当前为saved-model').waitFor()
     await send(draftPrompt)
@@ -147,6 +151,13 @@ try {
       assert.equal(requests.length, 1)
       assert.equal(requests[0].model, 'saved-model')
       assert.deepEqual(requests[0].messages, draftMessages)
+    } else if (mode === 'scoped') {
+      assert.equal(qq.reply_style, voice)
+      assert.equal(requests.length, 1)
+      const [system, ...history] = requests[0].messages
+      assert.match(system.content, /桌面工作区的智能助手/)
+      assert.ok(!system.content.includes(voice))
+      assert.deepEqual(history, [draftMessages[1]])
     } else {
       await button('新对话').click()
       await send('核实乙的离线能力')
@@ -158,7 +169,7 @@ try {
     }
     const retired = mode === 'api' ? { text: instructions.text, revision: instructions.revision } : null
     await writeFile(evidence, JSON.stringify({ ...snapshot, instructions: retired }))
-    console.log(`${mode === 'api' ? 'API conversation and draft reply' : 'Historic demo draft and waiting task'} seeded.`)
+    console.log(`${mode === 'demo' ? 'Historic demo draft and waiting task' : 'API conversation and draft reply'} seeded.`)
   } else {
     // Keep the retired instructions as a comparison marker outside retained settings.
     const { instructions: retiredInstructions, ...previous } = before
@@ -175,7 +186,7 @@ try {
     assert.deepEqual(qq.event_intents, [])
     assert.deepEqual(qq.uploads, [])
     assert.equal(qq.upload_revision, null)
-    assert.equal(qq.reply_style, '')
+    assert.equal(qq.reply_style, voice)
     assert.match(qq.default_reply_style, /泠月喵/)
     assert.ok(!qq.default_reply_style.includes(retiredInstructions?.text ?? instruction))
     assert.equal(qq.notify_owner, false)
@@ -200,7 +211,7 @@ try {
     assert.equal(await page.getByLabel('AppSecret', { exact: true }).inputValue(), '')
     assert.ok(await button('启用并连接').isDisabled())
     assert.equal(await page.getByLabel('私聊回复范围', { exact: true }).inputValue(), before.connections.qq.private_replies)
-    assert.equal(await textBox('QQ 回复口吻').inputValue(), '')
+    assert.equal(await textBox('QQ 回复口吻').inputValue(), voice)
     assert.equal(await page.getByLabel('让 Lunima 主动告诉我值得关注的 QQ 动态', { exact: true }).isChecked(), false)
     await button('Gmail').click()
     assert.ok(await button('使用 Google 账号登录').isEnabled())

@@ -5,7 +5,8 @@ use lunima_local::{
     plugins::{ToolDefinition, ToolEffect, WorkspacePlugin},
 };
 use lunima_qq_plugin::{
-    MediaFileType, Operation, QqClient, QqReceipt, QqReply, QqTarget, operation, operations,
+    MediaFileType, Operation, QqClient, QqError, QqReceipt, QqReply, QqTarget, operation,
+    operations,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -158,7 +159,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn receipt(result: std::result::Result<QqReceipt, lunima_qq_plugin::QqError>) -> Result<String> {
+fn receipt(result: std::result::Result<QqReceipt, QqError>) -> Result<String> {
     let receipt = result.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
         if e.is_unknown_outcome() {
             Box::new(e)
@@ -167,6 +168,17 @@ fn receipt(result: std::result::Result<QqReceipt, lunima_qq_plugin::QqError>) ->
         }
     })?;
     Ok(json!({"data":receipt.data,"trace_id":receipt.trace_id}).to_string())
+}
+
+fn execute_native(client: &QqClient, name: &str, arguments: Value) -> Result<String> {
+    match client.execute(name, arguments) {
+        Err(error @ QqError::Rejected { code: Some(11253), .. }) if name == "group.members" => {
+            Err(Rejected(format!(
+                "腾讯拒绝了本次查询。「获取群成员列表」仅对白名单机器人开放，可联系腾讯平台运营申请。查看机器人收到的群 @ 可查询本地收件箱。{error}"
+            )).into())
+        }
+        result => receipt(result),
+    }
 }
 
 fn registered(name: &str) -> Result<&'static Operation> {
@@ -220,6 +232,10 @@ impl WorkspacePlugin for QqOperations {
             .chain(operations().iter().map(|op| op.name))
             .chain(MEDIA)
             .collect()
+    }
+
+    fn preloaded_reads(&self) -> &'static [&'static str] {
+        &["inbox.recent", "groups.observed"]
     }
 
     fn public_draft_operation(&self) -> Option<&'static str> {
@@ -350,7 +366,7 @@ impl WorkspacePlugin for QqOperations {
                 return media.execute(&self.root, revision, client);
             }
             dispatched = true;
-            receipt(client.execute(name, arguments))
+            execute_native(client, name, arguments)
         });
         result.map_err(|e| {
             if dispatched {
@@ -365,6 +381,59 @@ impl WorkspacePlugin for QqOperations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn group_member_access_denial_preserves_other_qq_results() -> Result<()> {
+        let denied = (
+            "403 Forbidden",
+            r#"{"code":11253,"trace_id":"denied-trace"}"#,
+        );
+        let (origin, requests) = crate::integrations::tests::responses([
+            (
+                "200 OK",
+                r#"{"access_token":"fixture-token","expires_in":3600}"#,
+            ),
+            denied,
+            denied,
+            (
+                "503 Service Unavailable",
+                r#"{"code":11253,"trace_id":"write-trace"}"#,
+            ),
+        ]);
+        let client = QqClient::for_test_loopback("123", "fixture-secret", &origin)?;
+        let group = json!({"path":{"group_openid":"fixture-group"}});
+        let denied_members = execute_native(&client, "group.members", group.clone()).unwrap_err();
+        assert!(denied_members.is::<Rejected>());
+        let explanation = denied_members.to_string();
+        assert!(explanation.contains("白名单机器人") && explanation.contains("本地收件箱"));
+        assert!(explanation.contains("QQ code 11253") && explanation.contains("denied-trace"));
+
+        let denied_info = execute_native(&client, "group.info", group).unwrap_err();
+        assert!(denied_info.is::<Rejected>());
+        assert_eq!(
+            denied_info.to_string(),
+            "QQ rejected the request (HTTP 403, QQ code 11253, trace denied-trace)"
+        );
+
+        let lost_write = execute_native(
+            &client,
+            "group.send",
+            json!({
+                "path":{"group_openid":"fixture-group"},"body":{"msg_type":0,"content":"fixture"}
+            }),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(lost_write.downcast_ref::<QqError>(), Some(QqError::UnknownOutcome { trace_id }) if trace_id.as_deref() == Some("write-trace"))
+        );
+
+        let [_, members, info, write] = requests.join().map_err(|_| "QQ HTTP fixture failed")?;
+        assert_eq!(members.0, "GET /v2/groups/fixture-group/members HTTP/1.1");
+        assert_eq!(info.0, "GET /v2/groups/fixture-group/info HTTP/1.1");
+        assert_eq!(write.0, "POST /v2/groups/fixture-group/messages HTTP/1.1");
+        Ok(())
+    }
 
     #[test]
     fn send_description_and_local_checks_agree_on_the_nested_message() -> Result<()> {

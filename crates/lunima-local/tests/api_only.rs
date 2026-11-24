@@ -52,6 +52,13 @@ impl WorkspacePlugin for FixturePlugin {
         }
         vec!["read", "send"]
     }
+    fn preloaded_reads(&self) -> &'static [&'static str] {
+        if self.id == "qq" {
+            &["inbox.recent", "unregistered"]
+        } else {
+            &["read"]
+        }
+    }
     fn describe(&self, operation: &str) -> Result<Value> {
         Ok(json!({"name":operation,"body":["content"]}))
     }
@@ -187,6 +194,7 @@ impl ChatProvider for EchoApi {
                 "check mailbox" | "check empty mailbox" => return mailbox_plan(goal, &state),
                 "repeat a malformed operation" => return Ok(BAD_NESTED_DESCRIBE.into()),
                 "attempt ungranted plugin" => {
+                    assert!(state["plugin_descriptions"].get("independent").is_none());
                     let plan = if state.get("decision_feedback").is_some() {
                         json!({"action":"answer","text":"No permission for that plugin."})
                     } else {
@@ -257,6 +265,10 @@ const ANGLE_PLUGIN_CALL: &str =
 const BAD_NESTED_DESCRIBE: &str = r#"<{"action":"use_plugin","plugin":"qq","operation":{"action":"describe_plugin","plugin":"qq","operation":"inbox.recent"},"arguments":{}}>"#;
 
 fn mailbox_plan(goal: &str, state: &Value) -> Result<String> {
+    assert_eq!(
+        state["plugin_descriptions"]["qq"],
+        json!({"inbox.recent":{"name":"inbox.recent","body":["content"]}})
+    );
     let repaired = state["decision_feedback"]["attempt"].as_u64();
     let Some(receipt) = state["plugin_results"].get(0) else {
         return Ok(if goal == "check mailbox" && repaired.is_none() {
@@ -466,10 +478,21 @@ fn angle_and_invalid_plugin_decisions_repair_in_existing_desktop_chats() -> Resu
 
     fs::write(root.join("mailbox-fixture.json"), r#"{"messages":[]}"#)?;
     let empty = submit("check empty mailbox", Some(&task), true)?;
+    let empty = wait(&mut kernel, &empty, "completed")?;
     assert_eq!(
-        wait(&mut kernel, &empty, "completed")?.artifact.as_deref(),
+        empty.artifact.as_deref(),
         Some("The local mailbox is empty.")
     );
+    let plans: Vec<_> = empty
+        .observations
+        .iter()
+        .filter(|o| o.action.tool == team::PLAN)
+        .collect();
+    assert_eq!(plans.len(), 2);
+    for plan in plans {
+        let persisted: Value = serde_json::from_str(&plan.action.input)?;
+        assert!(persisted.get("plugin_descriptions").is_none());
+    }
     assert_eq!(
         fs::read_to_string(root.join("mailbox-calls"))?
             .lines()

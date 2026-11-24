@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(crate) const READ: &str = "plugin.read";
 pub(crate) const WRITE: &str = "plugin.write";
 pub(crate) const PREAUTHORIZED_WRITE: &str = "plugin.write.preauthorized";
+const PLANNER_DESCRIPTION_BYTES: usize = 4_096;
 pub use lunima_core::{ToolDefinition, ToolEffect};
 
 pub(crate) fn is_plugin_tool(tool: &str) -> bool {
@@ -32,6 +33,11 @@ pub trait WorkspacePlugin: Send + Sync {
     /// Report an opaque, non-secret revision that changes when an installation or its grants change.
     fn active_revision(&self) -> Result<Option<String>>;
     fn operations(&self) -> Vec<&'static str>;
+    /// Common reads whose static descriptions help the model act in its first decision.
+    /// Descriptions are subject to a shared context budget and must contain no account data.
+    fn preloaded_reads(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// A host-rendered public draft uses the owner's selected model and returns text without sending.
     fn public_draft_operation(&self) -> Option<&'static str> {
         None
@@ -172,6 +178,53 @@ pub(crate) fn catalog(task: &Snapshot, plugins: &WorkspacePlugins) -> Result<Val
         }
     }
     Ok(Value::Object(catalog))
+}
+
+/// Enrich the model request without changing the persisted planning action used to match receipts.
+pub(crate) fn planner_input(
+    input: String,
+    grants: &[Grant],
+    plugins: &WorkspacePlugins,
+) -> Result<String> {
+    let mut descriptions = serde_json::Map::new();
+    let mut remaining = PLANNER_DESCRIPTION_BYTES - 2;
+    for grant in grants.iter().filter(|grant| grant.tool == READ) {
+        let binding: Binding = serde_json::from_str(&grant.resource)?;
+        let Some(plugin) = plugins.installed(&binding.plugin) else {
+            continue;
+        };
+        let names = plugin.preloaded_reads();
+        if names.is_empty() {
+            continue;
+        }
+        let registered = plugin.operations();
+        let mut reads = serde_json::Map::new();
+        for &name in names.iter().filter(|name| registered.contains(name)) {
+            let Ok(description) = plugin.describe(name) else {
+                continue;
+            };
+            // Count serialized keys with each description, including structural overhead.
+            let bytes = serde_json::to_vec(&(&binding.plugin, name, &description))?.len() + 1;
+            if bytes <= remaining {
+                remaining -= bytes;
+                reads.insert(name.to_owned(), description);
+            }
+        }
+        if !reads.is_empty() {
+            descriptions.insert(binding.plugin, Value::Object(reads));
+        }
+    }
+    if descriptions.is_empty() {
+        return Ok(input);
+    }
+    let mut state: Value = serde_json::from_str(&input)?;
+    if let Some(guide) = state["plugin_guide"].as_str() {
+        state["plugin_guide"] = json!(format!(
+            "{guide} plugin_descriptions 已提供部分只读操作的参数。已有所需说明时直接用 use_plugin，参数全可省略时传 {{}}。"
+        ));
+    }
+    state["plugin_descriptions"] = Value::Object(descriptions);
+    Ok(serde_json::to_string(&state)?)
 }
 
 pub(crate) fn propose(

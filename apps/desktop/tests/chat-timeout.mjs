@@ -159,6 +159,7 @@ export async function testChatTimeout(page, reopen, shot) {
     const held = await showTask(await selected())
     assert.equal(held.state, 'waiting')
     assert.equal(held.pending_receipts.length, 1)
+    assert.equal(await composer().inputValue(), '', 'an unverified HTTP outcome stays in the conversation')
     const beforeStatus = calls.length
     await send(statusQuestion)
     await thread().getByRole('status', { name: '任务状态回复' }).filter({ hasText: '模型回复结果待核实' }).waitFor()

@@ -17,7 +17,7 @@ export async function waitForIpc(page, check, argument) {
 
 export function testWindow(binary, directory, workspace, onError = () => {}) {
   let app, browser
-  async function launch() {
+  async function startWebView() {
     const socket = net.createServer()
     socket.listen(0, '127.0.0.1')
     await once(socket, 'listening')
@@ -28,16 +28,28 @@ export function testWindow(binary, directory, workspace, onError = () => {}) {
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port },
       stdio: ['ignore', 'ignore', 'inherit'],
     })
-    const deadline = Date.now() + 30000
+    await once(app, 'spawn')
+    const deadline = Date.now() + 45000
     const url = 'http://127.0.0.1:' + port
-    while (true) {
-      if (app.exitCode !== null) throw Error('Desktop exited with code ' + app.exitCode)
+    while (Date.now() < deadline) {
+      if (app.exitCode !== null || app.signalCode) {
+        throw Error('Desktop exited during WebView2 startup: ' + (app.signalCode || app.exitCode))
+      }
       try {
-        const response = await fetch(url + '/json/version')
-        if (response.ok) break
+        const response = await fetch(url + '/json/version', {signal: AbortSignal.timeout(1500)})
+        if (response.ok && (await response.json()).webSocketDebuggerUrl) return url
       } catch { /* WebView2 is starting. */ }
-      if (Date.now() > deadline) throw Error('WebView2 was not ready in ' + directory)
       await sleep(100)
+    }
+    return null
+  }
+  async function launch() {
+    let url = await startWebView()
+    if (!url) {
+      console.warn('WebView2 debugging endpoint unavailable after 45s; relaunching the isolated test window', {pid: app.pid, directory})
+      await closeWindow()
+      url = await startWebView()
+      if (!url) throw Error('WebView2 was not ready after two launches in ' + directory)
     }
     browser = await chromium.connectOverCDP(url)
     const context = browser.contexts()[0]

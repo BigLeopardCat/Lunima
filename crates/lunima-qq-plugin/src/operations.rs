@@ -309,7 +309,7 @@ static OPERATIONS: &[Operation] = &[
     ),
     op!(
         "group.members",
-        "List QQ group members",
+        "List QQ group members (Tencent allowlisted apps only; not a message or mention history)",
         "GET",
         "/v2/groups/{group_openid}/members",
         ["group_openid"],

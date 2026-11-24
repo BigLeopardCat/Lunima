@@ -2,6 +2,179 @@ use super::*;
 use crate::integrations::qq::plugin::findings;
 use lunima_core::{Database, Kernel};
 use lunima_local::chat;
+use std::sync::atomic::AtomicUsize;
+
+#[test]
+fn requested_qq_feedback_uses_only_recent_consented_private_evidence_once() -> Result<()> {
+    const BUG: &str = "保存连接设置后再打开，服务地址恢复成原来的值。";
+    const REQUEST: &str = "请把我刚才说的保存设置的问题告诉开发者。";
+    struct Assessor(AtomicUsize);
+    impl chat::ChatProvider for Assessor {
+        fn complete(&self, _: &chat::Selection, messages: &[chat::Message]) -> Result<String> {
+            assert_eq!(messages.len(), 2);
+            let payload: serde_json::Value = serde_json::from_str(&messages[1].content)?;
+            if payload["observation"] != REQUEST {
+                assert!(payload.get("previous").is_none());
+                return Ok(r#"{"notify":false}"#.into());
+            }
+            if let Some(previous) = payload.get("previous") {
+                assert_eq!(payload["can_request_context"], false);
+                assert_eq!(payload["source"], "QQ 私聊");
+                assert_eq!(previous, &json!([{"index":0,"observation":BUG}]));
+                self.0.fetch_add(1, Ordering::Relaxed);
+                return Ok(r#"{"notify":true,"kind":"user_feedback","context_index":0,"message":"来访者报告，保存连接后重新打开，服务地址恢复旧值。"}"#.into());
+            }
+            Ok(r#"{"notify":false,"needs_context":true}"#.into())
+        }
+    }
+
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    let store = Store::open(root)?;
+    let kernel = Kernel::open(&root.join("state.sqlite"))?;
+    let model = Assessor(AtomicUsize::new(0));
+    let drain = || -> Result<()> {
+        while findings::step(root, &store, &vault, &model)? {}
+        Ok(())
+    };
+    let private = |id, text| event("C2C_MESSAGE_CREATE", id, text);
+    let mut cfg = config();
+    bind_model(&vault, &mut cfg)?;
+    cfg.private_replies = PrivateReplies::All;
+    cfg.all_group_mentions = true;
+    vault.save(CONFIG, &cfg)?;
+    let off = private("before-opt-in", "开启前的私聊内容。");
+    accept(root, &vault, &store, cfg.epoch, &off)?;
+
+    cfg.notify_owner = true;
+    cfg.owner_epoch = Uuid::new_v4();
+    vault.save(CONFIG, &cfg)?;
+    let revoked = private("revoked-owner-epoch", "仅在旧一轮主人同意下允许处理。");
+    accept(root, &vault, &store, cfg.epoch, &revoked)?;
+    drain()?;
+    findings::revoke(root, &cfg)?;
+    cfg.owner_epoch = Uuid::new_v4();
+    vault.save(CONFIG, &cfg)?;
+    let old_connection = private("old-connection-epoch", "仅在旧一轮连接下允许处理。");
+    accept(root, &vault, &store, cfg.epoch, &old_connection)?;
+    drain()?;
+    cfg.epoch = Uuid::new_v4();
+    vault.save(CONFIG, &cfg)?;
+
+    let mut other = private("other-person", "其他联系人的私聊内容。");
+    other.data["author"]["user_openid"] = json!("another_contact");
+    let expired = private("expired-private", "已过期的私聊内容。");
+    let report = private("feedback-source", BUG);
+    let followup = private("first-feedback-request", REQUEST);
+    let repeated = private("repeated-feedback-request", REQUEST);
+    let group = event("GROUP_AT_MESSAGE_CREATE", "group-request", REQUEST);
+    for item in [
+        &other, &expired, &report, &followup, &followup, &repeated, &group,
+    ] {
+        accept(root, &vault, &store, cfg.epoch, item)?;
+    }
+    store.connection().execute(
+        "UPDATE jobs SET expires_at=0 WHERE message='expired-private'",
+        [],
+    )?;
+    drain()?;
+
+    assert_eq!(model.0.load(Ordering::Relaxed), 2);
+    let inbox = kernel.inbox_for_subject(chat::TENANT, chat::SUBJECT, None, 20)?;
+    assert_eq!(inbox.len(), 1);
+    assert!(inbox[0].subject.contains("QQ 用户反馈（待核实）"));
+    assert!(inbox[0].subject.contains("服务地址恢复旧值"));
+    let core = rusqlite::Connection::open(root.join("state.sqlite"))?;
+    assert_eq!(
+        core.query_row(
+            "SELECT COUNT(*) FROM interest_checks WHERE decision='duplicate_evidence'",
+            [],
+            |row| row.get::<_, usize>(0)
+        )?,
+        1
+    );
+    assert_eq!(
+        store
+            .connection()
+            .query_row("SELECT COUNT(*) FROM parts", [], |row| row
+                .get::<_, usize>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn settings_reports_only_the_latest_authorized_owner_assessment() -> Result<()> {
+    struct Assessor(Option<&'static str>);
+    impl chat::ChatProvider for Assessor {
+        fn complete(&self, _: &chat::Selection, _: &[chat::Message]) -> Result<String> {
+            self.0
+                .map(str::to_owned)
+                .ok_or_else(|| "fixture model error".into())
+        }
+    }
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    let mut cfg = config();
+    bind_model(&vault, &mut cfg)?;
+    cfg.notify_owner = true;
+    cfg.owner_epoch = Uuid::new_v4();
+    vault.save(CONFIG, &cfg)?;
+    let status = || -> Result<serde_json::Value> {
+        let (_, settings) = plugin::settings(root, &vault)?;
+        Ok(settings["last_owner_assessment"].clone())
+    };
+    // An older workspace can open settings before any owner observation or Core store exists.
+    assert!(status()?.is_null());
+    Kernel::open(&root.join("state.sqlite"))?;
+    let store = Store::open(root)?;
+    let incoming = |id, text| {
+        accept(
+            root,
+            &vault,
+            &store,
+            cfg.epoch,
+            &event("C2C_MESSAGE_CREATE", id, text),
+        )
+    };
+    let step = |reply| findings::step(root, &store, &vault, &Assessor(reply));
+    incoming("first", "hello")?;
+    assert_eq!(status()?["state"], "awaiting");
+    assert!(step(Some(r#"{"notify":false}"#))? && step(None)?);
+    let quiet = status()?;
+    assert_eq!(quiet["state"], "quiet");
+    assert!(quiet["at_ms"].is_i64());
+    assert_eq!(quiet.as_object().unwrap().len(), 2);
+
+    for (id, expected) in [("second", "published"), ("third", "suppressed")] {
+        incoming(id, "identical finding evidence")?;
+        assert_eq!(status()?["state"], "awaiting");
+        assert!(step(Some(r#"{"notify":true,"message":"fixture notice"}"#))? && step(None)?);
+        assert_eq!(status()?["state"], expected);
+    }
+    incoming("fourth", "failed assessment")?;
+    for _ in 0..3 {
+        assert!(step(None).is_err());
+        assert_eq!(status()?["state"], "awaiting");
+        store
+            .connection()
+            .execute("UPDATE owner_candidates SET due=0 WHERE state='queued'", [])?;
+    }
+    assert!(!step(None)?);
+    assert_eq!(status()?["state"], "failed");
+
+    let mut other = cfg;
+    other.app_id = "456".into();
+    vault.save(CONFIG, &other)?;
+    assert!(status()?.is_null());
+    other.app_id = "123".into();
+    other.owner_epoch = Uuid::new_v4();
+    vault.save(CONFIG, &other)?;
+    assert!(status()?.is_null());
+    Ok(())
+}
 
 #[test]
 fn account_switch_separates_owner_rooms_and_discards_other_qq_evidence() -> Result<()> {

@@ -76,10 +76,12 @@ fn reply_style_stays_in_the_qq_installation_across_restart_and_upgrade() -> Resu
     assert_eq!(settings["reply_style"], "");
     let default = settings["default_reply_style"].as_str().unwrap();
     assert!(default.contains("泠月喵"));
-    assert_eq!(
-        reply_instructions(&vault, Some("qq"), Some(epoch), false)?,
-        default
-    );
+    let default_channel = reply_instructions(&vault, Some("qq"), Some(epoch), false)?;
+    assert!(default_channel.starts_with(LUNIMA));
+    assert!(default_channel.contains("对外身份始终是泠月喵"));
+    assert!(default_channel.contains("不透露内部的 Lunima 身份"));
+    assert!(default_channel.contains("当前没有开启运营反馈"));
+    assert!(default_channel.ends_with(default));
     let save = |vault: &Vault, args: serde_json::Value| -> Result<()> {
         plugin::run(root, vault, Command::Save(serde_json::from_value(args)?))
     };
@@ -101,14 +103,14 @@ fn reply_style_stays_in_the_qq_installation_across_restart_and_upgrade() -> Resu
             LUNIMA
         );
     }
-    assert_eq!(
-        reply_instructions(&vault, Some("qq"), Some(epoch), false)?,
-        "简洁的群聊语气"
-    );
-    assert_eq!(
-        reply_instructions(&vault, Some("qq"), None, false)?,
-        default
-    );
+    let custom = reply_instructions(&vault, Some("qq"), Some(epoch), false)?;
+    assert!(custom.starts_with(LUNIMA) && custom.ends_with("简洁的群聊语气"));
+    let historical = reply_instructions(&vault, Some("qq"), None, false)?;
+    assert!(historical.contains("无法核实") && historical.ends_with(default));
+    save(&vault, json!({"app_id":"123","notify_owner":true}))?;
+    let enabled = reply_instructions(&vault, Some("qq"), Some(epoch), false)?;
+    assert!(enabled.contains("已开启运营反馈") && enabled.contains("本轮没有送达回执"));
+    save(&vault, json!({"app_id":"123","notify_owner":false}))?;
     assert!(
         save(
             &vault,
@@ -119,7 +121,7 @@ fn reply_style_stays_in_the_qq_installation_across_restart_and_upgrade() -> Resu
     save(&vault, json!({"app_id":"123","reply_style":""}))?;
     assert_eq!(
         reply_instructions(&vault, Some("qq"), Some(epoch), false)?,
-        default
+        default_channel
     );
     save(
         &vault,
@@ -770,17 +772,18 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     ] = model_request.join().unwrap();
     assert_eq!(route, "POST /v1/chat/completions HTTP/1.1");
     assert_eq!(request["model"], "qq-fixture-model");
+    let channel = plugin::channel_instructions(&vault, Some(&config.epoch.to_string()))?;
     assert_eq!(
         request["messages"],
         json!([
-            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"system","content":channel},
             {"role":"user","content":"用当前人设回答这条测试消息"},
         ])
     );
     assert_eq!(
         followup["messages"],
         json!([
-            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"system","content":channel},
             {"role":"user","content":"用当前人设回答这条测试消息"},
             {"role":"assistant","content":"离线验证回复"},
             {"role":"user","content":"继续本次私聊"},
@@ -789,14 +792,14 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     assert_eq!(
         new_contact["messages"],
         json!([
-            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"system","content":channel},
             {"role":"user","content":"我是新的联系人"},
         ])
     );
     assert_eq!(
         group["messages"],
         json!([
-            {"role":"system","content":"QQ 回放使用的人设"},
+            {"role":"system","content":channel},
             {"role":"user","content":"独立群聊的公开问题"}
         ])
     );
@@ -957,7 +960,7 @@ fn official_qq_replay_reaches_configured_model_persona_and_replies_over_http() -
     assert_eq!(
         draft["messages"],
         json!([
-            {"role":"system","content":"QQ 回放使用的人设\n\n只拟写可直接发给对方的公开消息正文。"},
+            {"role":"system","content":format!("{channel}\n\n只拟写可直接发给对方的公开消息正文。")},
             {"role":"user","content":"感谢大家的参与"}
         ])
     );

@@ -9,7 +9,7 @@ pub(crate) mod actions;
 #[cfg(feature = "qq-plugin")]
 mod plugin;
 #[cfg(feature = "qq-plugin")]
-pub(super) use plugin::reply_style;
+pub(super) use plugin::channel_instructions;
 
 #[derive(Deserialize)]
 pub struct Setup {

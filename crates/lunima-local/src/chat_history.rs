@@ -1,6 +1,6 @@
 use crate::team;
 use lunima_core::{ContextEntry, InputRequest, Kernel, Observation, Result, TaskContext};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 use std::path::Path;
 
@@ -39,6 +39,29 @@ impl Transcript {
 
     pub fn answered(&self, ctx: &TaskContext, task: &str) -> Result<Vec<Clarification>> {
         Ok(self.questions(ctx, task, None, true)?.input_requests)
+    }
+
+    /// Only the first call of an unchanged user turn can be returned to the composer.
+    pub fn sole_failed_model_operation(
+        &self,
+        ctx: &TaskContext,
+        task: &str,
+    ) -> Result<Option<String>> {
+        Ok(self.0.query_row(
+            "SELECT a.operation FROM tasks t
+             JOIN task_context c ON c.task=t.id JOIN actions a ON a.task=t.id AND a.version=1
+             WHERE t.id=?1 AND c.tenant=?2 AND c.subject=?3 AND c.conversation=?4 AND c.agent=?5
+             AND t.version=1 AND t.state='failed' AND t.artifact IS NULL AND t.observations='[]'
+             AND a.output IS NULL AND json_extract(a.action,'$.tool') IN (?6,?7)
+             AND NOT EXISTS(SELECT 1 FROM actions other WHERE other.task=t.id AND other.operation<>a.operation)
+             AND NOT EXISTS(SELECT 1 FROM input_requests WHERE task=t.id)
+             AND NOT EXISTS(SELECT 1 FROM action_approvals WHERE task=t.id)
+             AND NOT EXISTS(SELECT 1 FROM agent_requests WHERE parent=t.id)
+             AND NOT EXISTS(SELECT 1 FROM deliveries WHERE task=t.id)
+             AND NOT EXISTS(SELECT 1 FROM task_timers WHERE task=t.id)",
+            params![task, ctx.tenant, ctx.subject, ctx.conversation, ctx.agent, crate::chat::TOOL, team::PLAN],
+            |row| row.get(0),
+        ).optional()?)
     }
 
     /// An interrupted task that reached an external write, approval or collaborator
@@ -328,6 +351,56 @@ mod tests {
             kernel.snapshot_in_context(&ctx, &id)?.artifact.as_deref(),
             Some(legacy)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn draft_recovery_requires_a_proven_failure_of_the_only_operation_in_the_owned_turn()
+    -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path();
+        let path = root.join("state.sqlite");
+        let mut kernel = Kernel::open(&path)?;
+        let ctx = crate::chat::context(&uuid::Uuid::new_v4().to_string())?;
+        let task = kernel.submit_in_context(&ctx, "fixture", "fixture message", &[])?;
+        let db = Connection::open(path)?;
+        db.execute("UPDATE tasks SET state='failed' WHERE id=?1", [&task])?;
+        db.execute(
+            "INSERT INTO actions(operation,task,version,action) VALUES('model-op',?1,1,?2)",
+            params![
+                task,
+                serde_json::to_string(&receipt(team::PLAN, "").action)?
+            ],
+        )?;
+        let transcript = Transcript::open(root)?;
+        let failure = || crate::chat::model_failure(root, &transcript, &ctx, &task);
+        let receipts = Connection::open(root.join(crate::chat::MODEL_RECEIPTS))?;
+        receipts.execute_batch(
+            "CREATE TABLE replies (operation TEXT PRIMARY KEY, success INTEGER NOT NULL, value TEXT NOT NULL);
+             INSERT INTO replies VALUES('model-op',0,'failed');",
+        )?;
+        assert_eq!(failure()?, Some(crate::chat::ModelFailure::Rejected));
+        receipts.execute_batch(
+            "CREATE TABLE undelivered_models (operation TEXT PRIMARY KEY REFERENCES replies(operation));
+             INSERT INTO undelivered_models VALUES('model-op');",
+        )?;
+        assert_eq!(failure()?, Some(crate::chat::ModelFailure::Undelivered));
+        let other = crate::chat::context(&uuid::Uuid::new_v4().to_string())?;
+        assert_eq!(
+            crate::chat::model_failure(root, &transcript, &other, &task)?,
+            None
+        );
+        db.execute(
+            "INSERT INTO actions(operation,task,version,action) VALUES('external-op',?1,1,?2)",
+            params![
+                task,
+                serde_json::to_string(&receipt(crate::plugins::WRITE, "").action)?
+            ],
+        )?;
+        assert_eq!(failure()?, None);
+        db.execute("DELETE FROM actions WHERE operation='external-op'", [])?;
+        db.execute("UPDATE tasks SET version=2 WHERE id=?1", [&task])?;
+        assert_eq!(failure()?, None);
         Ok(())
     }
 }

@@ -35,7 +35,7 @@ impl Failure {
     pub(super) fn message(&self) -> &'static str {
         match self.status {
             Status::DnsError => "模型 API 的 DNS 解析失败，请检查网络和服务域名。",
-            Status::TlsError => "无法与模型 API 建立 TLS 连接，请检查证书及网络设置。",
+            Status::TlsError => "与模型 API 的 TLS 握手失败。",
             Status::ProxyError => "无法建立模型 API 的代理隧道，请检查代理连接和认证。",
             Status::ConnectError => "无法连接模型 API，请检查网络、地址及服务状态。",
             Status::ConnectTimeout => "建立模型 API 连接超时，请检查网络及代理。",

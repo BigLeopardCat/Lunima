@@ -14,9 +14,10 @@ interface Props {
   actions: Actions
   reviewControls?: ReviewControls
   showCall: (task: string, operation: string) => void
+  restoreUnsent?: (turn: Turn) => void
 }
 
-export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall }: Props) {
+export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent }: Props) {
   return <div className="conversation chat-thread">{turns.map(turn => {
     const current = turn.id === task.id
     const pending = turn.state === 'running' || turn.state === 'accepted'
@@ -42,7 +43,8 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
     const approval = waiting ? review(task) : undefined
     const originalGoal = turn.original_goal ?? turn.goal
     return <section key={turn.id} className="exchange">
-      {turn.origin === 'finding' ? <small className="turn-origin">Lunima 的发现</small> :
+      {turn.model_failure === 'undelivered' ? <small className="turn-origin">消息未送达模型</small> :
+        turn.origin === 'finding' ? <small className="turn-origin">Lunima 的发现</small> :
         turn.origin === 'follow_up' ? <div className="peer-question"><small>Lunima 主动跟进</small><p>{originalGoal}</p></div> :
         <div className={turn.origin === 'agent' ? 'peer-question' : 'user-message'} aria-label={turn.origin === 'agent' ? '协作请求' : '你的消息'}>
           {turn.origin === 'agent' && <small>收到协作请求</small>}
@@ -77,6 +79,8 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
           pending ? <p className="reply-progress" role="status" aria-label={modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}><i aria-hidden="true"/></p> :
           !askingUser && !(waiting && receipts.length) && !approval && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
         {approval && <PluginReview key={approval.request} approval={approval} controls={reviewControls}/>}
+        {turn.model_failure && restoreUnsent && <button className="link" type="button" onClick={() => restoreUnsent(turn)}>
+          {turn.model_failure === 'undelivered' ? '恢复未送达的草稿' : '复制到输入框'}</button>}
         {!current && turn.state === 'waiting' && actions.canOpen(turn.id) &&
           <button className="link" type="button" onClick={() => actions.select(turn.id)}>打开待处理任务</button>}
         {current && task.requested_by && actions.canOpen(task.requested_by) && <button className="link" onClick={() => actions.select(task.requested_by!)}>查看发起对话</button>}

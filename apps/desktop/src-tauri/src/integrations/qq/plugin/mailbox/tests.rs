@@ -575,7 +575,10 @@ fn group_directory_and_inbox_follow_local_events_and_current_consent() -> Result
     )?;
     let first = lookup(&config, "inbox.recent", json!({"kind":"group"}))?;
     assert_eq!(first["messages"], json!([]));
+    assert_eq!(first["all_group_mentions"], false);
+    assert_eq!(first["explicit_group_scope_count"], 0);
     assert_eq!(first["last_group_mention"]["state"], "scope_denied");
+    assert!(first["observed_mention_without_visible_body_at"].is_u64());
     assert!(first.get("last_private_event").is_none());
 
     run(
@@ -607,6 +610,33 @@ fn group_directory_and_inbox_follow_local_events_and_current_consent() -> Result
     assert_eq!(mentions["messages"][0]["text"], TEXT);
     assert_eq!(mentions["last_group_mention"]["state"], "model_required");
     assert!(store.pending(config.epoch)?.is_empty());
+    for (id, targets) in [
+        ("other-bot", json!([{"bot":true,"is_you":false}])),
+        ("everyone", json!([{"scope":"all","is_you":true}])),
+        (
+            "for-this-bot",
+            json!([{"is_you":false},{"is_you":true,"scope":"single"}]),
+        ),
+    ] {
+        let mut data = mention(id, id);
+        data["mentions"] = targets;
+        deliver(config.epoch, "GROUP_MESSAGE_CREATE", data)?;
+    }
+    // Some gateways can redeliver the same message using the dedicated mention event.
+    deliver(
+        config.epoch,
+        "GROUP_AT_MESSAGE_CREATE",
+        mention("for-this-bot", "for-this-bot"),
+    )?;
+    let page = lookup(&config, "inbox.recent", json!({"kind":"group"}))?;
+    let texts: Vec<_> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["for-this-bot", TEXT]);
+    assert_eq!(page["all_group_mentions"], true);
     assert_eq!(
         lookup(
             &config,

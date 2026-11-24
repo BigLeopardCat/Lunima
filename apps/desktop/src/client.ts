@@ -11,7 +11,7 @@ export interface SteeringReceipt {
 }
 interface InputRequest { id: string; question: string; state: 'pending' | 'answered' | 'withdrawn'; reply: string | null }
 export interface StatusExchange { sequence: number; version: number; at_ms: number; question: string; reply: string }
-export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[]
+export interface Turn { id: string; goal: string; state: TaskState; artifact: string | null; problem: string | null; grants: {tool: string; resource: string}[]; origin?: string; attachments?: ChatAttachment[]; original_goal?: string; steering?: SteeringReceipt[]; model_failure?: 'rejected' | 'undelivered'
   input_requests?: (InputRequest & { version: number; question_sequence?: number; reply_sequence?: number })[]; earlier_questions_omitted?: boolean
   status_exchanges?: StatusExchange[]; earlier_statuses_omitted?: boolean }
 export function chatRoom(task?: Summary | null) {

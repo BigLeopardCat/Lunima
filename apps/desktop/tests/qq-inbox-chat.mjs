@@ -15,18 +15,20 @@ const directory = await mkdtemp(path.join(os.tmpdir(), 'lunima-inbox-chat-'))
 const workspace = path.join(directory, 'workspace')
 await mkdir(workspace)
 if (output) await mkdir(output, { recursive: true })
-const cases = ['你现在用QQ聊了什么', '?']
+const cases = ['你现在用QQ聊了什么', '?', '机器人见过哪些 QQ 群？']
 const qqStyle = 'QQ 专用口吻 F3B6'
 const source = 'QQ 私聊 · authorized-sender'
 const finding = '有人主动分享了 F3B6 的验证观察，值得一起聊聊这个现象。'
 const followup = '那条发现为什么值得聊？'
 const followupReply = '因为它提供了一个可以重现的观察。'
 const read = { action: 'use_plugin', plugin: 'qq', operation: 'inbox.recent', arguments: {} }
+const groups = { ...read, operation: 'groups.observed' }
+const noGroups = '本地暂时没有观察到群。'
 const invalid = { ...read, operation: 'describe_plugin', arguments: { plugin: 'qq', operation: 'inbox.recent' } }
 const answer = text => ({ role: 'assistant', content: null, tool_calls: [{ id: 'decision', type: 'function',
   function: { name: 'lunima_decide', arguments: JSON.stringify({ action: 'answer', text }) } }] })
 const errors = []
-const count = [0, 0]
+const count = [0, 0, 0]
 const ownerCalls = { judgment: 0, reply: 0 }
 const server = createServer(async (req, res) => {
   try {
@@ -58,9 +60,21 @@ const server = createServer(async (req, res) => {
     const index = cases.indexOf(state.goal)
     assert.ok(index >= 0)
     count[index]++
+    const descriptions = state.plugin_descriptions.qq
+    assert.deepEqual(Object.keys(descriptions), ['groups.observed', 'inbox.recent'])
+    assert.match(descriptions['groups.observed'].arguments.after, /next_after/)
+    assert.match(descriptions['inbox.recent'].arguments.include_replies, /confirmed by QQ/)
+    assert.match(state.plugin_guide, /直接用 use_plugin/)
     const result = state.plugin_results?.[0]?.result
     let message
-    if (result) {
+    if (index === 2) {
+      if (result) {
+        assert.deepEqual(JSON.parse(result).groups, [])
+        message = answer(noGroups)
+      } else {
+        message = { role: 'assistant', content: JSON.stringify(groups) }
+      }
+    } else if (result) {
       const { messages } = JSON.parse(result)
       assert.equal(messages.length, 1)
       assert.match(messages[0].text, /F3B6/)
@@ -105,20 +119,28 @@ try {
   for (const [index, question] of cases.entries()) {
     await page.getByRole('textbox', { name: '消息' }).fill(question)
     await page.getByRole('button', { name: '发送消息' }).click()
-    await page.locator('.model-reply').getByText(new RegExp((index ? '核对结果' : '最近收到') + '.*F3B6')).waitFor()
+    const expected = index === 2 ? noGroups : new RegExp((index ? '核对结果' : '最近收到') + '.*F3B6')
+    await page.locator('.model-reply').getByText(expected).waitFor()
     const snapshot = await callTestExecutor(workspace, { Refresh: { after: null, task: null } })
     const id = snapshot.tasks.find(t => t.goal === question).id
     const turn = await callTestExecutor(workspace, { Show: { task: id } })
     assert.equal(turn.observations.filter(o => o.action.tool === 'plugin.read').length, 1)
-    await waitForIpc(page, async id => {
+    await waitForIpc(page, async ({ id, operation }) => {
       const { entries } = await window.__TAURI_INTERNALS__.invoke('diagnostics', { query: { identifier: id } })
-      const dispatched = entries.find(e => e.event === 'plugin_dispatch' && e.action === 'inbox.recent')
+      const dispatched = entries.find(e => e.event === 'plugin_dispatch' && e.action === operation)
       return dispatched?.operation_id && entries.some(e => e.event === 'plugin_receipt' && e.operation_id === dispatched.operation_id)
-    }, id)
+    }, { id, operation: index === 2 ? groups.operation : read.operation })
   }
-  assert.deepEqual(count, [2, 3])
+  assert.deepEqual(count, [2, 3, 2])
   assert.equal(await page.evaluate(() => window.testLeakedReply), false)
   if (output) await page.screenshot({ path: path.join(output, 'qq-inbox-chat.png') })
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  await settings.getByRole('button', { name: 'QQ 机器人', exact: true }).click()
+  const assessment = settings.getByRole('status').filter({ hasText: '最近主动提醒评估' })
+  await assessment.filter({ hasText: '已写入桌面通知' }).waitFor()
+  assert.ok(!(await assessment.innerText()).includes('authorized-sender'))
+  await settings.getByRole('button', { name: '关闭设置', exact: true }).click()
   await page.getByRole('button', { name: '通知与跟进', exact: true }).click()
   const notifications = page.getByRole('dialog', { name: '通知与跟进' })
   await notifications.getByRole('button').filter({ hasText: finding }).click()
@@ -135,7 +157,7 @@ try {
   assert.deepEqual(ownerCalls, { judgment: 1, reply: 1 })
   if (output) await page.screenshot({ path: path.join(output, 'qq-owner-finding.png') })
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({ inbox: 'real local plugin and HTTP adapter', turns: 2, verifiedReadReceipts: 2,
+  console.log(JSON.stringify({ inbox: 'real local plugin and HTTP adapter', turns: 3, verifiedReadReceipts: 3,
     plannerRequests: count, malformedDecisionRepaired: true, controlJsonRendered: false,
     ownerFinding: 'reported once with source and continued in its desktop conversation' }))
 } finally {

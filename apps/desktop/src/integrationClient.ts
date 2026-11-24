@@ -13,6 +13,7 @@ export type QqUpload = { id: string; name: string; size_bytes: number; expires_a
 export type QqConnectionState = 'disabled' | 'starting' | 'connecting' | 'connected' | 'reconnecting' | 'error'
 export type QqPrivateReplies = 'all' | 'selected'
 export type QqReplyState = 'disabled' | 'model_required' | 'model_unavailable' | 'awaiting_scope' | 'ready'
+export type QqOwnerAssessment = { state: 'awaiting' | 'quiet' | 'suppressed' | 'published' | 'failed' | 'unavailable'; at_ms: number | null }
 export type QqPrivateEventState = 'queued' | 'duplicate' | 'scope_denied' | 'model_required' | 'model_unavailable' | 'malformed' | 'unsupported_message' | 'queue_full' | 'legacy_ignored'
 export interface QqConfiguration {
   app_id: string; verified_at: number | null; enabled: boolean; profile: string | null; model: string | null
@@ -23,6 +24,7 @@ export interface QqConfiguration {
   last_private_event: { state: QqPrivateEventState; received_at: number } | null
   targets: QqScope[]; uploads: QqUpload[]; upload_revision: string | null
   reply_style?: string | null; default_reply_style?: string; notify_owner?: boolean
+  last_owner_assessment?: QqOwnerAssessment | null
 }
 export type QqCommand =
   | { action: 'install_qq' | 'remove_qq' | 'verify_qq' }

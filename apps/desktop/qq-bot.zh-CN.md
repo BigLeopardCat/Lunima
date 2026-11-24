@@ -19,6 +19,8 @@ Lunima Desktop 随包提供可选的 Rust 插件，对接腾讯 QQ 机器人开�
 
 ## Agent 如何使用 QQ
 
+腾讯在全量群消息事件中附带被 @ 对象列表。明确 @ 当前机器人的消息沿用群 @ 的授权和回执流程，@ 其他账号或全体成员不会进入群 @ 收件箱。查询未返回正文时，结果仍给出当前群授权范围、最近的接收状态，以及查询范围内仍保留的 @ 到达时间。一个群可以出现在观察列表里，即使桌面从未获准保存该群的消息正文。[腾讯全量群消息事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html)
+
 | 入口 | 实际行为 |
 | --- | --- |
 | QQ 来了一条消息 | 插件核对订阅和回复范围，将符合条件的消息交给 Core，模型的回答带原消息 ID 发回原会话。已提交的消息再次投递时沿用原任务。单聊、群聊、频道消息及频道私信的历史分别保存。 |
@@ -36,11 +38,19 @@ QQ 来访者的模型授权只适用于自己的会话，机器人的管理工�
 
 在普通桌面对话问「机器人见过哪些 QQ 群」，对应工具是 `groups.observed`。问「那个群里最近是谁 @ 了你」，对应 `inbox.recent` 的 `kind=group`，可用 `source_id` 指定群。群清单按当前机器人收到的入群、群 @ 和退群事件维护，分页返回证据和观察时间。离线期间可能错过变化。腾讯可按已知群 OpenID 查群资料，频道列表则用于 QQ 频道。QQ 设置里的「最近群 @ 事件」可区分消息是否到达本机、来源是否获准，以及回复模型是否可用。[腾讯群 @ 事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html) · [按 OpenID 查群信息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_info.get.html)
 
+已获准使用 QQ 的桌面对话会在规划请求中附上这两项本地读取的参数说明。模型可以首轮选择查询，拿到回执后再回答。其余操作的参数说明按需查询。
+
+查询具体群的成员名单用 `group.members`。腾讯仅对获准的白名单机器人开放这个接口。若返回 `11253`，可联系腾讯平台运营申请接口权限。已接收的群 @ 仍按本地收件箱的订阅和授权范围查询。[腾讯获取群成员列表](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_members.get.html)
+
 首轮对话连接失败时，在「设置 → 诊断日志」按任务查 `model.plan`。请求发出前的临时连接拒绝或连接超时可在 300 毫秒后重试一次，两次尝试共用截止时间并核对当前授权。日志区分 DNS、TLS、代理、建立连接及 HTTP 错误。已接收 POST 后丢失响应的情况保留给调用方处理。
 
 模型调用的总时限是 120 秒。等待 HTTP 响应头超时会记录实际用时，HTTP 状态留空。网关明确返回 HTTP 504 时，日志会记录 504。已经开始返回响应后发生的流式传输中断或 JSON 正文读取失败也有各自的记录。按操作编号查看，可分清同一任务中哪一次请求超时、哪一次属于后来的追问。
 
 ## 让 Lunima 帮你运营 QQ
+
+Lunima 受工作区所有者委托运营账号，在 QQ 里以泠月喵的身份回复。内部身份和运营说明只供模型判断。泠月喵可以接收反馈、询问缺少的复现信息，并如实确认自己看到了什么。桌面端的投递有单独的回执。
+
+开启主动提醒后，仅凭「保存设置后重开，地址就变回旧值」这样的具体反馈，Lunima 就可以来和你聊，不要求来访者另外说「转告」。如果同一位私聊来访者随后说「把刚才这个情况告诉开发者」，模型可请求核对最近五分钟内至多三条已授权的私聊片段。运营端收到的消息会标为「QQ 用户反馈（待核实）」。在 QQ 设置的「最近主动提醒评估」中，可以看到最近一条是在等待、被略过、被通知策略抑制，还是已写入桌面通知。
 
 在桌面直接告诉 Lunima 给谁回复、想说什么。指定原文时可以照发。请她代拟时，只读操作 `message.compose` 会把可对外使用的写作要求和 QQ 口吻交给所选模型。你可以在桌面讨论、修改草稿，再请她发送。「设置 → QQ 机器人 → QQ 回复口吻」控制对外表达，留空使用泠月喵的默认口吻。桌面规划、操作回执和私下交流都使用 Lunima 自己的声音。升级会保存在本机的旧版全局指令，不再将其用于对话。Python 宿主可通过 `Runtime(system_instructions=...)` 按可信身份配置指令。[QQ 默认口吻来源](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/agent/products/blog/persona.py) · [SDK 配置](../../sdk/python/docs/policies.zh-CN.md)
 
@@ -64,7 +74,7 @@ cargo test --locked -p lunima-desktop integrations::qq
 npm --prefix apps/desktop run test:desktop
 ```
 
-以下 WebView2 回归将合成私聊交给 QQ 事件处理器，核对两次桌面聊天的工具回执，再点开一条主动发现、核对已读回执，并在同一私聊追问。截图 `qq-inbox-chat.png` 和 `qq-owner-finding.png` 写入 `target/qq-inbox-qa`。
+以下 WebView2 回归将合成私聊交给 QQ 事件处理器，核对三个桌面查询的回执和模型请求次数，然后点开一条主动发现、核对已读回执，并在同一私聊追问。普通收件箱和群清单查询各用两次模型请求，故意发送错误决策的收件箱查询用三次。截图 `qq-inbox-chat.png` 和 `qq-owner-finding.png` 写入 `target/qq-inbox-qa`。
 
 ```powershell
 $fixture = cargo test --locked -p lunima-desktop --bin lunima-desktop --no-run --message-format=json |

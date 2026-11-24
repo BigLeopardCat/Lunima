@@ -304,7 +304,13 @@ pub(super) fn accept(
         return Ok(());
     };
     let private = event.kind == "C2C_MESSAGE_CREATE";
-    let group_mention = event.kind == "GROUP_AT_MESSAGE_CREATE";
+    let group_mention = event.kind == "GROUP_AT_MESSAGE_CREATE"
+        || (event.kind == "GROUP_MESSAGE_CREATE"
+            && event.data["mentions"].as_array().is_some_and(|mentions| {
+                mentions.iter().any(|target| {
+                    target["is_you"].as_bool() == Some(true) && target["scope"] != "all"
+                })
+            }));
     if event.kind.starts_with("GROUP_") && !config.subscriptions.contains(&Kind::Group) {
         if group_mention {
             // C2C shares Tencent's intent bit. Keep only the outcome and arrival time.
@@ -327,10 +333,8 @@ pub(super) fn accept(
     }
     let message = event.message();
     if message.is_none()
-        || matches!(
-            event.kind.as_str(),
-            "MESSAGE_CREATE" | "GROUP_MESSAGE_CREATE"
-        )
+        || event.kind == "MESSAGE_CREATE"
+        || (event.kind == "GROUP_MESSAGE_CREATE" && !group_mention)
     {
         if private || group_mention {
             diag::record(

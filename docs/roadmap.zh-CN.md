@@ -26,6 +26,12 @@
 
 以消息渠道为例，两条路径各有依据。收到一条外部消息时，宿主把事件映射到已经确认身份的会话，并给出可重试的命令 ID。查询历史和发送回复则是工具操作。收件查询能证明收到了什么。要回答自己是否发出回复，必须有平台的发送回执，缺少证据时应能表达结果未知。现有桌面适配器只列出字段时，模型可能猜错嵌套层级。不同校验错误又得到相同的修正提示。这两个问题适合作为通用工具契约的回归用例，平台功能与账号配置归集成端。[操作校验](../crates/lunima-qq-plugin/src/operations.rs) · [规划器反馈](../crates/lunima-local/src/team.rs) · [宿主职责](adr/0004-host-extensions.zh-CN.md)
 
+### 跨会话沟通和历史引用
+
+今天，宿主可为任务指定协作者。模型通过 `Decision.delegate()` 提问，通过 `Decision.await_peers()` 等待答复；Core 持久化请求和回执，等待期间释放执行槽。收到协作者答复的权限只覆盖这次交流。读取历史时，现有接口按租户、主体、会话和 Agent 限定范围。[多对话协作](coordination.zh-CN.md) · [Python SDK](../sdk/python/docs/api.zh-CN.md)
+
+待实现的用例是「参考我昨天在另一个对话里确认的安排」。桌面或 Web 宿主负责确认来源会话、允许引用的范围，并向用户展示出处。建议由 Core 核验读取授权、记录来源和撤销，SDK 提供对应的读接口。验收时需要验证来源可追溯、撤销后无法再次读取、未获授权的会话不会出现在搜索结果中。
+
 ## 下一轮验证
 
 1. 用有版本的公开基准、原始任务和官方评分器评测通用工具调用，报告模型、工具协议、运行器、样本选择、成功调用与失败记录，并写明测到了系统的哪一层。比较完整 Agent 对话时，按多轮任务的最终完成情况评分。已有博客样例冻结，保留用于定位检索回归。重放、权限和崩溃恢复等内核保证继续使用确定性测试。[Berkeley Function Calling Leaderboard](https://gorilla.cs.berkeley.edu/leaderboard.html) · [Inspect AI](https://inspect.aisi.org.uk/) · [τ-bench](https://github.com/sierra-research/tau2-bench)

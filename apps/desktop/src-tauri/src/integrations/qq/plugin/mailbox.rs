@@ -360,9 +360,33 @@ fn recent(store: &Store, config: &Config, request: &Recent, received: u64) -> Re
     let mut result = status(store, config, received)?;
     if request.kind == Some(Kind::Group) {
         result["group_subscription_enabled"] = json!(config.subscriptions.contains(&Kind::Group));
+        result["all_group_mentions"] = json!(config.all_group_mentions);
+        result["explicit_group_scope_count"] = json!(
+            config
+                .scopes
+                .iter()
+                .filter(|source| source.kind == Kind::Group)
+                .count()
+        );
         result["last_group_mention"] = json!(store.last_group_mention(config.epoch)?);
+        if messages.is_empty()
+            && request.before.is_none()
+            && config.subscriptions.contains(&Kind::Group)
+        {
+            // Older releases kept the mention target and time even when no body
+            // was admitted. A directory sighting on join alone proves no mention.
+            let seen: Option<i64> = store.connection().query_row(
+                "SELECT MAX(received_at) FROM group_observations WHERE app=?1
+                 AND event IN ('retained_group_mention','GROUP_AT_MESSAGE_CREATE')
+                 AND received_at>=?2 AND (?3 IS NULL OR received_at<?3)
+                 AND (?4 IS NULL OR target=?4)",
+                params![config.app_id, lower_bound, request.until, request.source_id],
+                |row| row.get(0),
+            )?;
+            result["observed_mention_without_visible_body_at"] = json!(seen);
+        }
         result["group_coverage"] = json!(
-            "Only locally received authorized group @mentions; QQ group chat history is unavailable here."
+            "Only locally retained, currently authorized group mentions in the requested range. An empty page does not establish that nobody mentioned the bot. Explain the subscription and allowed group scope, and distinguish missing content from a recorded denial. groups.observed reports local group sightings, not message content."
         );
     } else if messages.is_empty() {
         result["last_private_event"] =
