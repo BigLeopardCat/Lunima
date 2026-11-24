@@ -35,7 +35,7 @@ Lunima 跟进哪些话题、用什么语气提醒用户，由产品决定。Core
 
 ### 嵌入网站后端
 
-Core 0.4.2 和 Python SDK 0.3.2 支持结构化工具、任务内定时等待、执行限额和带来源的检索。宿主收到已授权事件后，可以提交观察，并按需附上一条值得分享的发现。Core 应用联系策略，在同一事务记录判断与收件箱消息。安装候选 wheel 后，从仓库根目录执行 `python -I -m unittest discover -s sdk/python/tests -p test_initiative.py -v`，终端显示逐项结果。[主动联系与重放契约](sdk/python/docs/initiative.zh-CN.md) · [双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
+Core 0.5.0 和 Python SDK 0.4.0 支持结构化工具、任务内定时等待、执行限额和带来源的检索。宿主收到已授权事件后，可以提交观察，并按需附上一条值得分享的发现。Core 应用联系策略，在同一事务记录判断与收件箱消息。安装候选 wheel 后，从仓库根目录执行 `python -I -m unittest discover -s sdk/python/tests -p test_initiative.py -v`，终端显示逐项结果。[主动联系与重放契约](sdk/python/docs/initiative.zh-CN.md) · [双宿主与升级验收](docs/host-validation.zh-CN.md) · [上下文与检索](sdk/python/docs/retrieval.zh-CN.md)
 
 安装可选的 Inspect 评测依赖并下载固定版本的 Berkeley BFCL 数据 wheel 后，执行 `python -X utf8 -I sdk/python/evals/bfcl.py --data-wheel target/bfcl-wheel/bfcl_eval-2026.3.23-py3-none-any.whl`，即可通过 SDK 和原生内核运行固定公开样本。在 `target/bfcl-inspect/` 的 Inspect 日志可核对工具提议、得分和实际派发。默认使用预写答案复验接线。[依赖、真实模型运行方式与评分范围](sdk/python/docs/bfcl.zh-CN.md)
 
@@ -100,7 +100,7 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 
 桌面版使用一体化标题栏和可收起的会话侧栏。拖动顶栏空白处可移动窗口，按 `Ctrl+K` 按名称或委托内容搜索会话。点击搜索框外部、右上角的关闭按钮或按 `Esc` 都能退出搜索。窗口右上角可切换深浅外观。
 
-点会话右侧的「…」或右键点击标题，可以置顶、归档或删除整段对话。置顶对话排在最近对话上方。侧栏底部的「已归档」可查看和恢复会话，也可按标题搜索已归档的对话。归档后后台任务仍会继续。删除需要确认，并会清除整段聊天记录和保存在聊天中的附件。有任务在运行时，请先完成或停止任务。工作区原文件、单独保存的记忆和已送到其他对话的内容仍可在各自的位置使用。
+点会话右侧的「…」或右键点击标题，可以置顶、归档或删除整段对话。置顶对话排在最近对话上方。侧栏底部的「已归档」可查看和恢复会话，也可按标题搜索已归档的对话。归档后后台任务仍会继续。删除需要确认，并会清除整段聊天记录和保存在聊天中的附件。有任务在运行时，请先完成或停止任务。删除时也会清除「仅此对话」的记忆。工作区原文件、跨对话保存的偏好和已送到其他对话的内容各自保留。
 
 #### 设置模型和连接
 
@@ -108,6 +108,7 @@ Windows 开发环境需要 Rust 1.92 或更新版本、MSVC C++ 构建工具、N
 
 点击窗口最左侧活动栏底部的齿轮打开设置。收起会话列表时齿轮仍可用。设置面板左侧切换分类，右侧编辑对应内容。
 
+- **记忆**　从自己发过的消息点「保存为记忆」，可调整内容并选择「仅此对话」或「我的桌面对话」。在「设置 → 记忆」里可以修订或忘记；后续授权召回将使用最新值。配置了 QQ 机器人后，还可以把偏好单独交给这个账号的主人提醒。
 - **模型服务**　点「添加模型服务」，填写兼容 Chat Completions 的 API 基础地址和密钥。本机回环服务支持 HTTP 和免密钥连接。保存时默认从服务获取模型列表，也可选「手动填写」并逐行输入模型 ID。点发送按钮旁的模型名称可切换模型。所选服务会收到新消息和本会话近期交流。模型超时后，继续使用同一服务和模型追问，可以带回未获回复的原话以及你补充的澄清。新对话从空历史开始。
 - **诊断日志**　遇到异常回复，打开「设置 → 诊断日志」，点任务编号查看这一轮的模型决策、插件调度和执行回执。QQ 收件箱查询的操作名是 `inbox.recent`。可以刷新或复制筛选后的记录。每个工作区的 `diagnostics.sqlite` 最多保存近七天的 2,000 条事件，字段包括操作名、状态、耗时和关联编号。日志从 0.6.2 开始记录，排查时无需提供聊天正文、密钥或联系人。
 - **未送达的聊天草稿**　如果本轮第一次模型请求在进入 HTTP 阶段前连接失败，桌面端会把已提交的文字和附件放回当前窗口的空输入框。如果已经在编辑另一条草稿，可以在输入框清空后点击「恢复未送达的草稿」。旧记录只有失败回执时，可通过「复制到输入框」手动取回文字，原消息和回执仍可查看。准备好后请手动发送。运行 `./scripts/check.ps1 -Desktop`，可在真实 WebView2 中用本地服务分别复现 TLS 告警和 HTTP 504，结果输出到终端。[未送达草稿测试](apps/desktop/tests/chat-undelivered.mjs)
@@ -131,6 +132,8 @@ OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/infe
 在两个对话各发一项耗时请求。两次调用都在进行时，在其中一个对话发 `？` 可以查看当前查实的进度；取消其中一项，另一项仍能交付。模型服务开始流式输出后，普通对话和启用工具的对话都会逐段显示面向你的正文。在 Windows 运行 `./scripts/check.ps1 -Desktop`，会在真实 WebView2 窗口用可控端点复验，并将结果输出到终端。[桌面并行验收](apps/desktop/tests/parallel.mjs)
 
 默认工作区在 `%LOCALAPPDATA%\dev.lunima.desktop\workspace`。私稿在 `drafts/`，已确认的副本在 `shared/`。也可以用 `./scripts/desktop.ps1 -Workspace D:\LunimaTrial` 指定独立目录。客户端和执行进程使用同一个可执行文件，无需单独启动服务。桌面对话框的样式改编自[泠月喵对话框](https://github.com/BigLeopardCat/saudade-blog-agent/blob/68dcf64dc125a905e8bb06ead64852d40eb566ee/frontend/public/live2d-widgets/chat-ui.css)。
+
+把鼠标移到会话侧栏右缘拖动，或用 Tab 聚焦分隔线后按左右方向键调整。Home 和 End 跳到当前窗口允许的最窄和最宽位置，工作区会记住宽度。设置面板随窗口缩放，分类与内容可以各自滚动。「设置 → 关于 Lunima」显示桌面安装包及内置组件的构建版本。目前界面会显示更新源尚未配置。运行 `./scripts/check.ps1 -Desktop` 可在 Windows WebView2 复验，终端中的 `desktopLayout` 记录会话侧栏、三个视口下的设置尺寸及系统窗口边界。[桌面布局验收](apps/desktop/tests/layout.mjs)
 
 | 能力 | 用户应能观察到什么 |
 | --- | --- |

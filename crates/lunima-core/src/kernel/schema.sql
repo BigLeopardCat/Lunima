@@ -116,6 +116,11 @@ CREATE TABLE IF NOT EXISTS agent_memories (
     topic TEXT NOT NULL, name TEXT NOT NULL, revision BIGINT NOT NULL,
     value TEXT, source_conversation TEXT NOT NULL, source_task TEXT NOT NULL REFERENCES tasks(id),
     PRIMARY KEY(tenant,subject,agent,topic,name));
+CREATE TABLE IF NOT EXISTS conversation_memories (
+    tenant TEXT NOT NULL, subject TEXT NOT NULL, agent TEXT NOT NULL,
+    topic TEXT NOT NULL, name TEXT NOT NULL, revision BIGINT NOT NULL,
+    value TEXT, source_conversation TEXT NOT NULL, source_task TEXT NOT NULL REFERENCES tasks(id),
+    PRIMARY KEY(tenant,subject,agent,source_conversation,topic,name));
 CREATE TABLE IF NOT EXISTS memory_receipts (
     entry TEXT NOT NULL, command TEXT NOT NULL, fingerprint TEXT NOT NULL, revision BIGINT NOT NULL,
     PRIMARY KEY(entry,command));

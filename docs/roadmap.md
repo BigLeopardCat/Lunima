@@ -4,14 +4,14 @@ English · [简体中文](roadmap.zh-CN.md)
 
 ## Current capabilities and next steps
 
-The embeddable alpha pairs Rust Core 0.4.2 with Python SDK 0.3.2. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
+The embeddable alpha pairs Rust Core 0.5.0 with Python SDK 0.4.0. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
 
 | Capability | Current behavior | Where to verify it |
 | --- | --- | --- |
 | Tool extension | Scoped discovery carries a JSON schema, effect and receipt description. The next model turn can repair an invalid field before a provider receives an operation. Rust, Python and MCP share the contract. | [Provider conformance](../sdk/python/docs/extensions.md#structured-arguments-and-receipts) |
 | Durable execution | Tasks persist goal versions, plan revisions and evidence. A deadline inside a task frees the worker. Human replies, checkpoints, peer results and elapsed deadlines resume work. | [Task lifecycle](task-lifecycle.md) · [Coordination](coordination.md) |
 | Observation and limits | Hosts can inspect slot occupancy and time from admission through worker entry, first model, dispatch and receipt. An operation budget or deadline holds one task while siblings continue. | [Observability](../sdk/python/docs/observability.md) |
-| Memory and retrieval | Context budgets cover cited passages, authorized memories and conversation history. Corrections and forgetting apply to subsequent recall. The optional PostgreSQL retriever supports full-text and vector indexes. | [Retrieval contract](../sdk/python/docs/retrieval.md) · [Evidence and memory replay](../sdk/python/docs/evidence.md) |
+| Memory and retrieval | Context budgets cover cited passages, authorized memories and conversation history. Conversation-scoped facts are private to the current conversation. Subject-scoped preferences can be recalled across conversations with a topic grant. Corrections and forgetting apply to subsequent recall. The optional PostgreSQL retriever supports full-text and vector indexes. | [Retrieval contract](../sdk/python/docs/retrieval.md) · [Evidence and memory replay](../sdk/python/docs/evidence.md) |
 | Proactive contact | Hosts register a topic and contact policy. Core records the decision to publish or suppress a finding with its evidence, checks consent and handles quiet hours and duplicates. | [Contact policy and real-model evaluation](../sdk/python/docs/initiative.md) |
 
 The earlier sustained workload used 4,096 tasks per profile on each store. With four workers and a rolling window of 16 clients, acceptance-to-first-dispatch P95 was 268 ms on SQLite and 347 ms on PostgreSQL over loopback. Each profile cancelled 512 and delivered 3,584 tasks. [Workload and commands](coordination.md#measuring-sustained-concurrency)

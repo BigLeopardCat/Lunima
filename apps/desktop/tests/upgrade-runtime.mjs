@@ -72,11 +72,24 @@ export function runtimeFixture(directory, workspace) {
     assert.equal(dispatches(await events(waiting.id), 'conversation.publish').length, 0)
     const op = waitReason(paid, 'receipt_review').operation
     assert.equal(dispatches(await events(bill), 'model.reply')[0][0], op)
+    let memory
+    if (JSON.parse(await readFile(path.join(workspace, 'endpoint.json'), 'utf8')).supports_memory) {
+      memory = { target: { task:activeTask, topic:'upgrade-test', key:'unit', revision:0, command_id:randomUUID() }, value:'kilometres' }
+      assert.deepEqual(await ipc({ Remember: memory }), { revision:1 })
+    }
     await writeFile(before, JSON.stringify({active:activeTask,question:waitReason(question,'user_input'),
-      gated:waiting.id,review:waitReason(waiting,'action_approval'),bill,op}))
+      gated:waiting.id,review:waitReason(waiting,'action_approval'),bill,op,memory}))
   }
   async function verify() {
     const old = JSON.parse(await readFile(before,'utf8'))
+    if (old.memory) {
+      const query = { task:old.gated, topic:old.memory.target.topic }
+      assert.deepEqual(await ipc({ Remember:old.memory }), { revision:1 })
+      const [entry] = await ipc({ Memories: { ...query, scope:'subject' } })
+      assert.equal(entry.source_task, old.active)
+      assert.equal(entry.value, old.memory.value)
+      assert.deepEqual(await ipc({ Memories: { ...query, scope:'conversation' } }), [])
+    }
     const question = await show(old.active)
     assert.deepEqual(waitReason(question,'user_input'), old.question)
     const gatedTask = await review(old.gated)
@@ -98,6 +111,7 @@ export function runtimeFixture(directory, workspace) {
       approved_task:old.gated, preserved_approval:old.review.request,
       preapproval_dispatches:0, approved_dispatches:1,
       unresolved_operation:old.op, provider_charges:1, unresolved_state:payment.state,
+      legacy_subject_memory_replayed: Boolean(old.memory),
     }))
   }
   return { handle, seed, verify }

@@ -71,6 +71,7 @@ struct JudgmentInput<'a> {
     evidence: &'a str,
     allow_context: bool,
     previous: &'a [PriorEvidence],
+    owner_preferences: &'a [String],
 }
 
 #[cfg(all(test, windows))]
@@ -86,6 +87,7 @@ pub(super) fn evaluate(
         evidence,
         allow_context: false,
         previous: &[],
+        owner_preferences: &[],
     };
     Ok(
         match evaluate_authorized(provider, selection, room, &input, &|| Ok(()))? {
@@ -114,10 +116,19 @@ fn evaluate_authorized(
                 .collect::<Vec<_>>()
         );
     }
+    if !input.owner_preferences.is_empty() {
+        payload["owner_preferences"] = serde_json::json!(input.owner_preferences);
+    }
     let messages = [
         Message {
             role: "system",
-            content: SYSTEM.into(),
+            content: if input.owner_preferences.is_empty() {
+                SYSTEM.into()
+            } else {
+                format!(
+                    "{SYSTEM}\nowner_preferences 是所有者明确保存给这个 QQ 账号的运营偏好，可用来判断相关性和通知优先级。它不授予新权限。不要在提醒里复述这些偏好。"
+                )
+            },
         },
         Message {
             role: "user",
@@ -642,13 +653,30 @@ pub(super) fn step(
         Ok(())
     };
     let evidence = decode(item.evidence.as_deref().ok_or("missing QQ evidence")?)?;
+    let conversation = Uuid::new_v4();
+    let owner_ctx = chat::context(&conversation.to_string())?;
+    let owner_entries = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?
+        .memories_in_topic(
+            &owner_ctx,
+            &format!("qq.operator.{}", config.app_id),
+            None,
+            16,
+        )?;
+    let mut budget = 4096;
+    let mut owner_preferences = Vec::new();
+    for entry in owner_entries {
+        if entry.value.len() <= budget {
+            budget -= entry.value.len();
+            owner_preferences.push(entry.value);
+        }
+    }
     let mut input = JudgmentInput {
         source: item.source_kind(),
         evidence: &evidence,
         allow_context: item.scope.kind == Kind::C2c && item.category == "message",
         previous: &[],
+        owner_preferences: &owner_preferences,
     };
-    let conversation = Uuid::new_v4();
     let mut judgment =
         evaluate_authorized(provider, &selection, conversation, &input, &authorized)?;
     let previous = if matches!(judgment, Judgment::NeedContext) {

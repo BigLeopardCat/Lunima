@@ -82,10 +82,19 @@ class Context:
     agent: str
 
 
+MemoryScope = Literal["subject", "conversation"]
+
+
 @dataclass(frozen=True)
 class Grant:
     tool: str
     resource: str
+
+    @classmethod
+    def memory_topic(cls, topic: str, *, scope: MemoryScope = "subject") -> Grant:
+        """Recall a confirmed topic in the current subject or the current conversation."""
+        tools = {"subject": "memory.recall", "conversation": "memory.recall_conversation"}
+        return cls(tools[scope], topic)
 
 
 @dataclass(frozen=True)
@@ -315,6 +324,7 @@ class ContextItem(TypedDict):
     text: str
     collection: NotRequired[str]
     conversation: NotRequired[str]
+    scope: NotRequired[MemoryScope]
 
 
 class ModelInput(Snapshot):

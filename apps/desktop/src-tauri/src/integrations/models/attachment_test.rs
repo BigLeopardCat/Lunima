@@ -284,6 +284,7 @@ fn attachments_reach_the_model_and_stay_with_their_conversation() -> Result<()> 
                 coordinated,
                 peer: Vec::new(),
                 memory_topic: Vec::new(),
+                session_memory_topic: Vec::new(),
                 allow_follow_up: false,
                 text: text.into(),
                 attachment_ids,

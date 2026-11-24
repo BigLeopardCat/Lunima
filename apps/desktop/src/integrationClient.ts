@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Provider = 'qq' | 'gmail'
-export type SettingsTab = Provider | 'models' | 'collaboration' | 'diagnostics'
+export type SettingsTab = Provider | 'models' | 'memory' | 'collaboration' | 'diagnostics' | 'about'
 export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }

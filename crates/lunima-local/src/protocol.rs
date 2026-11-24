@@ -1,7 +1,7 @@
 //! Authenticated loopback protocol shared by the CLI and desktop host.
 use crate::sample;
 use clap::{Args, Subcommand, ValueEnum};
-use lunima_core::{Grant, Result};
+use lunima_core::{Grant, MemoryScope, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -108,6 +108,10 @@ pub enum ClientCommand {
         #[arg(long)]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         memory_topic: Vec<String>,
+        /// Recall a topic private to this conversation.
+        #[arg(long)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        session_memory_topic: Vec<String>,
         text: String,
     },
     /// Save or correct a user-confirmed preference with its source message.
@@ -125,6 +129,9 @@ pub enum ClientCommand {
     Memories {
         task: String,
         topic: String,
+        #[arg(long, default_value = "subject", value_parser = parse_memory_scope)]
+        #[serde(default)]
+        scope: MemoryScope,
         #[arg(long)]
         after: Option<String>,
     },
@@ -289,6 +296,9 @@ fn parse_steering(mode: &str) -> std::result::Result<lunima_core::SteeringMode, 
 #[derive(Args, Serialize, Deserialize)]
 pub struct MemoryTarget {
     pub task: String,
+    #[arg(long, default_value = "subject", value_parser = parse_memory_scope)]
+    #[serde(default)]
+    pub scope: MemoryScope,
     #[arg(long)]
     pub topic: String,
     #[arg(long)]
@@ -297,6 +307,14 @@ pub struct MemoryTarget {
     pub revision: i64,
     #[arg(long)]
     pub command_id: String,
+}
+
+fn parse_memory_scope(value: &str) -> std::result::Result<MemoryScope, String> {
+    match value {
+        "subject" => Ok(MemoryScope::Subject),
+        "conversation" => Ok(MemoryScope::Conversation),
+        _ => Err("expected subject or conversation".into()),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -323,6 +341,8 @@ pub struct Endpoint {
     pub supports_attachments: bool,
     #[serde(default)]
     pub supports_memory: bool,
+    #[serde(default)]
+    pub supports_scoped_memory: bool,
     #[serde(default)]
     pub supports_steering: bool,
 }
@@ -381,6 +401,21 @@ pub fn call(root: &Path, command: ClientCommand) -> Result<serde_json::Value> {
 }
 
 fn call_endpoint(endpoint: Endpoint, command: ClientCommand) -> Result<serde_json::Value> {
+    if !endpoint.supports_scoped_memory
+        && match &command {
+            ClientCommand::Chat {
+                session_memory_topic,
+                ..
+            } => !session_memory_topic.is_empty(),
+            ClientCommand::Remember { target, .. } | ClientCommand::Forget { target } => {
+                target.scope == MemoryScope::Conversation
+            }
+            ClientCommand::Memories { scope, .. } => *scope == MemoryScope::Conversation,
+            _ => false,
+        }
+    {
+        return Err("当前执行器不支持会话私有记忆。请重启新版 Lunima 后重试。".into());
+    }
     if matches!(&command, ClientCommand::TaskStatus { .. }) && !endpoint.supports_task_status {
         return Err("请重启新版 Lunima 后台执行器，再查询本轮进度。".into());
     }
@@ -440,6 +475,29 @@ mod tests {
                 .to_string()
                 .contains("重启")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn older_executor_cannot_widen_conversation_memory_scope() -> Result<()> {
+        use serde_json::json;
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join("endpoint.json"),
+            br#"{"address":"unused","token":"test","supports_memory":true}"#,
+        )?;
+        let target = json!({"task":"task","topic":"prefs","key":"unit","scope":"conversation",
+            "revision":0,"command_id":"private-change"});
+        for command in [
+            json!({"Chat":{"conversation":"room","profile":"p","model":"m","text":"hello",
+                "command_id":"chat","session_memory_topic":["prefs"]}}),
+            json!({"Memories":{"task":"task","topic":"prefs","scope":"conversation"}}),
+            json!({"Remember":{"target":target,"value":"km"}}),
+            json!({"Forget":{"target":target}}),
+        ] {
+            let error = call(root.path(), serde_json::from_value(command)?).unwrap_err();
+            assert!(error.to_string().contains("不支持会话私有记忆"));
+        }
         Ok(())
     }
 

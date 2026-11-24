@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, Cpu, Mail, MessagesSquare, Search, Users, X } from 'lucide-react'
+import { Activity, Bookmark, Cpu, Info, Mail, MessagesSquare, Search, Users, X } from 'lucide-react'
+import MemorySettings, { type MemorySource } from './MemorySettings'
+import AboutSettings from './AboutSettings'
 import DiagnosticSettings from './DiagnosticSettings'
 import { integrate, type Connections, type MailAccess, type MailDraft, type MailPreview, type MailRow, type SettingsTab } from './integrationClient'
 import ModelSettings from './ModelSettings'
@@ -13,16 +15,19 @@ const emptyMail: MailDraft = { to: '', subject: '', body: '' }
 const initialAccess: MailAccess = { mailbox: 'read', send: false }
 const categories = [
   { id: 'models', name: '模型服务', short: '模型', group: '对话', keywords: 'API Key 凭据 自定义', icon: Cpu },
+  { id: 'memory', name: '记忆', short: '记忆', group: '对话', keywords: '偏好 会话 记住 忘记', icon: Bookmark },
   { id: 'collaboration', name: '本轮协作', short: '协作', group: '对话', keywords: '权限 委派 对话 授权 后续 跟进', icon: Users },
   { id: 'qq', name: 'QQ 机器人', short: 'QQ', group: '集成', keywords: '腾讯 AppID AppSecret 插件 事件 订阅 权限 口吻 主动 通知', icon: MessagesSquare },
   { id: 'gmail', name: 'Gmail', short: 'Gmail', group: '集成', keywords: 'Google 邮箱 邮件 OAuth', icon: Mail },
   { id: 'diagnostics', name: '诊断日志', short: '日志', group: '应用', keywords: '问题排查 工具 关联编号 回执 级别 diagnostic log', icon: Activity },
+  { id: 'about', name: '关于 Lunima', short: '关于', group: '应用', keywords: '版本 更新 Core Desktop About', icon: Info },
 ] as const
 
-export default function ConnectionSettings({ close, initialTab, initialDiagnosticOperation, changed, collaboration, setCollaboration, canCollaborate, conversationName, peerRooms }: {
+export default function ConnectionSettings({ close, initialTab, initialDiagnosticOperation, changed, collaboration, setCollaboration, canCollaborate, conversationName, peerRooms, memorySource }: {
   close: () => void; initialTab: SettingsTab; initialDiagnosticOperation?: string; changed: (value: Connections) => void
   collaboration?: Collaboration; setCollaboration: (value: Collaboration | undefined) => void
   canCollaborate: boolean; conversationName: string; peerRooms: Summary[]
+  memorySource?: MemorySource
 }) {
   const working = useRef(false)
   const pending = useRef(false)
@@ -104,6 +109,7 @@ export default function ConnectionSettings({ close, initialTab, initialDiagnosti
         <section hidden={tab !== 'models'} aria-label="模型服务设置">
           {state ? <ModelSettings profiles={state.models} apply={apply} busy={busy} run={run} notify={setNotice}/> : !error && <p role="status">读取配置中…</p>}
         </section>
+        {tab === 'memory' && <section aria-label="记忆设置"><MemorySettings source={memorySource} account={state?.qq?.app_id}/></section>}
         <section hidden={tab !== 'collaboration'} aria-label="本轮协作设置">
           <div className="provider-heading"><h3>本轮协作</h3></div>
           <p className="field-help">{canCollaborate ? `授权仅用于「${conversationName}」中的下一条新消息。` : '先为当前对话选择支持协作的已配置模型。'}</p>
@@ -171,6 +177,7 @@ export default function ConnectionSettings({ close, initialTab, initialDiagnosti
         <section hidden={tab !== 'diagnostics'} aria-label="诊断日志设置">
           <DiagnosticSettings active={tab === 'diagnostics'} initialOperation={initialDiagnosticOperation}/>
         </section>
+        {tab === 'about' && <section aria-label="关于 Lunima"><AboutSettings/></section>}
         {busy && pending.current && <button className="stop-connection" onClick={stop}>停止等待</button>}
         {(error || notice) && <p className={'connection-feedback' + (tab === 'qq' ? ' qq-feedback' : '')} role={error ? 'alert' : 'status'}>{error || notice}</p>}
         {tab === 'gmail' && gmail && <button className="disconnect" disabled={busy} onClick={disconnect}>移除本机连接</button>}

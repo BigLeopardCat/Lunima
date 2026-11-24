@@ -105,6 +105,69 @@ fn requested_qq_feedback_uses_only_recent_consented_private_evidence_once() -> R
 }
 
 #[test]
+fn only_current_account_preferences_reach_its_private_owner_assessment() -> Result<()> {
+    struct Assessor(Option<&'static str>);
+    impl chat::ChatProvider for Assessor {
+        fn complete(&self, _: &chat::Selection, messages: &[chat::Message]) -> Result<String> {
+            let payload: serde_json::Value = serde_json::from_str(&messages[1].content)?;
+            assert_eq!(
+                payload.get("owner_preferences").cloned(),
+                self.0.map(|v| json!([v]))
+            );
+            Ok(r#"{"notify":false}"#.into())
+        }
+    }
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let vault = Vault::open(root)?;
+    let store = Store::open(root)?;
+    let mut cfg = config();
+    bind_model(&vault, &mut cfg)?;
+    cfg.notify_owner = true;
+    cfg.owner_epoch = Uuid::new_v4();
+    vault.save(CONFIG, &cfg)?;
+    let mut kernel = Kernel::open(&root.join("state.sqlite"))?;
+    let ctx = chat::context(&Uuid::new_v4().to_string())?;
+    let source = kernel.submit_in_context(&ctx, "owner-source", "save a preference", &[])?;
+    let mut save = |topic: &str, expected_revision, value: Option<&str>| -> Result<_> {
+        kernel.change_memory(
+            &ctx,
+            &Uuid::new_v4().to_string(),
+            &lunima_core::MemoryChange {
+                source_task: source.clone(),
+                topic: topic.into(),
+                key: "preferred".into(),
+                expected_revision,
+                value: value.map(str::to_owned),
+            },
+        )
+    };
+    let topic = format!("qq.operator.{}", cfg.app_id);
+    save("qq.operator.other-bot", 0, Some("other account"))?;
+    save("desktop.preferences", 0, Some("owner desktop only"))?;
+    for (i, value) in [Some("settings issues"), Some("installation issues"), None]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(save(&topic, i as i64, value)?, i as i64 + 1);
+        accept(
+            root,
+            &vault,
+            &store,
+            cfg.epoch,
+            &event(
+                "C2C_MESSAGE_CREATE",
+                &format!("incoming-{i}"),
+                "test report",
+            ),
+        )?;
+        assert!(findings::step(root, &store, &vault, &Assessor(value))?);
+        while findings::step(root, &store, &vault, &Assessor(value))? {}
+    }
+    Ok(())
+}
+
+#[test]
 fn settings_reports_only_the_latest_authorized_owner_assessment() -> Result<()> {
     struct Assessor(Option<&'static str>);
     impl chat::ChatProvider for Assessor {

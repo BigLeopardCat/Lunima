@@ -7,8 +7,8 @@ mod limits;
 
 use lunima_core::{
     Action, Control, Database, Decision, Finding, FollowUp, FollowUpState, Grant, Host, Kernel,
-    MemoryChange, Model, PlanStep, Result, Snapshot, StepEvidence, TaskContext, TaskPlan,
-    WaitReason,
+    MemoryChange, MemoryScope, Model, PlanStep, Result, Snapshot, StepEvidence, TaskContext,
+    TaskPlan, WaitReason,
 };
 use std::sync::{Arc, Barrier};
 
@@ -122,12 +122,76 @@ fn memory(db: &Database, ctx: &TaskContext) -> Result<()> {
     };
     assert_eq!(k.change_memory(ctx, "first", &change)?, 1);
     assert_eq!(k.change_memory(ctx, "first", &change)?, 1);
+    let private = MemoryChange {
+        value: Some("only this conversation".into()),
+        ..change.clone()
+    };
+    let scope = MemoryScope::Conversation;
+    // Reusing the same command ID and topic/key in two scopes creates independent entries.
+    assert_eq!(k.change_memory_scoped(ctx, scope, "first", &private)?, 1);
     let other = TaskContext {
         conversation: "next day".into(),
         ..ctx.clone()
     };
     let scoped = Grant::memory_topic("jobs")?;
     let mut k = Kernel::session(db)?;
+    let local = Grant::conversation_memory_topic("jobs")?;
+    for (context, mut grants, values) in [
+        (ctx, vec![local.clone()], vec!["only this conversation"]),
+        (ctx, vec![scoped.clone()], vec!["Asia"]),
+        (
+            ctx,
+            vec![local.clone(), scoped.clone()],
+            vec!["Asia", "only this conversation"],
+        ),
+        (&other, vec![local.clone()], vec![]),
+        (&other, vec![local, scoped.clone()], vec!["Asia"]),
+    ] {
+        grants.push(read());
+        let task = k.submit_in_context(
+            context,
+            &uuid::Uuid::new_v4().to_string(),
+            "recall",
+            &grants,
+        )?;
+        let snapshot = k.snapshot_in_context(context, &task)?;
+        let mut visible: Vec<_> = snapshot.memories.iter().map(|m| m.value.as_str()).collect();
+        visible.sort();
+        assert_eq!(visible, values);
+        for item in snapshot.memories {
+            assert_eq!(item.source_task, source);
+            assert_eq!(item.source_conversation, ctx.conversation);
+            assert_eq!(item.scope == scope, item.value == "only this conversation");
+        }
+    }
+    assert!(
+        k.change_memory_scoped(&other, scope, "forged", &private)
+            .is_err()
+    );
+    assert!(
+        k.memories_in_topic_scoped(&other, scope, "jobs", None, 10)?
+            .is_empty()
+    );
+    let remove = MemoryChange {
+        value: None,
+        expected_revision: 1,
+        ..private.clone()
+    };
+    assert_eq!(
+        k.change_memory_scoped(ctx, scope, "forget-local", &remove)?,
+        2
+    );
+    assert_eq!(k.change_memory_scoped(ctx, scope, "first", &private)?, 1);
+    assert!(
+        k.change_memory_scoped(ctx, scope, "stale", &private)
+            .is_err()
+    );
+    assert_eq!(k.memory_revision_scoped(ctx, scope, "jobs", "timezone")?, 2);
+    assert_eq!(
+        k.memory_revision_scoped(&other, scope, "jobs", "timezone")?,
+        0
+    );
+    assert_eq!(k.memory_revision(ctx, "jobs", "timezone")?, 1);
     let first = k.submit_in_context(
         &other,
         "first recall",
@@ -208,25 +272,32 @@ fn memory(db: &Database, ctx: &TaskContext) -> Result<()> {
         k.snapshot(&forgotten)?.artifact.as_deref(),
         Some("no preference")
     );
-    let barrier = Arc::new(Barrier::new(2));
-    let results = std::thread::scope(|s| {
-        [("east", "East"), ("west", "West")]
-            .map(|(key, value)| {
-                let gate = barrier.clone();
-                let ctx = other.clone();
-                let mut edit = forget.clone();
-                edit.expected_revision = 3;
-                edit.value = Some(value.into());
-                s.spawn(move || {
-                    let mut writer = Kernel::session(db).unwrap();
-                    gate.wait();
-                    writer.change_memory(&ctx, key, &edit)
+    for (scope, context, deleted, revision) in [
+        (MemoryScope::Subject, &other, &forget, 3),
+        (MemoryScope::Conversation, ctx, &remove, 2),
+    ] {
+        let barrier = Arc::new(Barrier::new(2));
+        let results = std::thread::scope(|s| {
+            [("east", "East"), ("west", "West")]
+                .map(|(key, value)| {
+                    let gate = barrier.clone();
+                    let mut edit = deleted.clone();
+                    edit.expected_revision = revision;
+                    edit.value = Some(value.into());
+                    s.spawn(move || {
+                        let mut writer = Kernel::session(db).unwrap();
+                        gate.wait();
+                        writer.change_memory_scoped(context, scope, key, &edit)
+                    })
                 })
-            })
-            .map(|thread| thread.join().unwrap())
-    });
-    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-    assert_eq!(k.memory_revision(ctx, "jobs", "timezone")?, 4);
+                .map(|thread| thread.join().unwrap())
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            k.memory_revision_scoped(context, scope, "jobs", "timezone")?,
+            revision + 1
+        );
+    }
     Ok(())
 }
 

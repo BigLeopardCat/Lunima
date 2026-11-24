@@ -7,6 +7,7 @@ Pass a `ContextPolicy` to `Runtime` to assemble evidence for each Python model c
 | Task grant | Evidence and scope |
 | --- | --- |
 | `Grant("memory.recall", topic)` | Current Core memory for this tenant, subject, agent and exact topic, including the source task and conversation. |
+| `Grant.memory_topic(topic, scope="conversation")` | Facts belonging to this tenant, subject, agent and current conversation. The authenticated context determines the conversation ID. |
 | `Grant("context.retrieve", collection)` | Passages returned by the host retriever for this tenant, subject, agent and exact collection. |
 | `Grant("context.history", ctx.conversation)` | Previous visible goals and artifacts of this conversation, with task IDs and goal versions. The current turn is excluded. |
 
@@ -28,6 +29,8 @@ The retriever may be synchronous or asynchronous. It receives a `RetrievalReques
 The policy adds memory first, then ranked passages, then recent conversation history. The byte limit covers the compact UTF-8 JSON evidence array, including metadata and delimiters. Whole items that exceed the remaining budget are skipped. The host sets the provider's token limit separately for instructions, tools, current task state and evidence. A context policy replaces the legacy raw memory list only in the model callback. The host can still inspect the original durable task snapshot.
 
 ## Correct and forget
+
+Use the same `scope="conversation"` argument on `change_memory`, `memory_revision`, and `memories` when a fact belongs to one chat. The default scope is `"subject"`, which preserves existing records and command receipts. Each scope tracks its own revisions for the same topic and key.
 
 Use `Runtime.change_memory(ctx, source_task=..., topic=..., key=..., expected_revision=..., value=...)` to correct a confirmed memory. Set `value=None` to forget it. The next model decision reads the current Core revision. The document index contains only documents explicitly ingested by the host. Forgetting a memory leaves its revision marker in Core so an older write cannot restore it. Historical conversation records have a separate grant and retention policy. An already submitted model request uses the snapshot it received.
 

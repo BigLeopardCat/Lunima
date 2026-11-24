@@ -1,6 +1,6 @@
 use lunima_core::{
     AgentRoute, ApprovalRule, Control, ExecutionLimits, Finding, FollowUp, Grant, Kernel,
-    MemoryChange, Observation, Result, Scheduler, TaskContext, TaskOptions,
+    MemoryChange, MemoryScope, Observation, Result, Scheduler, TaskContext, TaskOptions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,14 +63,20 @@ pub enum Command {
         text: String,
     },
     Memory {
+        #[serde(default)]
+        scope: MemoryScope,
         command: String,
         change: MemoryChange,
     },
     MemoryRevision {
+        #[serde(default)]
+        scope: MemoryScope,
         topic: String,
         key: String,
     },
     Memories {
+        #[serde(default)]
+        scope: MemoryScope,
         topic: String,
         after: Option<String>,
         limit: i64,
@@ -194,13 +200,20 @@ pub fn run(
             }
             json!(accepted)
         }
-        Command::Memory { command, change } => json!(k.change_memory(ctx, &command, &change)?),
-        Command::MemoryRevision { topic, key } => json!(k.memory_revision(ctx, &topic, &key)?),
+        Command::Memory {
+            scope,
+            command,
+            change,
+        } => json!(k.change_memory_scoped(ctx, scope, &command, &change)?),
+        Command::MemoryRevision { scope, topic, key } => {
+            json!(k.memory_revision_scoped(ctx, scope, &topic, &key)?)
+        }
         Command::Memories {
+            scope,
             topic,
             after,
             limit,
-        } => json!(k.memories_in_topic(ctx, &topic, after.as_deref(), limit)?),
+        } => json!(k.memories_in_topic_scoped(ctx, scope, &topic, after.as_deref(), limit)?),
         Command::Schedule {
             occurrence,
             background,

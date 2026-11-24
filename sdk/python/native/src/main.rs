@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-const PROTOCOL: u32 = 3;
+const PROTOCOL: u32 = 4;
 
 #[derive(Deserialize)]
 struct Config {

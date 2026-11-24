@@ -1,6 +1,9 @@
 //! Contracts for embedding Lunima in a host.
 //! Enable `sqlite` or `postgres-store` to run a persistent kernel and scheduler.
 
+/// Version of the Core crate compiled into this process.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 #[cfg(any(feature = "sqlite", feature = "postgres-store"))]
 mod kernel;
 #[cfg(any(feature = "sqlite", feature = "postgres-store"))]
@@ -14,7 +17,7 @@ mod tool_contract;
 pub use tool_contract::CompiledTool;
 pub use tool_contract::{FieldIssue, GrantedTool, ToolDefinition, ToolEffect, ToolFeedback};
 mod memory;
-pub use memory::{MemoryChange, MemoryEntry};
+pub use memory::{MemoryChange, MemoryEntry, MemoryScope};
 mod initiative;
 pub use initiative::{ContactPolicy, ContactReceipt, Interest, InterestState, QuietHours};
 

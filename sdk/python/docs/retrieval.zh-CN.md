@@ -7,6 +7,7 @@ Python 宿主可以向 `Runtime` 传入 `ContextPolicy`，在每次调用模型�
 | 任务授权 | 证据及范围 |
 | --- | --- |
 | `Grant("memory.recall", topic)` | 当前租户、用户和智能体在指定主题下的最新 Core 记忆，包含来源任务与对话。 |
+| `Grant.memory_topic(topic, scope="conversation")` | 当前租户、用户、智能体及当前对话中保存的指定主题。 |
 | `Grant("context.retrieve", collection)` | 检索器从当前租户、用户、智能体和指定集合返回的文档片段。 |
 | `Grant("context.history", ctx.conversation)` | 当前对话以前可见的目标和交付内容，附任务编号和目标版本。当前轮次不会重复进入证据。 |
 
@@ -28,6 +29,27 @@ async with Runtime(
 组装顺序为记忆、排序后的文档片段、最近对话。字节预算覆盖紧凑 UTF-8 JSON 证据数组，包括元数据和分隔符。超出剩余预算的条目会整项跳过。宿主另行计算模型供应商对指令、工具、任务状态和证据的 token 上限。开启上下文策略后，每次模型回调使用预算内的记忆，宿主仍可读取原始持久化任务快照。
 
 ## 纠错与遗忘
+
+用户说「只在这场对话记住」时，宿主写入 `scope="conversation"`，读取、更新、遗忘和授权时都选择同一范围。用户明确要求在后续对话使用某项偏好时，宿主可写入 `scope="subject"`，并在需要使用该主题的任务上授予 `Grant.memory_topic(topic)`。相同的主题和键在两个范围内可以同时存在，分别维护修订号和命令回执。对话编号取自宿主已认证的 `ctx`。每项事实都保留来源任务、来源对话和当前修订。
+
+```python
+await rt.change_memory(
+    ctx,
+    scope="conversation",
+    source_task=source.id,
+    topic="writing",
+    key="tone",
+    value="这份稿件使用正式语气",
+    expected_revision=0,
+    command_id="confirm-tone",
+)
+task = await rt.submit(
+    ctx, "修改这份稿件", grants=[Grant.memory_topic("writing", scope="conversation")]
+)
+entries = await rt.memories(ctx, "writing", scope="conversation")
+```
+
+从旧版数据库升级后，已有的显式偏好继续归入 `subject`，原调用可按原命令 ID 重放。新建对话时，宿主可以只授予会话范围内的主题。跨对话授权只会提供用户保存的事实及出处。
 
 用 `Runtime.change_memory(ctx, source_task=..., topic=..., key=..., expected_revision=..., value=...)` 纠正已确认的记忆。将 `value` 设为 `None` 即可遗忘。下一次模型决策会从 Core 读取当前修订。文档索引只接收宿主显式写入的文档。遗忘后 Core 保留修订标记，阻止迟到的旧写入恢复该记忆。历史对话单独授权，保留周期由宿主控制。已提交给模型的请求使用提交时的快照。
 

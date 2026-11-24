@@ -6,16 +6,18 @@ Lunima 是可嵌入的异步 Agent 运行时。开发者提供模型和工具，
 
 ## 安装
 
-支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.3.2.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
+支持 Python 3.11 及以上版本。拿到与平台匹配的 wheel 后，在项目虚拟环境中用 `python -m pip install <wheel 文件路径>` 安装。wheel 内含执行程序。也可以从独立的 `lunima-0.4.0.tar.gz` 安装，pip 会通过 Maturin 在本机编译，源码包内含对应版本的 Core。
 
 部署时在最终发布路径创建虚拟环境，并在该目录安装 wheel。安装器生成的启动脚本可能保存该环境中 Python 解释器的绝对路径。切换发布目录时，先在新目录创建环境、重新安装，再切换服务。任务数据库和宿主回执流水继续使用原持久化位置。
+
+升级到 0.4.0 时，请一并更新 wheel 中的 Python 包和原生执行程序。两者启动时会核对私有协议版本，避免旧进程忽略新请求的会话范围。既有数据库中的已确认偏好仍可通过原接口和命令编号读取或重放。
 
 在仓库根目录构建发行物的命令如下。需要 Rust 1.92+ 和 C 编译工具。Linux 源码构建还需要 OpenSSL 开发文件和 pkg-config。产物写入 `target/python-dist`。
 
 ```console
 python -m pip install build
 python -m build --outdir target/python-dist sdk/python
-python -m pip install --no-index --find-links target/python-dist lunima==0.3.2
+python -m pip install --no-index --find-links target/python-dist lunima==0.4.0
 ```
 
 ## 第一个运行时
@@ -77,6 +79,12 @@ asyncio.run(main())
 | 用户回复、交付批准、释放暂停点 | `Task.reply`、`Task.decide`、`Task.release` |
 | 恢复对话和订阅任务事件 | `Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
 | 调整计划、委派、按主题记忆、安排跟进 | `Decision.plan`、`Decision.delegate`、`Runtime.change_memory`、`Runtime.schedule` |
+
+宿主用 `scope="conversation"` 保存只在本次对话使用的事实，用 `scope="subject"` 保存用户明确希望跨对话使用的偏好。读取时为任务授予相应的话题。安装 wheel 后，从仓库根目录运行下列命令，终端会显示两种范围的授权、来源、纠正和遗忘测试结果。[带来源的上下文与文档检索](docs/retrieval.zh-CN.md)
+
+```console
+python -I -m unittest discover -s sdk/python/tests -p test_retrieval.py -k memory -v
+```
 
 每个数据库对应一个运行时所有者，宿主在应用生命周期内打开它，供多个请求共用。用 `postgres=dsn` 选择 PostgreSQL，用 `sqlite=path` 选择文件数据库。身份认证、接入渠道、工具凭据和业务策略属于宿主。[公共 API 与生命周期](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/api.zh-CN.md) · [编写和分发扩展](https://github.com/BigLeopardCat/Lunima/blob/main/sdk/python/docs/extensions.zh-CN.md)
 

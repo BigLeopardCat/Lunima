@@ -98,6 +98,58 @@ class ContextContracts(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Conflict):
                 await rt.change_memory(ctx, **fields, expected_revision=1, value="obsolete")
 
+    async def test_private_memory_scope_recall_and_erasure(self):
+        ctx = self.ctx
+        other = replace(ctx, conversation="other")
+        local = Grant.memory_topic("preferences", scope="conversation")
+        shared = Grant.memory_topic("preferences")
+        async with self.runtime(ContextPolicy()) as rt:
+            source, _ = await self.turn(rt, ctx, "confirm local and shared facts")
+            fields = dict(source_task=source, topic="preferences", key="tone", command_id="keep")
+            await rt.change_memory(ctx, **fields, expected_revision=0, value="shared")
+            await rt.change_memory(
+                ctx, **fields, scope="conversation", expected_revision=0, value="private"
+            )
+        async with self.runtime(ContextPolicy()) as rt:
+            _, items = await self.turn(rt, ctx, "read both scopes", local, shared)
+            self.assertCountEqual(
+                [(i.get("scope", "subject"), i["text"], i["source"]) for i in items],
+                [("conversation", "private", source), ("subject", "shared", source)],
+            )
+            self.assertEqual(
+                [i["text"] for i in (await self.turn(rt, ctx, "local", local))[1]], ["private"]
+            )
+            self.assertEqual(
+                [i["text"] for i in (await self.turn(rt, ctx, "shared", shared))[1]], ["shared"]
+            )
+            self.assertEqual((await self.turn(rt, other, "other private", local))[1], [])
+            for name in ("conversation", "tenant", "subject", "agent"):
+                foreign = replace(ctx, **{name: str(uuid4())})
+                self.assertEqual(
+                    await rt.memories(foreign, "preferences", scope="conversation"), []
+                )
+            self.assertEqual(
+                await rt.change_memory(
+                    ctx,
+                    **{**fields, "command_id": "forget"},
+                    scope="conversation",
+                    expected_revision=1,
+                    value=None,
+                ),
+                2,
+            )
+            self.assertEqual(
+                await rt.change_memory(
+                    ctx, **fields, scope="conversation", expected_revision=0, value="private"
+                ),
+                1,
+            )
+            self.assertEqual(await rt.memories(ctx, "preferences", scope="conversation"), [])
+            self.assertEqual(
+                await rt.memory_revision(ctx, "preferences", "tone", scope="conversation"), 2
+            )
+            self.assertEqual(await rt.memory_revision(other, "preferences", "tone"), 1)
+
     async def test_retriever_scope_citations_budget_and_history(self):
         ctx = self.ctx
         calls = []

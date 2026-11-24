@@ -46,6 +46,17 @@ impl Conversations {
         )?)
     }
 
+    pub(super) fn require_editable_room(&self, room: &str) -> Result<()> {
+        let read_only = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM desktop_rooms WHERE room=?1 AND scoped=1 AND (archived=1 OR deleted=1))",
+            [room], |row| row.get::<_, bool>(0),
+        )?;
+        if read_only {
+            return Err("请先打开一个可编辑的对话。".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn watch(&self, scheduler: &Scheduler, after: Option<i64>) -> Result<i64> {
         let start = std::time::Instant::now();
         loop {

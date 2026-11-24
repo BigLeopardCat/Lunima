@@ -2,6 +2,7 @@
 
 mod integrations;
 mod notifications;
+mod release_info;
 mod source_folders;
 
 use clap::Parser;
@@ -108,6 +109,7 @@ async fn connect(desktop: tauri::State<'_, Desktop>) -> std::result::Result<Valu
             "supports_attachments": endpoint.api_models_only && endpoint.supports_attachments,
             "supports_steering": endpoint.api_models_only && endpoint.supports_steering,
             "supports_task_status": endpoint.api_models_only && endpoint.supports_task_status,
+            "supports_scoped_memory": endpoint.api_models_only && endpoint.supports_scoped_memory,
             "supports_conversation_management": endpoint.api_models_only && endpoint.supports_conversation_management,
         }))
     })
@@ -306,6 +308,7 @@ fn run() -> Result<()> {
         .invoke_handler(tauri::generate_handler![
             connect,
             diagnostics,
+            release_info::desktop_release_info,
             request,
             stage_chat_attachment,
             source_folders::open_source_folder,

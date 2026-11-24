@@ -357,6 +357,16 @@ fn whole_conversation_flags_and_erasure_survive_restart() -> Result<()> {
         root,
         json!({"Remember":{"target":{"task":first,"topic":"writing","key":"tone","revision":0,"command_id":"keep-tone"},"value":"concise"}}),
     )?;
+    for (task, room) in [(&first, &left), (&sibling, &right)] {
+        call(
+            root,
+            json!({"Remember":{
+                "target":{"task":task,"scope":"conversation","topic":"writing","key":"tone",
+                          "revision":0,"command_id":"session-tone"},
+                "value":room,
+            }}),
+        )?;
+    }
     let private =
         chat::stage_attachment_bytes(root, &left, "private.txt", b"private staged excerpt")?;
     let keep = chat::stage_attachment_bytes(root, &right, "keep.txt", b"still available")?;
@@ -452,6 +462,29 @@ fn whole_conversation_flags_and_erasure_survive_restart() -> Result<()> {
         json!({"room":left,"pinned":false,"archived":false,"deleted":true})
     );
     assert_eq!(manage(root, &first, "delete")?, erased);
+    for (room, expected) in [(&left, 0), (&right, 1)] {
+        assert_eq!(
+            kernel.memory_revision_scoped(
+                &chat::context(room)?,
+                lunima_core::MemoryScope::Conversation,
+                "writing",
+                "tone",
+            )?,
+            expected
+        );
+        assert_eq!(
+            counts(
+                &db,
+                "SELECT count(*) FROM memory_receipts WHERE command='session-tone' AND json_extract(entry,'$[1].conversation')=?1",
+                room
+            )?,
+            expected
+        );
+    }
+    assert_eq!(
+        kernel.memory_revision(&chat::context(&right)?, "writing", "tone")?,
+        1
+    );
     let state = refresh(root)?;
     assert!(state["cursor"].as_i64().unwrap() > cursor);
     assert_eq!(state["tasks"].as_array().unwrap().len(), 1);

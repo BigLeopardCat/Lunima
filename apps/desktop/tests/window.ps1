@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][int]$ProcessId, [switch]$Restore, [switch]$CancelFilePicker, [string]$PickFolder, [int]$X, [int]$Y)
+param([Parameter(Mandatory)][int]$ProcessId, [switch]$Restore, [switch]$Bounds, [switch]$CancelFilePicker, [string]$PickFolder, [int]$X, [int]$Y)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System;
@@ -72,6 +72,12 @@ public static class LunimaWindowTest {
     [DllImport("user32")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    public static int[] Bounds(IntPtr window) {
+        SetThreadDpiAwarenessContext(new IntPtr(-4));
+        Rect rect;
+        if (!GetWindowRect(window, out rect)) throw new Exception("Could not read the native window bounds.");
+        return new[] { rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top };
+    }
     public static void Restore(IntPtr window) {
         for (int i = 0; i < 40 && !IsIconic(window); i++) Thread.Sleep(25);
         if (!IsIconic(window)) throw new Exception("OS did not minimize the test window, HWND " + window);
@@ -121,4 +127,5 @@ $testWindow = [LunimaWindowTest]::Find($ProcessId)
 if ($CancelFilePicker) { [LunimaWindowTest]::UsePicker($testWindow, $null) }
 elseif ($PickFolder) { [LunimaWindowTest]::UsePicker($testWindow, $PickFolder) }
 elseif ($Restore) { [LunimaWindowTest]::Restore($testWindow) }
+elseif ($Bounds) { ConvertTo-Json -InputObject ([LunimaWindowTest]::Bounds($testWindow)) -Compress }
 else { [LunimaWindowTest]::Drag($testWindow, $X, $Y) }

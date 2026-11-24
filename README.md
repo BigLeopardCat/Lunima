@@ -29,7 +29,7 @@ Products choose the topics an agent may follow and the tone of a notification. R
 
 ## Embed Core in a web backend
 
-Core 0.4.2 and Python SDK 0.3.2 support structured tool contracts, deadlines within a task, execution limits and cited retrieval. A host that has already received an authorized event can submit the observation and an optional finding. Core applies the contact policy and records the decision and inbox entry together. With the candidate wheel installed, run `python -I -m unittest discover -s sdk/python/tests -p test_initiative.py -v` from the repository root for per-case results. [Contact and replay contract](sdk/python/docs/initiative.md) · [Host acceptance](docs/host-validation.md) · [Cited retrieval](sdk/python/docs/retrieval.md)
+Core 0.5.0 and Python SDK 0.4.0 support structured tool contracts, deadlines within a task, execution limits and cited retrieval. A host that has already received an authorized event can submit the observation and an optional finding. Core applies the contact policy and records the decision and inbox entry together. With the candidate wheel installed, run `python -I -m unittest discover -s sdk/python/tests -p test_initiative.py -v` from the repository root for per-case results. [Contact and replay contract](sdk/python/docs/initiative.md) · [Host acceptance](docs/host-validation.md) · [Cited retrieval](sdk/python/docs/retrieval.md)
 
 To check generic function calling, install the optional Inspect evaluator and download the pinned Berkeley BFCL data wheel. Run `python -X utf8 -I sdk/python/evals/bfcl.py --data-wheel target/bfcl-wheel/bfcl_eval-2026.3.23-py3-none-any.whl` to replay the fixed public cases through the SDK and native runtime. Inspect logs in `target/bfcl-inspect/` show tool proposals, scores and actual dispatches. The default uses recorded test answers. [Dependencies, real-model mode and scoring scope](sdk/python/docs/bfcl.md)
 
@@ -88,9 +88,11 @@ To run from source on Windows, install Rust 1.92 or later, the MSVC C++ build to
 ./scripts/desktop.ps1
 ```
 
-Drag the empty part of the title bar to move the window. Use `Ctrl+K` to search chats by name or task, then click outside the search box, use its close button, or press `Esc` to dismiss it. The title bar has a light/dark switch. The settings gear stays at the bottom of the left activity bar when the chat list is collapsed.
+Drag the empty part of the title bar to move the window. Use `Ctrl+K` to search chats by name or task, then click outside the search box, use its close button, or press `Esc` to dismiss it. The title bar has a light/dark switch. Drag the chat list divider to resize it, or focus the divider and use the arrow keys. The settings gear stays at the bottom of the left activity bar when the chat list is collapsed. Settings uses 86% of each window dimension. About shows the versions built into the app and the availability of its update source.
 
-Open **…** on a chat, or right-click its title, to pin, archive, or delete the entire conversation. Pinned chats appear above recent chats. Open **Archived** (已归档) at the bottom of the list to read or restore a chat. Search also finds archived chats by title. Archiving keeps background work running. Deletion asks for confirmation and removes the chat history and its stored attachments. Finish or stop active tasks before deleting. Workspace files, separately saved memories, and copies already delivered to other chats remain available to their owners.
+Use **Save to memory** (保存为记忆) on one of your messages to keep a fact for the current conversation, share it across your desktop chats, or save an operating preference for the configured QQ account. Edit or forget it in **Settings → Memory** (设置 → 记忆). Run `./scripts/check.ps1 -Desktop` on Windows to exercise the controls in WebView2 and print the results.
+
+Open **…** on a chat, or right-click its title, to pin, archive, or delete the entire conversation. Pinned chats appear above recent chats. Open **Archived** (已归档) at the bottom of the list to read or restore a chat. Search also finds archived chats by title. Archiving keeps background work running. Deletion asks for confirmation and removes the chat history and its stored attachments. Finish or stop active tasks before deleting. Deleting the chat also clears its conversation-scoped memories. Workspace files, subject-scoped preferences, and copies already delivered to other chats remain available to their owners.
 
 ### Configure models and connections
 

@@ -33,6 +33,7 @@ from .contracts import (
     Grant,
     Interest,
     LunimaError,
+    MemoryScope,
     Model,
     ModelRateLimited,
     NotFound,
@@ -49,7 +50,7 @@ from .contracts import (
 from .registry import ToolRegistry
 
 FRAME_LIMIT = 8 * 1024 * 1024
-_PROTOCOL = 3
+_PROTOCOL = 4
 
 
 def _runtime_binary() -> Path:
@@ -442,6 +443,7 @@ class Runtime:
         value: str | None,
         expected_revision: int,
         command_id: str | None = None,
+        scope: MemoryScope = "subject",
     ) -> int:
         change = dict(
             source_task=source_task,
@@ -450,15 +452,27 @@ class Runtime:
             value=value,
             expected_revision=expected_revision,
         )
-        return await self._command("memory", ctx, command=_command_id(command_id), change=change)
+        return await self._command(
+            "memory", ctx, scope=scope, command=_command_id(command_id), change=change
+        )
 
-    async def memory_revision(self, ctx: Context, topic: str, key: str) -> int:
-        return await self._command("memory_revision", ctx, topic=topic, key=key)
+    async def memory_revision(
+        self, ctx: Context, topic: str, key: str, *, scope: MemoryScope = "subject"
+    ) -> int:
+        return await self._command("memory_revision", ctx, scope=scope, topic=topic, key=key)
 
     async def memories(
-        self, ctx: Context, topic: str, *, after: str | None = None, limit: int = 50
+        self,
+        ctx: Context,
+        topic: str,
+        *,
+        after: str | None = None,
+        limit: int = 50,
+        scope: MemoryScope = "subject",
     ) -> list[dict]:
-        return await self._command("memories", ctx, topic=topic, after=after, limit=limit)
+        return await self._command(
+            "memories", ctx, scope=scope, topic=topic, after=after, limit=limit
+        )
 
     async def schedule(
         self,

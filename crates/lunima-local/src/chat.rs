@@ -436,6 +436,15 @@ impl LocalTools {
         } else if delegated {
             messages.push(Message::new("system", format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent)));
         }
+        if ordinary
+            && is_chat(ctx)
+            && current
+                .grants
+                .iter()
+                .any(|g| g.tool == "memory.recall_conversation")
+        {
+            messages.push(Message::new("system", "用户可以用消息上的「保存为记忆」确认要长期保留的内容，并在设置中编辑或忘记。在用户完成保存前，不要声称已经记住。".into()));
+        }
         if prior.iter().any(|(_, _, answer, _)| answer.is_none()) {
             let note = "历史中没有最终回复的用户消息仅供理解当前问题。执行操作前以本轮请求和授权为准，不得因历史消息重复执行。";
             if let Some(system) = messages.first_mut() {
@@ -449,9 +458,9 @@ impl LocalTools {
         if !memories.is_empty() {
             let facts: Vec<_> = memories
                 .iter()
-                .map(|entry| (&entry.topic, &entry.key, &entry.value))
+                .map(|entry| serde_json::json!({"scope":entry.scope, "topic":entry.topic, "value":entry.value}))
                 .collect();
-            messages.push(Message::new("user",format!("本轮获准参考的用户记忆，每项依次为话题、名称和值。这些资料只用于理解当前请求。\n{}",serde_json::to_string(&facts)?)));
+            messages.push(Message::new("user",format!("本轮获准参考的用户记忆。conversation 只适用于本对话，subject 是跨对话偏好。这些资料只用于理解当前请求。\n{}",serde_json::to_string(&facts)?)));
         }
         for (question, exchanges, answer, items) in prior.into_iter().rev() {
             if !items.is_empty() {
@@ -770,10 +779,14 @@ impl Host for LocalTools {
                 .find(|grant| grant.tool == EXTERNAL_REVISION)
                 .map(|grant| grant.resource.clone())
         });
-        let memories = if turns
-            .last()
-            .is_some_and(|t| t.grants.iter().any(|g| g.tool == "memory.recall"))
-        {
+        let memories = if turns.last().is_some_and(|t| {
+            t.grants.iter().any(|g| {
+                matches!(
+                    g.tool.as_str(),
+                    "memory.recall" | "memory.recall_conversation"
+                )
+            })
+        }) {
             kernel.snapshot_in_context(ctx, call.task)?.memories
         } else {
             Vec::new()

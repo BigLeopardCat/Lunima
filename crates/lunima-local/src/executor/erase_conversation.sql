@@ -5,6 +5,16 @@ DELETE FROM interest_checks WHERE event_key IN erasing_events;
 DELETE FROM published_findings WHERE task IN erasing;
 DELETE FROM follow_ups WHERE event_key IN erasing_events;
 
+-- A private memory and its command IDs belong to this room. Subject memory
+-- keeps its provenance even when the source conversation is removed.
+DELETE FROM memory_receipts WHERE json_extract(entry,'$[0]')='conversation_memory'
+    AND (json_extract(entry,'$[1].tenant'),json_extract(entry,'$[1].subject'),
+         json_extract(entry,'$[1].conversation'),json_extract(entry,'$[1].agent'),
+         json_extract(entry,'$[2]'),json_extract(entry,'$[3]'))
+    IN (SELECT tenant,subject,source_conversation,agent,topic,name FROM conversation_memories
+        WHERE source_task IN erasing);
+DELETE FROM conversation_memories WHERE source_task IN erasing;
+
 -- A collaboration reply or a delivery accepted in another conversation belongs to its
 -- recipient as well. Release those copies when both endpoints have been erased.
 -- Revisit only this room and the few remaining provenance rows. Previously erased IDs

@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react'
+import { BookmarkPlus } from 'lucide-react'
 import { chatRoom, labels, modelForTurn, type Snapshot, type Summary, type Turn } from './client'
 import { DeliveryCard, type Actions } from './Conversation'
 import { modelCall, review, waitingReceipts } from './conversationInput'
@@ -15,9 +16,10 @@ interface Props {
   reviewControls?: ReviewControls
   showCall: (task: string, operation: string) => void
   restoreUnsent?: (turn: Turn) => void
+  saveMemory?: (turn: Turn) => void
 }
 
-export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent }: Props) {
+export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent, saveMemory }: Props) {
   return <div className="conversation chat-thread">{turns.map(turn => {
     const current = turn.id === task.id
     const pending = turn.state === 'running' || turn.state === 'accepted'
@@ -50,6 +52,8 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
           {turn.origin === 'agent' && <small>收到协作请求</small>}
           {turn.attachments && turn.attachments.length > 0 && <SentAttachments items={turn.attachments}/>}
           <p className="bubble">{originalGoal}</p>
+          {saveMemory && turn.origin === 'user' && !turn.model_failure && <button type="button" className="save-turn-memory"
+            title="保存为记忆" aria-label="保存为记忆" onClick={() => saveMemory(turn)}><BookmarkPlus size={14}/></button>}
         </div>}
       {turn.earlier_questions_omitted && <p className="reply-status">部分较早的澄清记录未显示。</p>}
       {turn.earlier_statuses_omitted && <p className="reply-status">部分较早的任务状态问答未显示。</p>}

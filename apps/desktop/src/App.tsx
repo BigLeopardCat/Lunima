@@ -9,6 +9,7 @@ import Composer from './Composer'
 import { Conversation, type Actions } from './Conversation'
 import type { DocumentData } from './DocumentView'
 import { useWorkspace } from './useWorkspace'
+import { useConversationSidebar } from './useConversationSidebar'
 import ChatConversation from './ChatConversation'
 import WorkspaceFilesPanel from './WorkspaceFilesPanel'
 import { integrate, type Connections, type ModelProfile, type SettingsTab } from './integrationClient'
@@ -21,6 +22,7 @@ const draftInUse = (draft: Draft) => Boolean(draft.text || draft.attachments.len
 
 export default function App() {
   const work = useWorkspace()
+  const sidebar = useConversationSidebar(work.info?.workspace)
   const task = work.selected
   const originalModel = modelForTurn(task)
   const finding = Boolean(task && work.turns.some(turn => turn.id === task.id && turn.origin === 'finding'))
@@ -31,7 +33,7 @@ export default function App() {
   const approval = task?.state === 'waiting' ? review(task) : undefined
   const [rail, setRail] = useState(() => window.innerWidth >= 720)
   const [searching, setSearching] = useState(false)
-  const [settings, setSettings] = useState<{ tab: SettingsTab; operation?: string } | null>(null)
+  const [settings, setSettings] = useState<{ tab: SettingsTab; operation?: string; memory?: {task: string; text: string} } | null>(null)
   const [activity, setActivity] = useState(false)
   const [profiles, setProfiles] = useState<ModelProfile[]>([])
   const [preferences, setPreferences] = useState<Record<string, string>>({})
@@ -306,6 +308,7 @@ export default function App() {
         }
         return { Chat: { command_id: id, conversation, profile: activeProfile.id, model: modelId, text,
           anchor: room ? task?.id : undefined, coordinated: Boolean(collaboration), peer: collaboration?.peers ?? [], allow_follow_up: collaboration?.followUp ?? false,
+          ...(work.info?.supports_scoped_memory && { memory_topic: ['desktop.preferences'], session_memory_topic: ['desktop.preferences'] }),
           attachment_ids: attachmentIds.length ? attachmentIds : undefined } }
       }, true, result => pendingSends.current.set(result.task, draft))
     }
@@ -361,12 +364,12 @@ export default function App() {
   }
   return <div className="workbench">
     <WindowBar rail={rail} toggleRail={() => setRail(open => !open)} search={() => { if (!busy) setSearching(true) }} error={setNotice}/>
-    <div className={'shell' + (rail ? ' rail-open' : '')}>
+    <div className={'shell' + (rail ? ' rail-open' : '') + (sidebar.resizing ? ' sidebar-resizing' : '')} style={sidebar.style}>
     <nav className="activity-bar" aria-label="活动栏">
       {work.info?.supports_collaboration && <button className="activity-inbox" type="button" aria-label="通知与跟进" title="通知与跟进"
         aria-haspopup="dialog" onClick={()=>setActivity(true)}><Bell size={19}/>{work.inbox.some(n=>!n.read) && <i aria-label="有未读通知"/>}</button>}
       <button type="button" className="settings-entry" title="设置" aria-label="设置" aria-haspopup="dialog"
-        onClick={() => setSettings({ tab: 'models' })}><Settings size={20}/></button>
+        onClick={() => setSettings({ tab: 'models' })}><Settings size={18}/></button>
     </nav>
     {rail && <button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>}
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
@@ -376,6 +379,7 @@ export default function App() {
           disabled={busy} choose={choose} manage={manageConversation}/>
         <footer className="sidebar-footer"><div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
           本地执行器<span>{work.connection}</span></div></footer>
+        <div className="sidebar-resize" {...sidebar.separator}/>
       </aside>
     <main className={!work.id ? 'chat-empty' : undefined}><header className="top"><span className="crumb">对话</span><ChevronRight size={13}/>
       <h1>{roomSummary?.goal ?? (task ? title(task.goal) : work.id ? '读取委托中' : '新对话')}</h1>
@@ -385,6 +389,8 @@ export default function App() {
         approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
         {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall}
+          saveMemory={!readOnly && work.info?.supports_scoped_memory ? turn =>
+            setSettings({ tab: 'memory', memory: { task: turn.id, text: turn.original_goal ?? turn.goal } }) : undefined}
           restoreUnsent={canRestoreDraft && !draftInUse(draft) ? restoreUnsent : undefined}
           reviewControls={approval && !readOnly ? { disabled: busy || updatingReview, submitted: reviewSubmitted, decide: decideReview,
             stop: () => void mutate(key('cancel'), id => ({ Cancel: target(id) })) } : undefined}/> :
@@ -412,6 +418,8 @@ export default function App() {
     </main></div>
     {searching && <ConversationSearch tasks={rooms} index={work.conversations} choose={choose} close={() => setSearching(false)}/>}
     {settings && <Suspense fallback={null}><ConnectionSettings initialTab={settings.tab} initialDiagnosticOperation={settings.operation} changed={next => setProfiles(next.models)} close={() => setSettings(null)}
+      memorySource={settings.memory ?? (!readOnly && work.info?.supports_scoped_memory && task && work.turns.some(t => t.id === task.id && t.origin === 'user')
+        ? { task: task.id } : undefined)}
       collaboration={draft.collaboration} setCollaboration={value => updateDraft(current => ({ ...current, collaboration: value }))}
       canCollaborate={Boolean(work.info?.supports_collaboration && activeProfile)}
       conversationName={roomSummary?.goal ?? (task ? title(task.goal) : '新对话')}

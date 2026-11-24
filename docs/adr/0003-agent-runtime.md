@@ -26,7 +26,7 @@ The scheduler reserves slots by task and goal version. If the host marks model i
 
 ## How memory enters the model context
 
-- The task's working record contains its plan, tool observations and replies. The host assembles recent exchanges from the same conversation. Long-term memory is keyed by tenant, subject, agent, topic and name. Every entry retains its source conversation, source task and revision.
+- The task's working record contains its plan, tool observations and replies. The host assembles recent exchanges from the same conversation. A subject-scoped memory is keyed by tenant, subject, agent, topic and name. Conversation-scoped memory adds the authenticated conversation ID. Each scope has its own grants, revision history and replayable write receipts. Every entry retains its source conversation, source task and revision.
 - When the user explicitly saves, corrects or deletes a memory, the host calls `change_memory`. The write checks the source identity and expected revision. Only one concurrent edit at the same revision succeeds. Retrying the same command returns its original revision. Deletion clears the memory text and retains the revision that prevents a stale write from restoring it. The original chat follows its own history policy.
 - A new task needs a `Grant::memory_topic` to include that topic in the model snapshot. Each read uses the current memory contents. The host can page through entries and their sources. Each model read includes at most 16 authorized memories. Preferences can inform a decision. Accessing a mailbox, sending a message and controlling a device each require their own grants.
 

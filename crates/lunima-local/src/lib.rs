@@ -1,4 +1,8 @@
 //! Local protocol and document-comparison host shared by the CLI and desktop app.
+
+/// Version of the local host crate compiled into this process.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 mod attachment_reader;
 pub mod chat;
 mod chat_attachments;

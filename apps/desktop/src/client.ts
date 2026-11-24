@@ -56,6 +56,7 @@ export interface InboxEvent { cursor:number; task:string; sequence:number; conve
 export interface ScheduledFollowUp { conversation:string; agent:string; source:string; event_id:string; due_at_ms:number; goal:string }
 export interface Workspace {
   workspace: string
+  supports_scoped_memory?: boolean
   executor_notice?: string | null
   supports_chat?: boolean
   supports_collaboration?: boolean
@@ -66,9 +67,17 @@ export interface Workspace {
 }
 export interface Refresh { cursor: number; tasks?: Summary[]; selected?: Snapshot | null; turns?: Turn[]; inbox?:InboxEvent[]; conversations?: ConversationIndex }
 type Target = { task: string; version: number; command_id: string }
+export type MemoryScope = 'subject' | 'conversation'
+export interface MemoryEntry {
+  key: string; value: string; revision: number; source_task: string; source_conversation: string
+}
+type MemoryTarget = { task: string; topic: string; scope: MemoryScope; key: string; revision: number; command_id: string }
 export type Command =
+  | { Memories: { task: string; topic: string; scope: MemoryScope; after?: string } }
+  | { Remember: { target: MemoryTarget; value: string } }
+  | { Forget: { target: MemoryTarget } }
   | { ManageConversation: { task: string; action: ConversationAction } }
-  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[] } }
+  | { Chat: { command_id: string; conversation: string; profile: string; model: string; text: string; anchor?:string; coordinated?:boolean; peer?:string[]; allow_follow_up?:boolean; attachment_ids?: string[]; memory_topic?: string[]; session_memory_topic?: string[] } }
   | { TaskStatus: { task: string; conversation: string; command_id: string; text: string } }
   | { Refresh: { after: number | null; task: string | null } }
   | { Watch: {after: number | null} }

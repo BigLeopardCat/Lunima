@@ -13,6 +13,8 @@ import { testParallel } from './parallel.mjs'
 import { testHistory } from './history.mjs'
 import { testChatTimeout } from './chat-timeout.mjs'
 import { testChatUndelivered } from './chat-undelivered.mjs'
+import { testDesktopLayout } from './layout.mjs'
+import { testMemory } from './memory.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -33,6 +35,7 @@ try {
   const start = performance.now()
   let page = await launch()
   const launchMs = Math.round(performance.now() - start)
+  page = await testDesktopLayout(page, async () => { await closeWindow(); return launch() }, () => desktop.process.pid)
   const button = name => page.getByRole('button', { name, exact: true })
   const composer = () => page.getByRole('textbox', { name: '消息' })
   async function checkToolbar() {
@@ -138,6 +141,7 @@ try {
   await cdp.send('Emulation.clearDeviceMetricsOverride')
   if(await button('会话列表').getAttribute('aria-expanded')==='false')await button('会话列表').click()
   await testTeam(page,shot)
+  await testMemory(page)
   await testAttachments(page, shot, desktop.process.pid, directory)
   await testSteering(page, shot)
   page = await testHistory(page, workspace, async () => { await closeWindow(); return launch() }, shot)

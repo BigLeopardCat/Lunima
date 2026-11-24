@@ -126,6 +126,7 @@ fn serve(
         supports_conversation_management: api_only,
         api_models_only: api_only,
         supports_memory: true,
+        supports_scoped_memory: true,
         supports_steering: true,
         pid: std::process::id(),
         workers,
@@ -202,10 +203,12 @@ fn serve(
 
 fn apply_memory(
     kernel: &mut Kernel,
+    conversations: &Conversations,
     target: crate::protocol::MemoryTarget,
     value: Option<String>,
 ) -> Result<serde_json::Value> {
     let ctx = owned_chat(kernel, &target.task)?;
+    conversations.require_editable_room(&ctx.conversation)?;
     let change = lunima_core::MemoryChange {
         source_task: target.task,
         topic: target.topic,
@@ -213,7 +216,7 @@ fn apply_memory(
         expected_revision: target.revision,
         value,
     };
-    let revision = kernel.change_memory(&ctx, &target.command_id, &change)?;
+    let revision = kernel.change_memory_scoped(&ctx, target.scope, &target.command_id, &change)?;
     Ok(serde_json::json!({"revision":revision}))
 }
 
@@ -538,6 +541,7 @@ fn handle(
             allow_follow_up,
             attachment_ids,
             memory_topic,
+            session_memory_topic,
             text,
         } => {
             if host.provider().is_none() {
@@ -631,8 +635,11 @@ fn handle(
                 }
             }
             grants.extend(chat_attachments::grants(&host.root, &ctx, &attachment_ids)?);
-            if memory_topic.len() > 16 {
+            if memory_topic.len() + session_memory_topic.len() > 16 {
                 return Err("每轮最多可选择 16 个记忆话题。".into());
+            }
+            for topic in session_memory_topic {
+                grants.push(Grant::conversation_memory_topic(&topic)?);
             }
             for topic in memory_topic {
                 grants.push(Grant::memory_topic(&topic)?);
@@ -670,19 +677,27 @@ fn handle(
             return Ok(serde_json::json!({ "task": task }));
         }
         ClientCommand::Ping => return Ok(serde_json::json!(true)),
-        ClientCommand::Memories { task, topic, after } => {
+        ClientCommand::Memories {
+            task,
+            scope,
+            topic,
+            after,
+        } => {
             let ctx = owned_chat(kernel, &task)?;
-            return Ok(serde_json::to_value(kernel.memories_in_topic(
+            return Ok(serde_json::to_value(kernel.memories_in_topic_scoped(
                 &ctx,
+                scope,
                 &topic,
                 after.as_deref(),
                 100,
             )?)?);
         }
         ClientCommand::Remember { target, value } => {
-            return apply_memory(kernel, target, Some(value));
+            return apply_memory(kernel, conversations, target, Some(value));
         }
-        ClientCommand::Forget { target } => return apply_memory(kernel, target, None),
+        ClientCommand::Forget { target } => {
+            return apply_memory(kernel, conversations, target, None);
+        }
         ClientCommand::Reply {
             target,
             request,

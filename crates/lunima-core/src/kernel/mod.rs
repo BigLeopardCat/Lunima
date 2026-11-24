@@ -518,7 +518,7 @@ impl Kernel {
                 Decision::Act(ref action)
                     if matches!(
                         action.tool.as_str(),
-                        "conversation.notify" | "memory.recall"
+                        "conversation.notify" | "memory.recall" | "memory.recall_conversation"
                     ) =>
                 {
                     return Err("this capability is interpreted by the kernel".into());

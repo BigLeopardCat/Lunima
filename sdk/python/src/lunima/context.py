@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from .contracts import Context, ContextItem, ConversationPage, ModelInput
+from .contracts import Context, ContextItem, ConversationPage, Grant, ModelInput
 
 
 @dataclass(frozen=True)
@@ -86,17 +86,24 @@ class ContextPolicy:
         # Core has already checked the memory topic grant and selected the current revision.
         # Drop the unbudgeted copy from this callback. The durable snapshot is independent.
         for memory in task.pop("memories", []):
-            if ("memory.recall", memory["topic"]) in grants:
-                add(
-                    {
-                        "kind": "memory",
-                        "source": memory["source_task"],
-                        "location": f"{memory['topic']}/{memory['key']}",
-                        "revision": memory["revision"],
-                        "conversation": memory["source_conversation"],
-                        "text": memory["value"],
-                    }
-                )
+            scope = memory.get("scope", "subject")
+            if scope not in ("subject", "conversation"):
+                continue
+            if scope == "conversation" and memory["source_conversation"] != ctx.conversation:
+                continue
+            grant = Grant.memory_topic(memory["topic"], scope=scope)
+            if (grant.tool, grant.resource) in grants:
+                item: ContextItem = {
+                    "kind": "memory",
+                    "source": memory["source_task"],
+                    "location": f"{memory['topic']}/{memory['key']}",
+                    "revision": memory["revision"],
+                    "conversation": memory["source_conversation"],
+                    "text": memory["value"],
+                }
+                if scope == "conversation":
+                    item["scope"] = "conversation"
+                add(item)
         if self.retriever is not None and self.max_passages and collections and remaining:
             request = RetrievalRequest(ctx, collections, task["goal"], self.max_passages)
             result = await asyncio.to_thread(self.retriever, request)

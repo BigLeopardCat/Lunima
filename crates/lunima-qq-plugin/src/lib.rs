@@ -1,6 +1,9 @@
 //! The official QQ Bot protocol. The embedding host owns credential storage,
 //! authorization, event persistence, and operation receipts.
 
+/// Version of the QQ protocol adapter compiled into this process.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 mod api;
 mod event;
 mod gateway;

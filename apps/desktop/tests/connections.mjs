@@ -14,12 +14,12 @@ export async function checkSettingsLayout(page) {
   const geometry = async () => Promise.all([panel, page.locator('.settings-sidebar'), page.getByRole('button', { name: '关闭设置' }), page.locator('.settings-scroll')].map(el => el.boundingBox()))
   const before = await geometry()
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-  if (viewport.width > 640) {
-    assert.ok(before[0].width <= 900 && before[0].height <= 620)
-    assert.ok(before[0].x >= 40 && before[0].y >= 38)
-  }
+  assert.ok(Math.abs(before[0].width / viewport.width - .86) < .015)
+  assert.ok(Math.abs(before[0].height / viewport.height - .86) < .015)
+  assert.ok(before[0].x > 0 && before[0].x + before[0].width < viewport.width)
+  assert.ok(before[0].y > 0 && before[0].y + before[0].height < viewport.height)
   assert.equal(await panel.getByRole('button', { name: '智能体', exact: true }).count(), 0)
-  for (const name of ['本轮协作', 'QQ 机器人', 'Gmail', '诊断日志', '模型服务']) {
+  for (const name of ['记忆', '本轮协作', 'QQ 机器人', 'Gmail', '诊断日志', '关于 Lunima', '模型服务']) {
     await panel.getByRole('button', { name, exact: true }).click()
     await panel.getByRole('heading', { name, exact: true }).waitFor()
     assert.deepEqual(await geometry(), before)
@@ -27,6 +27,9 @@ export async function checkSettingsLayout(page) {
   }
   assert.equal(page.context().pages().length, 1)
   assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+  for (const area of ['.settings-nav', '.settings-scroll']) {
+    assert.equal(await panel.locator(area).evaluate(el => getComputedStyle(el).overflowY), 'auto')
+  }
   await original.dispose()
   return before[0]
 }
