@@ -72,6 +72,15 @@ def provider(respond, *, allow_clarification=False):
             worker.join()
 
 
+def peer_grant(agent, conversation, **extra):
+    return {
+        "tool": "agent.delegate",
+        "resource": json.dumps(
+            {"agent": agent, "conversation": conversation, "grants": [], **extra}
+        ),
+    }
+
+
 class ChatCompletionsContract(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -79,6 +88,69 @@ class ChatCompletionsContract(unittest.IsolatedAsyncioTestCase):
         url = os.environ.get("LUNIMA_TEST_DATABASE_URL")
         self.store = {"postgres": url} if url else {"sqlite": Path(directory.name) / "runtime.db"}
         self.ctx = Context("fixture", str(uuid4()), "room", "agent")
+
+    async def test_existing_peer_reads_status_and_returns_it_to_requester(self):
+        from lunima import Peer
+
+        operator = Context(self.ctx.tenant, self.ctx.subject, "ops-room", "operator")
+        query = "Read the gateway status"
+        calls = []
+
+        def read_status(call):
+            calls.append(call)
+            return f"connected, sample {uuid4()}"
+
+        def respond(payload):
+            messages = payload["messages"]
+            functions = [tool["function"] for tool in payload.get("tools", [])]
+            if messages[-1]["role"] == "tool":
+                content = messages[-1]["content"]
+                if "Lunima destination: " in functions[0]["description"]:
+                    content = json.loads(content)["reply"]
+                result = choice(content)
+            else:
+                (function,) = functions
+                args = (
+                    {"question": query} if "Lunima destination: " in function["description"] else {}
+                )
+                result = choice(tool=function["name"], args=args)
+            return 200, {}, result
+
+        read = Grant("status.read", "gateway")
+        capability = Tool(
+            read_status,
+            resources=[read.resource],
+            definition=ToolDefinition(
+                "Read gateway status", {"type": "object"}, "read", "Live status"
+            ),
+        )
+        with provider(respond) as (model, requests):
+            async with Runtime(
+                **self.store, workers=1, model=model, tools={read.tool: capability}
+            ) as rt:
+                # Establish B as an independent conversation before A asks it for help.
+                previous = await rt.submit(operator, query, grants=[read])
+                await previous.wait(timeout=10)
+                self.assertEqual(len(calls), 1)
+                task = await rt.submit(
+                    self.ctx,
+                    "Ask the operator for the latest status",
+                    peers=[Peer("ops-room", "operator", [read])],
+                )
+                result = await task.wait(timeout=10)
+                self.assertEqual(result["state"], "completed", result.get("problem"))
+                (peer,) = result["delegates"]
+                child = await rt.task(operator, peer["task"]).snapshot()
+                (observation,) = child["observations"]
+                self.assertEqual(result["artifact"], observation["output"])
+                self.assertEqual(peer["reply"], result["artifact"])
+                self.assertEqual(result["observations"], [])
+                self.assertEqual(child["requested_by"], task.id)
+                self.assertEqual(
+                    [(c.context, c.task) for c in calls],
+                    [(operator, previous.id), (operator, peer["task"])],
+                )
+                self.assertEqual(len(requests), 6)
 
     async def test_resource_specific_calls_field_repair_receipt_and_synthesis(self):
         calls = []
@@ -268,3 +340,118 @@ class ChatCompletionsContract(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.assertRaises(ModelResponseError):
                     model(view)
+
+    def test_peer_function_binds_the_exact_granted_pair_and_hides_child_permissions(self):
+        first = peer_grant(
+            "analyst",
+            "review-room",
+            label="复核同事",
+            grants=[{"tool": "private.lookup", "resource": "child-only-resource"}],
+        )
+        view = {
+            "goal": "Ask 复核同事 for the current status.",
+            "observations": [],
+            "grants": [first, peer_grant("support", "help-room")],
+            "tools": [
+                {
+                    **first,
+                    "description": "A registered name matching the kernel capability.",
+                    "input_schema": {"type": "object"},
+                    "effect": "unknown",
+                    "receipt": "No provider dispatch.",
+                }
+            ],
+        }
+        question = {"question": "进展如何？"}
+        destination = {"agent": "analyst", "conversation": "review-room"}
+
+        def ask(payload):
+            name = next(
+                item["function"]["name"]
+                for item in payload["tools"]
+                if "复核同事" in item["function"]["description"]
+            )
+            return 200, {}, choice(tool=name, args=question)
+
+        with provider(ask) as (model, calls):
+            self.assertEqual(model(view).value, {"Delegate": [{**destination, **question}]})
+            payload = calls[0][2]
+            first_function, second_function = [tool["function"] for tool in payload["tools"]]
+            alias = first_function["name"]
+            self.assertNotEqual(alias, second_function["name"])
+            self.assertEqual(first_function["parameters"]["required"], ["question"])
+            self.assertEqual(
+                json.loads(first_function["description"].rsplit("Lunima destination: ", 1)[1]),
+                {**destination, "label": "复核同事"},
+            )
+            self.assertNotIn("private.lookup", json.dumps(payload))
+            self.assertNotIn("child-only-resource", json.dumps(payload))
+
+        def replay(_):
+            return 200, {}, choice(tool=alias, args=question)
+
+        for scope in (
+            {"grants": [], "tools": []},
+            {"grants": [peer_grant("support", "help-room")]},
+            {"background_check": True},
+        ):
+            with self.subTest(scope=scope), provider(replay) as (model, calls):
+                with self.assertRaisesRegex(ModelResponseError, "unadvertised"):
+                    model({**view, **scope})
+                self.assertNotIn(
+                    alias, [tool["function"]["name"] for tool in calls[0][2].get("tools", [])]
+                )
+
+        for change, error in [
+            ({"agent": "unknown"}, "requires only"),
+            ({"conversation": "help-room"}, "requires only"),
+            ({"tenant": "another"}, "requires only"),
+            ({"question": " "}, "nonempty"),
+            ({"question": "prefix\x00suffix"}, "nonempty"),
+            ({"question": "裂" * 11_000}, "32 KiB"),
+        ]:
+
+            def malformed(_):
+                return 200, {}, choice(tool=alias, args={**question, **change})
+
+            with self.subTest(error=error), provider(malformed) as (model, _):
+                with self.assertRaisesRegex(ModelResponseError, error):
+                    model(view)
+
+    def test_peer_evidence_carries_actual_completed_reply_and_other_states_without_text(self):
+        peer = {"agent": "analyst", "conversation": "review-room", "question": "Current status?"}
+        receipts = [
+            {**peer, "task": "child-1", "state": "completed", "reply": "3 out of 4 checks passed."},
+            {**peer, "task": "child-2", "state": "failed"},
+            {**peer, "task": "child-3", "state": "cancelled"},
+            {**peer, "task": "child-4", "state": "running"},
+        ]
+        view = {
+            "goal": "Ask the analyst for status.",
+            "observations": [],
+            "grants": [peer_grant("analyst", "review-room")],
+            "delegates": [
+                receipts[0],
+                {**receipts[1], "reply": "failed draft"},
+                {**receipts[2], "reply": "cancelled draft"},
+                {**receipts[3], "reply": "partial draft"},
+                {**receipts[0], "conversation": "other", "reply": "outside scope"},
+            ],
+        }
+        with provider(lambda _: (200, {}, choice("3 out of 4 checks passed."))) as (model, calls):
+            self.assertEqual(model(view).value, {"Complete": "3 out of 4 checks passed."})
+            payload = calls[0][2]
+            alias = payload["tools"][0]["function"]["name"]
+            messages = payload["messages"][1:]
+            for assistant, result, receipt in zip(
+                messages[::2], messages[1::2], receipts, strict=True
+            ):
+                self.assertEqual(assistant["role"], "assistant")
+                self.assertEqual(result["role"], "tool")
+                (call,) = assistant["tool_calls"]
+                self.assertEqual(call["id"], result["tool_call_id"])
+                self.assertEqual(call["function"]["name"], alias)
+                self.assertEqual(
+                    json.loads(call["function"]["arguments"]), {"question": peer["question"]}
+                )
+                self.assertEqual(json.loads(result["content"]), receipt)

@@ -96,6 +96,10 @@ python -I -m unittest discover -s sdk/python/tests -p test_runtime.py -k convers
 | 列出会话、恢复对话和订阅任务事件 | `Runtime.conversations`、`Runtime.history`、`Runtime.task`、`Task.snapshot`、`Task.events`、`Task.stream` |
 | 调整计划、委派、按主题记忆、安排跟进 | `Decision.plan`、`Decision.delegate`、`Runtime.change_memory`、`Runtime.schedule` |
 
+要让一个会话请另一个会话查实时状态，宿主先从已认证用户的会话目录确定收件方，再把允许的路由随任务提交。例如，`await rt.submit(ctx, "请运营会话查一下网关的当前状态", peers=[Peer("ops-room", "operator", [Grant("status.read", "gateway")], label="运营")])` 让 Chat Completions 模型可以向指定会话委派。宿主在运行时注册状态工具，工具回调收到运营会话的身份。发起方从 `delegates` 读取子任务编号和答复，默认完成规则允许直接交付该答复。
+
+安装候选 wheel 后，在仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_chat_completions.py -k existing_peer -v`。终端会显示本地 HTTP 模型服务和单个工作槽能否从已有收件会话读取新状态，并向原任务交回结果。
+
 宿主用 `scope="conversation"` 保存只在本次对话使用的事实，用 `scope="subject"` 保存用户明确希望跨对话使用的偏好。读取时为任务授予相应的话题。安装 wheel 后，从仓库根目录运行下列命令，终端会显示两种范围的授权、来源、纠正和遗忘测试结果。[带来源的上下文与文档检索](docs/retrieval.zh-CN.md)
 
 ```console

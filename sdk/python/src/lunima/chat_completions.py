@@ -8,6 +8,7 @@ import ipaddress
 import json
 import math
 import re
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,6 +29,7 @@ class ModelResponseError(LunimaError):
 
 
 _ASK_USER = "lunima_ask_user"
+_DELEGATION_GRANT = "agent.delegate"
 _ASK_FUNCTION = {
     "type": "function",
     "function": {
@@ -46,10 +48,24 @@ _ASK_FUNCTION = {
 }
 
 
+@dataclass(frozen=True)
+class _PeerRoute:
+    agent: str
+    conversation: str
+    label: str | None
+
+
+def _binding_digest(first: str, second: str) -> str:
+    binding = json.dumps([first, second], ensure_ascii=False).encode()
+    return hashlib.sha256(binding).hexdigest()[:20]
+
+
 def _alias(tool: str, resource: str) -> str:
-    binding = json.dumps([tool, resource], ensure_ascii=False).encode()
-    digest = hashlib.sha256(binding).hexdigest()[:20]
-    return f"t_{re.sub(r'[^A-Za-z0-9_-]', '_', tool)[:40]}_{digest}"
+    return f"t_{re.sub(r'[^A-Za-z0-9_-]', '_', tool)[:40]}_{_binding_digest(tool, resource)}"
+
+
+def _peer_alias(agent: str, conversation: str) -> str:
+    return f"peer_{_binding_digest(agent, conversation)}"
 
 
 def _loopback(host: str) -> bool:
@@ -67,6 +83,8 @@ def _functions(task: ModelInput) -> tuple[dict[str, GrantedTool], list[dict[str,
     functions = []
     for tool in task.get("tools", []):
         name, resource = tool["tool"], tool["resource"]
+        if name == _DELEGATION_GRANT:
+            continue
         alias = _alias(name, resource)
         if alias in bindings:
             if bindings[alias] != tool:
@@ -91,8 +109,77 @@ def _functions(task: ModelInput) -> tuple[dict[str, GrantedTool], list[dict[str,
     return bindings, functions
 
 
+def _peer_routes(task: ModelInput) -> dict[str, _PeerRoute]:
+    routes: dict[str, _PeerRoute] = {}
+    if task.get("background_check"):
+        return routes
+    for grant in task.get("grants", []):
+        if grant["tool"] != _DELEGATION_GRANT:
+            continue
+        try:
+            route = json.loads(grant["resource"])
+            agent, conversation = route["agent"], route["conversation"]
+            label = route.get("label")
+            if (
+                not isinstance(agent, str)
+                or not agent.strip()
+                or not isinstance(conversation, str)
+                or not conversation.strip()
+                or (label is not None and not isinstance(label, str))
+            ):
+                raise ValueError("invalid route fields")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("invalid peer grant") from exc
+        alias = _peer_alias(agent, conversation)
+        existing = routes.setdefault(alias, _PeerRoute(agent, conversation, label))
+        if (existing.agent, existing.conversation) != (agent, conversation):
+            raise ValueError("conflicting peer bindings")
+    return routes
+
+
+def _peer_function(alias: str, route: _PeerRoute) -> dict[str, Any]:
+    destination = {"agent": route.agent, "conversation": route.conversation, "label": route.label}
+    return {
+        "type": "function",
+        "function": {
+            "name": alias,
+            "description": (
+                "Ask this authorized peer a focused question in their own conversation and wait "
+                "for the reply. Share only information needed for the question. "
+                "Lunima destination: " + json.dumps(destination, ensure_ascii=False)
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"question": {"type": "string", "minLength": 1}},
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _tool_receipt(identifier: str, alias: str, arguments: str, output: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": identifier,
+                    "type": "function",
+                    "function": {"name": alias, "arguments": arguments},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": identifier, "content": output},
+    ]
+
+
 def _messages(
-    task: ModelInput, bindings: dict[str, GrantedTool], allow_clarification: bool
+    task: ModelInput,
+    bindings: dict[str, GrantedTool],
+    routes: dict[str, _PeerRoute],
+    allow_clarification: bool,
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     if instructions := task.get("system_instructions"):
@@ -119,24 +206,32 @@ def _messages(
     for i, observation in enumerate(task["observations"]):
         action = observation["action"]
         alias = _alias(action["tool"], action["resource"])
-        if alias not in bindings:
+        if alias in bindings:
+            messages.extend(
+                _tool_receipt(f"call_{i}", alias, action["input"], observation["output"])
+            )
+    for i, peer in enumerate(task.get("delegates", [])):
+        agent, conversation = peer["agent"], peer["conversation"]
+        alias = _peer_alias(agent, conversation)
+        route = routes.get(alias)
+        if route is None or (route.agent, route.conversation) != (agent, conversation):
             continue
-        identifier = f"call_{i}"
-        messages.append(
-            {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": identifier,
-                        "type": "function",
-                        "function": {"name": alias, "arguments": action["input"]},
-                    }
-                ],
-            }
-        )
-        messages.append(
-            {"role": "tool", "tool_call_id": identifier, "content": observation["output"]}
+        receipt = {
+            "task": peer["task"],
+            "agent": agent,
+            "conversation": conversation,
+            "question": peer["question"],
+            "state": peer["state"],
+        }
+        if peer["state"] == "completed" and isinstance(peer["reply"], str):
+            receipt["reply"] = peer["reply"]
+        messages.extend(
+            _tool_receipt(
+                f"peer_{i}",
+                alias,
+                json.dumps({"question": peer["question"]}, ensure_ascii=False),
+                json.dumps(receipt, ensure_ascii=False),
+            )
         )
     feedback = task.get("tool_feedback")
     if feedback and _alias(feedback["tool"], feedback["resource"]) in bindings:
@@ -149,7 +244,30 @@ def _messages(
     return messages
 
 
-def _decision(result: Any, bindings: dict[str, GrantedTool], allow_clarification: bool) -> Decision:
+def _peer_decision(call: dict[str, Any], route: _PeerRoute) -> Decision:
+    arguments = call["function"]["arguments"]
+    if call["type"] != "function" or not isinstance(arguments, str):
+        raise ModelResponseError("expected peer function arguments")
+    args = json.loads(arguments)
+    if not isinstance(args, dict) or args.keys() != {"question"}:
+        raise ModelResponseError("peer call requires only a question")
+    question = args["question"]
+    if not isinstance(question, str) or not question.strip() or "\x00" in question:
+        raise ModelResponseError("peer call requires a nonempty text question")
+    question = question.strip()
+    if len(question.encode()) > 32_768:
+        raise ModelResponseError("peer question exceeds 32 KiB")
+    return Decision.delegate(
+        [{"agent": route.agent, "conversation": route.conversation, "question": question}]
+    )
+
+
+def _decision(
+    result: Any,
+    bindings: dict[str, GrantedTool],
+    routes: dict[str, _PeerRoute],
+    allow_clarification: bool,
+) -> Decision:
     try:
         (choice,) = result["choices"]
         message = choice["message"]
@@ -157,6 +275,8 @@ def _decision(result: Any, bindings: dict[str, GrantedTool], allow_clarification
         if choice["finish_reason"] == "tool_calls" and len(calls) == 1:
             call = calls[0]
             function = call["function"]
+            if route := routes.get(function["name"]):
+                return _peer_decision(call, route)
             if allow_clarification and function["name"] == _ASK_USER:
                 if call["type"] != "function" or not isinstance(function["arguments"], str):
                     raise ModelResponseError("expected clarification function arguments")
@@ -230,9 +350,11 @@ class ChatCompletionsModel:
 
     def __call__(self, task: ModelInput) -> Decision:
         bindings, functions = _functions(task)
+        routes = _peer_routes(task)
         if self._allow_clarification:
             functions.append(_ASK_FUNCTION)
-        messages = _messages(task, bindings, self._allow_clarification)
+        functions.extend(_peer_function(alias, route) for alias, route in routes.items())
+        messages = _messages(task, bindings, routes, self._allow_clarification)
         payload: dict[str, Any] = {"model": self._model, "messages": messages, "stream": False}
         if functions:
             payload["tools"] = functions
@@ -250,7 +372,7 @@ class ChatCompletionsModel:
             scope = json.dumps(task["context"], sort_keys=True).encode()
             headers["x-opencode-session"] = hashlib.sha256(scope).hexdigest()
         result = self._post(payload, headers)
-        return _decision(result, bindings, self._allow_clarification)
+        return _decision(result, bindings, routes, self._allow_clarification)
 
     def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> Any:
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
