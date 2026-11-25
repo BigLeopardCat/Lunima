@@ -162,6 +162,14 @@ npm install --prefix target/playwright-mcp-acceptance --ignore-scripts --no-audi
 node apps/desktop/tests/playwright-mcp.mjs
 ```
 
+### Review and submit a website form
+
+Start the browser service for the website as described above. Open **设置 → 浏览器工具** in the intended conversation, enable **允许填写和提交表单**, and save. Existing website grants stay read-only until you enable this option. Try “On this feedback page, enter ‘Opening hours’ as the subject and ‘What time do you open on Sunday?’ as the message. Show me the form before sending.”
+
+Lunima can inspect and fill a single static HTML form with ordinary text inputs and text areas. Review the source page, submission URL and every field value, then choose **确认提交表单** or **拒绝提交表单**. On approval, the host checks the live form again and forwards its browser-encoded POST body once, without cookies or authentication headers. A verified direct HTML response includes its HTTP status, URL and visible receipt text. Verify any business outcome against what the website actually says. Login, uploads, hidden fields and redirect-based flows are outside this version's supported forms.
+
+The unsent browser draft lasts ten minutes and belongs to the task and goal version that prepared it. After expiry or an executor restart, ask for a fresh draft and review it again. If the website may already have received the submission, check its records before asking for another. From the checkout, `node apps/desktop/tests/playwright-mcp.mjs` exercises approval and refusal in WebView2 with Edge and a local test site. `node apps/desktop/tests/playwright-form-dom.mjs` checks live field changes, redirects and a lost receipt. Both use the pinned MCP installation above and print their results to the terminal.
+
 ## What Core and the host each own
 
 | Behavior | What the host or user can observe |

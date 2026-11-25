@@ -61,6 +61,8 @@ Core 的增量以跨宿主必须一致的行为为准，例如持久等待、目
 
 桌面 0.6.11 已支持按会话授权工作目录。规划器可发现目录与文档读取操作，并提议生成一份文档，用户批准后写入。桌面 0.6.12 已接入微软 Playwright MCP，可以在指定对话读取获准网站的可见文本，再提议生成带来源的本地文档。此后接 Windows 辅助功能接口，验证选定窗口中某个控件的操作和实际结果。SDK 已可注册工具、枚举已连接的 MCP 服务。[桌面目录契约](adr/0005-tool-discovery.zh-CN.md#桌面工作目录授权) · [SDK 工具注册](../sdk/python/src/lunima/registry.py) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
 
+桌面 0.6.13 支持准备同源静态文本表单。用户核对提交地址和实际字段值后，才会从原页面提交一次。网站直接返回回执时可以读取并反馈；回执丢失时保留结果未知。[网页表单工作流](../README.zh-CN.md#核对并提交网页表单)
+
 ### 跨会话沟通和历史引用
 
 宿主现可从在途操作向明确指定的可见会话投递消息，收件回合保留来源和送达时间。消息送达的回执只覆盖此次投递，引用来源会话的其他历史仍需另行授权。

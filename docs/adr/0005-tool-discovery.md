@@ -47,6 +47,8 @@ A desktop owner can bind one loopback Playwright MCP endpoint and one website or
 
 Changing or revoking the grant invalidates its revision. A lost navigation receipt can mean that the website already received a request. Recovery preserves that uncertainty and the original operation ID. The supplied launcher starts an isolated session, limits browser requests to the selected origin and disables website scripts. [Adapter](../../apps/desktop/src-tauri/src/browser_mcp.rs) · [Browser configuration](../../apps/desktop/playwright-mcp.json)
 
+When the conversation owner explicitly enables forms, the browser grant revision also exposes `prepare_form` and `submit_form`. Existing read-only revisions omit both operations. Preparing a form holds its isolated live page against the task, goal version and permission revision for ten minutes. Every submission goes through Core action approval. The host checks the captured page, same-origin destination and exact field values and records an attempt before dispatch. To avoid browser-level retransmission, the host intercepts the native POST, verifies its exact encoded payload and sends that payload once without site credentials or automatic redirects. A missing response remains uncertain across restarts. [Form provider](../../apps/desktop/src-tauri/src/browser_mcp/forms.rs)
+
 ## Acceptance
 
 1. A request to search the open folder favors workspace search. A request to search the official site favors web search. An explicit URL to read favors web fetch. Search and describe perform no external operation.

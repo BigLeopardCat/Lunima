@@ -24,12 +24,14 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(6);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const INVALID: &str = "Playwright MCP 回执不符合协议。";
 const UNAVAILABLE: &str = "Playwright MCP 连接中断或超时。请检查本机服务。";
+const FORM_TOOL: &str = "browser_run_code_unsafe";
 
 pub(super) struct Session {
     endpoint: Url,
     client: Client,
     session_id: HeaderValue,
     version: &'static str,
+    form_tool: bool,
 }
 
 impl Session {
@@ -54,11 +56,12 @@ impl Session {
             Some("2025-03-26") => "2025-03-26",
             _ => return Err("Playwright MCP 协议版本不受支持。".into()),
         };
-        let session = Self {
+        let mut session = Self {
             endpoint,
             client,
             session_id,
             version,
+            form_tool: false,
         };
         if init["serverInfo"]["name"] != "Playwright"
             || init["serverInfo"]["version"] != PLAYWRIGHT_VERSION
@@ -72,7 +75,7 @@ impl Session {
         if initialized.status() != StatusCode::ACCEPTED {
             return Err(INVALID.into());
         }
-        session.discover()?;
+        session.form_tool = session.discover()?;
         Ok(session)
     }
 
@@ -91,11 +94,12 @@ impl Session {
         response_json(response, id)
     }
 
-    fn discover(&self) -> Result<()> {
+    fn discover(&self) -> Result<bool> {
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
         let mut navigate = false;
         let mut evaluate = false;
+        let mut form_tool = false;
         for _ in 0..8 {
             let params = cursor.map_or_else(|| json!({}), |cursor| json!({"cursor":cursor}));
             let result = self.request(
@@ -108,6 +112,17 @@ impl Session {
                 let (found, field) = match tool["name"].as_str() {
                     Some("browser_navigate") => (&mut navigate, "url"),
                     Some("browser_evaluate") => (&mut evaluate, "function"),
+                    Some(FORM_TOOL) => {
+                        let schema = &tool["inputSchema"];
+                        if form_tool
+                            || schema["type"] != "object"
+                            || schema["properties"]["code"]["type"] != "string"
+                        {
+                            return Err(INVALID.into());
+                        }
+                        form_tool = true;
+                        continue;
+                    }
                     _ => continue,
                 };
                 let schema = &tool["inputSchema"];
@@ -124,7 +139,7 @@ impl Session {
             }
             let Some(next) = result.get("nextCursor") else {
                 return if navigate && evaluate {
-                    Ok(())
+                    Ok(form_tool)
                 } else {
                     Err("Playwright MCP 未提供所需的网页读取操作。".into())
                 };
@@ -163,6 +178,13 @@ impl Session {
             return Err(INVALID.into());
         }
         Ok(part["text"].as_str().ok_or(INVALID)?.to_owned())
+    }
+
+    pub(super) fn run_form(&self, id: &str, code: String) -> Result<String> {
+        if !self.form_tool {
+            return Err("Playwright MCP 未提供所需的表单操作。".into());
+        }
+        self.call(id, FORM_TOOL, json!({"code": code}))
     }
 }
 

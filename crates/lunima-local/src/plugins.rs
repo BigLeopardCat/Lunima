@@ -15,6 +15,12 @@ const PLANNER_DESCRIPTION_BYTES: usize = 4_096;
 pub const MAX_PLANNER_RECEIPT_CHARS: usize = 4_000;
 pub use lunima_core::{ToolDefinition, ToolEffect};
 
+/// Operations and effects enabled by one captured host grant.
+pub struct OperationAccess {
+    pub operations: Vec<&'static str>,
+    pub read_only: bool,
+}
+
 pub(crate) fn is_plugin_tool(tool: &str) -> bool {
     matches!(tool, READ | WRITE | PREAUTHORIZED_WRITE)
 }
@@ -44,6 +50,12 @@ pub trait WorkspacePlugin: Send + Sync {
     /// Omit write capabilities entirely for providers offering only reads.
     fn read_only(&self) -> bool {
         false
+    }
+    fn access_for_revision(&self, _revision: &str) -> Result<OperationAccess> {
+        Ok(OperationAccess {
+            operations: self.operations(),
+            read_only: self.read_only(),
+        })
     }
     /// Common reads whose static descriptions help the model act in its first decision.
     /// Descriptions are subject to a shared context budget and must contain no account data.
@@ -158,11 +170,15 @@ pub(crate) fn grant_enabled(
     let mut enabled = Vec::new();
     for plugin in plugins.0.values() {
         if let Some(revision) = plugin.revision_for_context(ctx)? {
+            let access = plugin.access_for_revision(&revision)?;
+            if access.operations.is_empty() {
+                continue;
+            }
             let resource = serde_json::to_string(&Binding {
                 plugin: plugin.id().into(),
                 revision,
             })?;
-            let tools: &[&str] = if plugin.read_only() {
+            let tools: &[&str] = if access.read_only {
                 &[READ]
             } else {
                 &[READ, WRITE, PREAUTHORIZED_WRITE]
@@ -195,7 +211,10 @@ pub(crate) fn catalog(task: &Snapshot, plugins: &WorkspacePlugins) -> Result<Val
     for grant in task.grants.iter().filter(|g| g.tool == READ) {
         let binding: Binding = serde_json::from_str(&grant.resource)?;
         if let Some(plugin) = plugins.installed(&binding.plugin) {
-            catalog.insert(binding.plugin, json!(plugin.operations()));
+            let access = plugin.access_for_revision(&binding.revision)?;
+            if !access.operations.is_empty() {
+                catalog.insert(binding.plugin, json!(access.operations));
+            }
         }
     }
     Ok(Value::Object(catalog))
@@ -218,7 +237,7 @@ pub(crate) fn planner_input(
         if names.is_empty() {
             continue;
         }
-        let registered = plugin.operations();
+        let registered = plugin.access_for_revision(&binding.revision)?.operations;
         let mut reads = serde_json::Map::new();
         for &name in names.iter().filter(|name| registered.contains(name)) {
             let Ok(description) = plugin.describe(name) else {
@@ -267,8 +286,10 @@ pub(crate) fn propose(
     let plugin = plugins
         .installed(id)
         .ok_or_else(|| Rejected("工作区未安装此插件。".into()))?;
-    if !plugin.operations().contains(&operation.as_str()) {
-        return Err("插件未注册此操作。".into());
+    let binding: Binding = serde_json::from_str(&read.resource)?;
+    let access = plugin.access_for_revision(&binding.revision)?;
+    if !access.operations.contains(&operation.as_str()) {
+        return Err("此操作不在本轮插件授权范围内。".into());
     }
     if let (Some(value), Some(definition)) = (&arguments, plugin.definition(&operation)) {
         let issues = lunima_core::CompiledTool::new(definition)?.validate(&value.to_string());
@@ -278,6 +299,9 @@ pub(crate) fn propose(
     }
     let tool = match &arguments {
         Some(value) if plugin.is_write(&operation, value)? => {
+            if access.read_only {
+                return Err("此插件授权仅读取。".into());
+            }
             // Tasks persisted before this grant existed retain their original approval boundary.
             if task
                 .grants
@@ -336,6 +360,10 @@ pub(crate) fn execute(
     if plugin.revision_for_context(context)?.as_deref() != Some(&binding.revision) {
         return Err(Rejected("插件配置或授权已变更，请重新发起操作。".into()).into());
     }
+    let access = plugin.access_for_revision(&binding.revision)?;
+    if !access.operations.contains(&input.operation.as_str()) {
+        return Err(Rejected("此操作不在本轮插件授权范围内。".into()).into());
+    }
     let Some(arguments) = input.arguments else {
         if action.tool != READ {
             return Err(Rejected("操作与本轮授权不符。".into()).into());
@@ -349,14 +377,15 @@ pub(crate) fn execute(
     let write = plugin
         .is_write(&input.operation, &arguments)
         .map_err(|e| Rejected(e.to_string()))?;
-    let allowed = match action.tool.as_str() {
-        READ => !write,
-        WRITE => write,
-        PREAUTHORIZED_WRITE if write => plugin
-            .preauthorizes_write(&input.operation, &arguments)
-            .map_err(|error| Rejected(error.to_string()))?,
-        _ => false,
-    };
+    let allowed = (!write || !access.read_only)
+        && match action.tool.as_str() {
+            READ => !write,
+            WRITE => write,
+            PREAUTHORIZED_WRITE if write => plugin
+                .preauthorizes_write(&input.operation, &arguments)
+                .map_err(|error| Rejected(error.to_string()))?,
+            _ => false,
+        };
     if !allowed {
         return Err(Rejected("操作与本轮授权不符。".into()).into());
     }

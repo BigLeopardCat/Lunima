@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { getBrowserAccess, setBrowserAccess, type BrowserAccess, type BrowserLocation } from './integrationClient'
 
-const emptyLocation: BrowserLocation = { endpoint: '', origin: '' }
+const emptyLocation: BrowserLocation = { endpoint: '', origin: '', allow_forms: false }
 
 export default function BrowserSettings({ conversation, name }: { conversation: string; name: string }) {
   const [access, setAccess] = useState<BrowserAccess | null>()
@@ -45,6 +45,8 @@ export default function BrowserSettings({ conversation, name }: { conversation: 
 
   const endpoint = location.endpoint.trim()
   const origin = location.origin.trim()
+  const allowForms = location.allow_forms
+  const unchanged = access?.endpoint === endpoint && access.origin === origin && access.allow_forms === allowForms
   return <>
     <p className="field-help">仅「{name}」可使用此授权打开并读取指定来源的网页。页面内容可发给这段对话使用的模型服务。</p>
     {access === undefined ? (
@@ -54,7 +56,7 @@ export default function BrowserSettings({ conversation, name }: { conversation: 
       }}>重新读取授权</button></div> : <p role="status">正在读取浏览器授权…</p>
     ) : <form aria-busy={busy} onSubmit={event => {
       event.preventDefault()
-      if (endpoint && origin) void change({ endpoint, origin })
+      if (endpoint && origin && !unchanged) void change({ endpoint, origin, allow_forms: allowForms })
     }}>
       <div className={'connection-state' + (access ? ' connected' : '')}>
         {access ? `已授权 · ${access.origin}` : '未授权'}
@@ -67,8 +69,11 @@ export default function BrowserSettings({ conversation, name }: { conversation: 
         placeholder="https://example.com" aria-describedby="browser-origin-help"
         value={location.origin} onChange={event => setLocation({ ...location, origin: event.target.value })}/></label>
       <small className="client-hint" id="browser-origin-help">填写协议、主机和可选端口。网页仍可能加载其他来源的资源或发起跳转。工具核对最终网址和授权来源后，才会将该页的可见文字交给模型。</small>
+      <label className="check-field"><input type="checkbox" checked={allowForms} disabled={busy} aria-describedby="browser-forms-help"
+        onChange={event => setLocation({ ...location, allow_forms: event.target.checked })}/>允许填写和提交表单</label>
+      <small className="client-hint" id="browser-forms-help">勾选并保存后，此对话可准备授权来源内的表单。每次提交前，你都需要核对网页地址、提交地址和全部字段值，并确认发送。</small>
       <div className="settings-actions">
-        <button className="primary" disabled={busy || !endpoint || !origin || (access?.endpoint === endpoint && access.origin === origin)}>保存浏览器授权</button>
+        <button className="primary" disabled={busy || !endpoint || !origin || unchanged}>保存浏览器授权</button>
         {access && <button type="button" disabled={busy} onClick={() => void change(null)}>撤销浏览器授权</button>}
       </div>
     </form>}

@@ -32,6 +32,16 @@ WHEN NEW.scoped=1 AND (NEW.deleted=1 OR NEW.archived=1)
 BEGIN DELETE FROM desktop_folder_access WHERE room=NEW.room; END;
 CREATE TABLE IF NOT EXISTS desktop_browser_access (
     room TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, origin TEXT NOT NULL);
+-- Existing revisions grant navigation only. A separate row opts this exact revision into forms.
+CREATE TABLE IF NOT EXISTS desktop_browser_form_access (revision TEXT PRIMARY KEY);
+-- Only opaque IDs are retained for attempts whose external response may be lost.
+CREATE TABLE IF NOT EXISTS desktop_browser_form_attempts (operation TEXT PRIMARY KEY, draft TEXT NOT NULL UNIQUE);
+CREATE TRIGGER IF NOT EXISTS desktop_clear_form_attempt AFTER DELETE ON actions
+BEGIN DELETE FROM desktop_browser_form_attempts WHERE operation=OLD.operation; END;
+CREATE TRIGGER IF NOT EXISTS desktop_clear_form_revision AFTER DELETE ON desktop_browser_access
+BEGIN DELETE FROM desktop_browser_form_access WHERE revision=OLD.revision; END;
+CREATE TRIGGER IF NOT EXISTS desktop_replace_form_revision AFTER UPDATE OF revision ON desktop_browser_access
+BEGIN DELETE FROM desktop_browser_form_access WHERE revision=OLD.revision; END;
 CREATE TRIGGER IF NOT EXISTS desktop_clear_browser_access AFTER UPDATE ON desktop_rooms
 WHEN NEW.scoped=1 AND (NEW.deleted=1 OR NEW.archived=1)
 BEGIN DELETE FROM desktop_browser_access WHERE room=NEW.room; END;

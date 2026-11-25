@@ -8,7 +8,7 @@ use std::{
 
 const URL: &str = "https://site.test/article";
 
-fn workspace() -> Result<(tempfile::TempDir, BrowserMcp)> {
+pub(super) fn workspace() -> Result<(tempfile::TempDir, BrowserMcp)> {
     let workspace = tempfile::tempdir()?;
     let location = workspace.path().join("state.sqlite");
     let _kernel = lunima_core::Kernel::open_database(&lunima_core::Database::sqlite(&location))?;
@@ -20,10 +20,11 @@ fn workspace() -> Result<(tempfile::TempDir, BrowserMcp)> {
     Ok((workspace, plugin))
 }
 
-fn config(endpoint: String) -> BrowserConfig {
+pub(super) fn config(endpoint: String) -> BrowserConfig {
     BrowserConfig {
         endpoint,
         origin: "https://SITE.test:443/".into(),
+        allow_forms: false,
     }
 }
 
@@ -203,7 +204,7 @@ fn write_response(socket: &mut TcpStream, status: &str, headers: &str, body: &st
     socket.flush().unwrap();
 }
 
-fn ok(socket: &mut TcpStream, id: &Value, result: Value, headers: &str) {
+pub(super) fn ok(socket: &mut TcpStream, id: &Value, result: Value, headers: &str) {
     write_response(
         socket,
         "200 OK",
@@ -212,11 +213,11 @@ fn ok(socket: &mut TcpStream, id: &Value, result: Value, headers: &str) {
     );
 }
 
-fn tool_text(text: String) -> Value {
+pub(super) fn tool_text(text: String) -> Value {
     json!({"content":[{"type":"text","text":text}]})
 }
 
-fn serve(
+pub(super) fn serve(
     listener: TcpListener,
     handle: impl Fn(&mut TcpStream, Value) + Send + 'static,
 ) -> thread::JoinHandle<Vec<String>> {
@@ -259,7 +260,7 @@ fn serve(
                     write_response(&mut socket, "202 Accepted", "", "");
                 }
                 "tools/list" => {
-                    let tools = [("browser_navigate", "url"), ("browser_evaluate", "function"), ("browser_run_code", "code")].map(|(name, key)| {
+                    let tools = [("browser_navigate", "url"), ("browser_evaluate", "function"), ("browser_run_code_unsafe", "code")].map(|(name, key)| {
                         json!({"name":name,"inputSchema":{"type":"object","properties":{(key):{"type":"string"}},"required":[key]}})
                     });
                     ok(&mut socket, &body["id"], json!({"tools":tools}), "");
@@ -279,7 +280,7 @@ fn serve(
     })
 }
 
-fn test_endpoint() -> (TcpListener, String) {
+pub(super) fn test_endpoint() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
     (listener, endpoint)

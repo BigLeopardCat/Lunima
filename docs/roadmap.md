@@ -49,6 +49,8 @@ The integration used the public SDK. The host persisted the mapping from browser
 
 Desktop 0.6.11 gives an owner conversation a working folder for listing, reading document excerpts and creating a reviewed text file. Desktop 0.6.12 adds a conversation-scoped adapter for Microsoft Playwright MCP. It reads visible text from an explicitly granted website and can use the existing folder tool to propose a document with that source. Windows application control can subsequently use accessibility actions and verify the resulting state in the selected window. [Desktop folder contract](adr/0005-tool-discovery.md#desktop-folder-grants) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
 
+Desktop 0.6.13 extends this workflow to static, same-origin text forms. Each submission binds the reviewed destination and field values to a live browser draft. The workflow can deliver the text of a direct response and hold an uncertain outcome when the website response is lost. [Form workflow](../README.md#review-and-submit-a-website-form)
+
 | Owner | Responsibility |
 | --- | --- |
 | Core | Own task and goal versions, scheduling, waits, scoped grants, approval binding, the dispatch transaction, operation IDs, receipts and recovery. Preserve the same observable task semantics on SQLite and PostgreSQL. |

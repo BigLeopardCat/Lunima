@@ -28,7 +28,20 @@ const filename = '来源笔记.md'
 const button = (page, name) => page.getByRole('button', {name, exact:true})
 const errors = []
 const desktop = testWindow(binary, directory, workspace, e => errors.push(e.message))
-const website = createServer((req, res) => {
+const writes = []
+const receiptId = randomUUID()
+const website = createServer(async (req, res) => {
+  if (req.method === 'GET' && req.url === '/form') {
+    return res.writeHead(200, {'content-type':'text/html; charset=utf-8'}).end(
+      '<form method="post" action="/receipt"><label>主题<input name="subject" type="text"></label>' +
+      '<label>备注<textarea name="message"></textarea></label><button type="submit">提交</button></form>')
+  }
+  if (req.method === 'POST' && req.url === '/receipt') {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    writes.push([...new URLSearchParams(Buffer.concat(chunks).toString('utf8'))])
+    return res.writeHead(201, {'content-type':'text/html; charset=utf-8'}).end('<p>登记回执 ' + receiptId + '</p>')
+  }
   if (req.url === '/frame') return res.writeHead(200, {'content-type':'text/html'}).end('<p>Frame-only marker</p>')
   if (req.url !== '/reference') return res.writeHead(404).end()
   res.writeHead(200, {'content-type':'text/html; charset=utf-8'})
@@ -43,6 +56,33 @@ async function listen(server) {
 const origin = 'http://127.0.0.1:' + await listen(website)
 const url = origin + '/reference'
 const goal = '读取 ' + url + ' ，把核对到的参考编号和来源网址存为来源笔记.md。'
+const formUrl = origin + '/form'
+const formAction = origin + '/receipt'
+const formFields = {subject:'资料复核', message:'明细 + 预览\n保留 & 符号'}
+const formGoal = '在 ' + formUrl + ' 填写资料复核和明细，提交前给我看。'
+const declineGoal = '准备第二份资料复核，我要检查后拒绝。'
+function formDecision(state, last) {
+  assert.ok(state.plugins.browser.includes('prepare_form'))
+  assert.ok(state.plugins.browser.includes('submit_form'))
+  if (!last) return {action:'use_plugin',plugin:'browser',operation:'prepare_form',arguments:{url:formUrl,fields:{}}}
+  const evidence = JSON.parse(last.result)
+  if (last.request === 'prepare_form' && !evidence.draft_id) {
+    assert.deepEqual(evidence.fields.map(field => field.name).sort(), ['message','subject'])
+    return {action:'use_plugin',plugin:'browser',operation:'prepare_form',arguments:{url:formUrl,fields:formFields}}
+  }
+  if (last.request === 'prepare_form') {
+    const {draft_id, url, action, fields} = evidence
+    assert.equal(url, formUrl)
+    assert.equal(action, formAction)
+    assert.deepEqual(fields, formFields)
+    return {action:'use_plugin',plugin:'browser',operation:'submit_form',arguments:{draft_id,url,action,fields}}
+  }
+  assert.equal(last.request, 'submit_form')
+  assert.equal(evidence.status, 201)
+  assert.equal(evidence.url, formAction)
+  assert.ok(evidence.snapshot.includes(receiptId))
+  return {action:'answer',text:evidence.snapshot.trim()}
+}
 const steps = []
 const model = createServer(async (req, res) => {
   try {
@@ -51,10 +91,13 @@ const model = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk)
     const messages = JSON.parse(Buffer.concat(chunks)).messages
     const state = JSON.parse(messages.at(-1).content)
-    assert.equal(state.goal, goal)
     const last = state.plugin_results[0]
     let action
-    if (!last) {
+    if ([formGoal,declineGoal].includes(state.goal)) {
+      action = formDecision(state, last)
+    } else if (!last) {
+      assert.equal(state.goal, goal)
+      assert.deepEqual(state.plugins.browser, ['navigate'])
       action = {action:'use_plugin',plugin:'browser',operation:'navigate',arguments:{url}}
     } else if (last.request === 'navigate') {
       assert.equal(last.plugin, 'browser')
@@ -129,8 +172,36 @@ try {
   const saved = await readFile(path.join(project,filename),'utf8')
   assert.ok(saved.includes(marker) && saved.includes(url))
   assert.deepEqual(steps, ['navigate','create_document','answer'])
+  await page.locator('main .task-state.state-completed').waitFor()
+  await button(page, '设置').click()
+  await button(page, '浏览器工具').click()
+  await page.getByRole('checkbox', {name:'允许填写和提交表单', exact:true}).check()
+  await button(page, '保存浏览器授权').click()
+  await page.getByText('已保存此对话的浏览器授权。', {exact:true}).waitFor()
+  await button(page, '关闭设置').click()
+  async function prepare(goal) {
+    await page.getByRole('textbox', {name:'消息',exact:true}).fill(goal)
+    await button(page, '发送消息').click()
+    const card = page.getByRole('region', {name:'表单提交确认'}).filter({has:button(page, '确认提交表单')})
+    await card.getByText(formAction, {exact:true}).waitFor({timeout:60000})
+    await card.getByText(formUrl, {exact:true}).waitFor()
+    const fields = card.getByRole('region', {name:'表单字段'})
+    for (const [name, value] of Object.entries(formFields)) {
+      assert.equal(await fields.getByText(name, {exact:true}).locator('xpath=following-sibling::dd[1]').textContent(), value)
+    }
+    return card
+  }
+  const firstForm = await prepare(formGoal)
+  assert.equal(writes.length, 0)
+  await firstForm.getByRole('button', {name:'确认提交表单'}).click()
+  await page.getByText('登记回执 ' + receiptId, {exact:true}).waitFor()
+  await page.locator('main .task-state.state-completed').waitFor()
+  const secondForm = await prepare(declineGoal)
+  await secondForm.getByRole('button', {name:'拒绝提交表单'}).click()
+  await page.getByRole('button',{name:'结束本轮'}).waitFor()
+  assert.deepEqual(writes, [[['subject',formFields.subject],['message',formFields.message.replace('\n','\r\n')]]])
   assert.deepEqual(errors, [])
-  console.log(JSON.stringify({result:'passed', browser:'Edge', steps, artifact:path.join(project,filename)}))
+  console.log(JSON.stringify({result:'passed', browser:'Edge', steps, formPosts:writes.length, receiptId, artifact:path.join(project,filename)}))
 } finally {
   await desktop.closeWindow()
   await stopTestExecutor(workspace)

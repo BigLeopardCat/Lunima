@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import type { ActionReview, ReviewChoice } from './client'
 
 const qqActions: Record<string, string> = {
@@ -62,6 +63,14 @@ function parse(text: string) {
   try { return object(JSON.parse(text)) } catch { return undefined }
 }
 
+function browserForm(args: Record<string, unknown> | undefined) {
+  const { url, action, fields } = args ?? {}
+  const entries = Object.entries(object(fields) ?? {})
+  if (typeof url !== 'string' || !url || typeof action !== 'string' || !action || !entries.length ||
+      !entries.every((entry): entry is [string, string] => typeof entry[1] === 'string')) return undefined
+  return { url, action, fields: entries }
+}
+
 function identifier(value: unknown): string | undefined {
   if (typeof value === 'string' && value.trim()) return value
   if (typeof value === 'number') return String(value)
@@ -88,6 +97,8 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
   const body = object(args?.body)
   const qq = plugin === 'qq'
   const createDocument = plugin === 'workspace_files' && operation === 'create_document'
+  const submitForm = plugin === 'browser' && operation === 'submit_form'
+  const form = submitForm ? browserForm(args) : undefined
   const operationLabel = createDocument ? '新建文档' : qq && Object.hasOwn(qqActions, operation) ? qqActions[operation] : operation === 'send' ? '发送消息' : operation
   const fields = { ...args, ...object(args?.path), ...body }
   const destination = Object.entries(fields).flatMap(([key, value]) => {
@@ -98,21 +109,37 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
   const content = createDocument ? fields.text : fields.content ?? object(fields.markdown)?.content ?? fields.name
   const endpoint = createDocument ? '此对话的工作目录' : qq ? 'QQ' : plugin ?? action.tool
   const destinationLabel = createDocument ? identifier(fields.name) : destination || (!binding && action.resource) || endpoint
-  const consequence = fields.add_to_member_blacklist === true || fields.add_blacklist === true
-    ? '执行后，相关成员也会被加入黑名单。'
-    : `确认后将通过 ${endpoint} 执行。发送新要求会撤回这次确认。`
+  const consequence = submitForm
+    ? '确认后将向提交地址发送这些字段。发送新要求会撤回这次确认。'
+    : fields.add_to_member_blacklist === true || fields.add_blacklist === true
+      ? '执行后，相关成员也会被加入黑名单。'
+      : `确认后将通过 ${endpoint} 执行。发送新要求会撤回这次确认。`
   const declined = approval.kind === 'action_declined'
 
-  return <section className="plugin-review" aria-label="插件操作确认">
-    <h3>{declined ? '已拒绝这次操作' : '确认插件操作'}</h3>
-    <dl>
+  return <section className="plugin-review" aria-label={submitForm ? '表单提交确认' : '插件操作确认'}>
+    <h3>{declined ? '已拒绝这次操作' : submitForm ? '确认表单内容' : '确认插件操作'}</h3>
+    {submitForm ? form ? <>
+      <dl>
+        <dt>网页地址</dt><dd className="plugin-review-form-value">{form.url}</dd>
+        <dt>提交地址</dt><dd className="plugin-review-form-value">{form.action}</dd>
+      </dl>
+      <section aria-label="表单字段">
+        <strong>表单字段</strong>
+        <dl className="plugin-review-form-fields">
+          {form.fields.map(([name, value]) => <Fragment key={name}>
+            <dt className="plugin-review-form-value">{name}</dt>
+            <dd className="plugin-review-form-value">{value || <small>（空值）</small>}</dd>
+          </Fragment>)}
+        </dl>
+      </section>
+    </> : <p role="alert">无法核对表单的地址或字段。</p> : <dl>
       <dt>操作</dt><dd>{operationLabel}</dd>
       <dt>目标</dt><dd>{destinationLabel}</dd>
       {typeof content === 'string' && content.length > 0 && <><dt>内容</dt><dd className="plugin-review-content">{content}</dd></>}
-    </dl>
+    </dl>}
     {declined ? <p>可以补充或调整本轮要求。</p> :
       controls?.submitted ? <p role="status">已提交决定，正在更新…</p> :
-      controls && <p>{consequence}</p>}
+      controls && (!submitForm || form) && <p>{consequence}</p>}
     <details>
       <summary>技术详情</summary>
       <dl>
@@ -125,10 +152,10 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
     {controls && <div className="card-actions">
       {declined ? <button type="button" disabled={controls.disabled} onClick={controls.stop}>结束本轮</button> :
         <>
-          <button type="button" className="primary" disabled={controls.disabled}
-            onClick={() => controls.decide(request, 'Approve')}>允许执行</button>
+          <button type="button" className="primary" disabled={controls.disabled || (submitForm && !form)}
+            onClick={() => controls.decide(request, 'Approve')}>{submitForm ? '确认提交表单' : '允许执行'}</button>
           <button type="button" className="quiet" disabled={controls.disabled}
-            onClick={() => controls.decide(request, 'Decline')}>拒绝</button>
+            onClick={() => controls.decide(request, 'Decline')}>{submitForm ? '拒绝提交表单' : '拒绝'}</button>
         </>}
     </div>}
   </section>

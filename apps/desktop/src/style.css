@@ -148,6 +148,9 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .plugin-review dt, .plugin-review > p, .plugin-review summary { color: var(--muted); }
 .plugin-review dd { margin: 0; }
 .plugin-review-content { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-wrap; }
+.plugin-review .plugin-review-form-fields { grid-template-columns: minmax(0, 1fr); }
+.plugin-review-form-fields dt:not(:first-child) { margin-top: 5px; }
+.plugin-review-form-value { white-space: break-spaces; }
 .plugin-review details { margin-top: 4px; }
 .plugin-review summary { width: fit-content; cursor: pointer; }
 .plugin-review pre { margin: 4px 0 0; max-height: 14rem; overflow: auto; white-space: pre-wrap; }

@@ -48,7 +48,7 @@ export type MailRow = { id: string; from: string; subject: string; unread: boole
 export type MailDraft = { to: string; subject: string; body: string }
 export type MailPreview = MailDraft & { id: string; from: string }
 
-export interface BrowserLocation { endpoint: string; origin: string }
+export interface BrowserLocation { endpoint: string; origin: string; allow_forms: boolean }
 export interface BrowserAccess extends BrowserLocation { revision: string }
 export const getBrowserAccess = (conversation: string) =>
   invoke<BrowserAccess | null>('browser_access', { conversation })
