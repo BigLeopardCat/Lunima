@@ -27,6 +27,25 @@ class ModelResponseError(LunimaError):
     """The provider rejected the request or returned an unusable decision."""
 
 
+_ASK_USER = "lunima_ask_user"
+_ASK_FUNCTION = {
+    "type": "function",
+    "function": {
+        "name": _ASK_USER,
+        "description": (
+            "Ask the user for a missing fact or decision and wait on the current task. "
+            "Check available evidence first. Include a recommendation when helpful."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"question": {"type": "string", "minLength": 1}},
+            "required": ["question"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 def _alias(tool: str, resource: str) -> str:
     binding = json.dumps([tool, resource], ensure_ascii=False).encode()
     digest = hashlib.sha256(binding).hexdigest()[:20]
@@ -72,11 +91,18 @@ def _functions(task: ModelInput) -> tuple[dict[str, GrantedTool], list[dict[str,
     return bindings, functions
 
 
-def _messages(task: ModelInput, bindings: dict[str, GrantedTool]) -> list[dict[str, Any]]:
+def _messages(
+    task: ModelInput, bindings: dict[str, GrantedTool], allow_clarification: bool
+) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     if instructions := task.get("system_instructions"):
         messages.append({"role": "system", "content": instructions})
     messages.append({"role": "user", "content": task["goal"]})
+    if allow_clarification:
+        for request in task.get("input_requests", []):
+            if request["state"] == "answered" and isinstance(request["reply"], str):
+                messages.append({"role": "assistant", "content": request["question"]})
+                messages.append({"role": "user", "content": request["reply"]})
     if evidence := task.get("context_items"):
         messages.append(
             {
@@ -123,7 +149,7 @@ def _messages(task: ModelInput, bindings: dict[str, GrantedTool]) -> list[dict[s
     return messages
 
 
-def _decision(result: Any, bindings: dict[str, GrantedTool]) -> Decision:
+def _decision(result: Any, bindings: dict[str, GrantedTool], allow_clarification: bool) -> Decision:
     try:
         (choice,) = result["choices"]
         message = choice["message"]
@@ -131,6 +157,16 @@ def _decision(result: Any, bindings: dict[str, GrantedTool]) -> Decision:
         if choice["finish_reason"] == "tool_calls" and len(calls) == 1:
             call = calls[0]
             function = call["function"]
+            if allow_clarification and function["name"] == _ASK_USER:
+                if call["type"] != "function" or not isinstance(function["arguments"], str):
+                    raise ModelResponseError("expected clarification function arguments")
+                args = json.loads(function["arguments"])
+                if not isinstance(args, dict) or args.keys() != {"question"}:
+                    raise ModelResponseError("clarification requires only a question")
+                question = args["question"]
+                if not isinstance(question, str) or not question.strip() or "\x00" in question:
+                    raise ModelResponseError("clarification requires a nonempty text question")
+                return Decision.ask(question.strip())
             tool = bindings.get(function["name"])
             if tool is None:
                 raise ModelResponseError("model requested an unadvertised function")
@@ -149,7 +185,13 @@ class ChatCompletionsModel:
     """Send one model request for one Core decision. Runtime runs sync callbacks in a thread."""
 
     def __init__(
-        self, *, base_url: str, model: str, api_key: str | None = None, timeout: float = 30.0
+        self,
+        *,
+        base_url: str,
+        model: str,
+        api_key: str | None = None,
+        timeout: float = 30.0,
+        allow_clarification: bool = False,
     ) -> None:
         endpoint = urlsplit(base_url)
         if (
@@ -178,6 +220,7 @@ class ChatCompletionsModel:
         self._model = model
         self._key = api_key
         self._timeout = timeout
+        self._allow_clarification = allow_clarification
 
     @staticmethod
     def accept_text(_task: Snapshot, candidate: str) -> None:
@@ -187,7 +230,9 @@ class ChatCompletionsModel:
 
     def __call__(self, task: ModelInput) -> Decision:
         bindings, functions = _functions(task)
-        messages = _messages(task, bindings)
+        if self._allow_clarification:
+            functions.append(_ASK_FUNCTION)
+        messages = _messages(task, bindings, self._allow_clarification)
         payload: dict[str, Any] = {"model": self._model, "messages": messages, "stream": False}
         if functions:
             payload["tools"] = functions
@@ -205,7 +250,7 @@ class ChatCompletionsModel:
             scope = json.dumps(task["context"], sort_keys=True).encode()
             headers["x-opencode-session"] = hashlib.sha256(scope).hexdigest()
         result = self._post(payload, headers)
-        return _decision(result, bindings)
+        return _decision(result, bindings, self._allow_clarification)
 
     def _post(self, payload: dict[str, Any], headers: dict[str, str]) -> Any:
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()

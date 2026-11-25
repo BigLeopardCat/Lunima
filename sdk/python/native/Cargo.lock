@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "lunima-python-runtime"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "lunima-core",
  "serde",

@@ -40,6 +40,9 @@ READ, UNAUTHORIZED, WRITE = (
     "Save my request",
 )
 BODY = "Synthetic integration fixture"
+CLARIFY = "Explain the relevant part of the policy"
+QUESTION = "Which part should I explain?"
+ANSWER = "The first condition"
 HTTP = build_opener(ProxyHandler({}))
 
 
@@ -80,6 +83,8 @@ def model_fixture(key):
             bindings = {}
             for tool in payload.get("tools", []):
                 function = tool["function"]
+                if function["name"] == "lunima_ask_user":
+                    continue
                 bound = json.loads(function["description"].rsplit("Lunima binding: ", 1)[1])
                 bindings[bound["tool"]] = (function["name"], bound["resource"])
             calls.append(
@@ -97,12 +102,16 @@ def model_fixture(key):
                 write_call = "ungranted-write"
             elif not observations:
                 write_call = bindings[domain.read][0]
+            elif goal == CLARIFY and {"role": "user", "content": ANSWER} not in messages:
+                write_call = "lunima_ask_user"
             elif goal == WRITE and len(observations) == 1:
                 write_call = bindings[domain.write][0]
             else:
                 write_call = None
             if write_call:
                 arguments = {"text": BODY} if goal == WRITE and observations else {}
+                if write_call == "lunima_ask_user":
+                    arguments = {"question": QUESTION}
                 message = {
                     "role": "assistant",
                     "tool_calls": [
@@ -115,6 +124,9 @@ def model_fixture(key):
                 }
             else:
                 message = {"role": "assistant", "content": observations[-1]}
+                if goal == CLARIFY:
+                    assert {"role": "assistant", "content": QUESTION} in messages
+                    message["content"] = ANSWER + ": " + observations[-1]
             result = json.dumps(
                 {
                     "choices": [
@@ -297,8 +309,32 @@ def verify(domain_name, root, model_url, model_key, calls, postgres):
         )
         assert not ledger(root)
         assert not write_attempts(root)
+        clarify = submit(base, reader, CLARIFY, "clarify-1")
+        waiting = wait_state(base, clarify, reader, "waiting")
+        (question,) = waiting["input_requests"]
+        assert question["state"] == "pending" and question["question"] == QUESTION
+        answer = {
+            "request": question["id"],
+            "version": waiting["version"],
+            "text": ANSWER,
+            "command_id": "answer-1",
+        }
 
     with web_server(env) as base:
+        assert request(base, clarify, reader) == waiting
+        request(base, clarify + "/reply", operator, payload=answer, status=404)
+        request(
+            base,
+            clarify + "/reply",
+            reader,
+            payload={**answer, "version": waiting["version"] + 1},
+            status=409,
+        )
+        request(base, clarify + "/reply", reader, payload=answer)
+        request(base, clarify + "/reply", reader, payload=answer)
+        clarified = wait_state(base, clarify, reader, "completed")
+        assert clarified["id"] == waiting["id"] and clarified["version"] == waiting["version"]
+        assert clarified["artifact"] == ANSWER + ": " + domain.facts
         assert request(base, read, reader) == state
         assert request(base, write, operator) == pending
         remainder = event_ids(base, read, reader, after=ids[-1])
@@ -321,6 +357,7 @@ def verify(domain_name, root, model_url, model_key, calls, postgres):
     assert sum(call["goal"] == READ for call in model_calls) == 2
     assert sum(call["goal"] == UNAUTHORIZED for call in model_calls) == 1
     assert sum(call["goal"] == WRITE for call in model_calls) == 3
+    assert [call["observed"] for call in model_calls if call["goal"] == CLARIFY] == [0, 1, 1]
     assert any(call["goal"] == UNAUTHORIZED and call["has_reader_history"] for call in model_calls)
     assert not any(call["goal"] == WRITE and call["has_reader_history"] for call in model_calls)
     for call in model_calls:
@@ -343,6 +380,8 @@ def verify(domain_name, root, model_url, model_key, calls, postgres):
         "event_ids_before_disconnect": ids,
         "event_ids_after_restart": remainder,
         "approval_recovered": True,
+        "clarification_recovered": True,
+        "clarification_task": clarified["id"],
         "idempotent_submissions_and_review": True,
         "same_command_ids_isolated_across_identities": True,
         "cross_identity_read_denied": True,

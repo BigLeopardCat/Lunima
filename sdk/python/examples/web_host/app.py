@@ -41,6 +41,7 @@ def create_app() -> Starlette:
         base_url=os.environ["LUNIMA_MODEL_URL"],
         model=os.environ["LUNIMA_MODEL"],
         api_key=os.environ["LUNIMA_MODEL_KEY"],
+        allow_clarification=True,
     )
     pg = os.environ.get("LUNIMA_WEB_POSTGRES")
 

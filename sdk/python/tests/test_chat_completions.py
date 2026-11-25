@@ -34,7 +34,7 @@ def choice(text=None, *, tool=None, args=None):
 
 
 @contextmanager
-def provider(respond):
+def provider(respond, *, allow_clarification=False):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -63,6 +63,7 @@ def provider(respond):
                     base_url=f"http://127.0.0.1:{server.server_port}/v1",
                     model="fixture",
                     api_key="fixture",
+                    allow_clarification=allow_clarification,
                 ),
                 requests,
             )
@@ -227,3 +228,43 @@ class ChatCompletionsContract(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ModelResponseError):
                     model({"goal": "test", "observations": []})
                 self.assertEqual(len(requests), 1)
+
+    def test_clarification_is_an_opt_in_native_decision(self):
+        view = {
+            "goal": "Compare the two records",
+            "observations": [],
+            "input_requests": [
+                {"state": "answered", "question": "Which two?", "reply": "A and B"},
+                {"state": "withdrawn", "question": "Obsolete question", "reply": None},
+            ],
+        }
+
+        def ask(_):
+            return 200, {}, choice(tool="lunima_ask_user", args={"question": "Which field?"})
+
+        with provider(ask) as (model, calls):
+            with self.assertRaisesRegex(ModelResponseError, "unadvertised"):
+                model(view)
+            self.assertNotIn("tools", calls[0][2])
+            self.assertNotIn("A and B", json.dumps(calls[0][2]))
+        with provider(ask, allow_clarification=True) as (model, calls):
+            self.assertEqual(model(view).value, {"RequestInput": "Which field?"})
+            payload = calls[0][2]
+            self.assertEqual(payload["tools"][0]["function"]["name"], "lunima_ask_user")
+            self.assertEqual(
+                payload["messages"][1:],
+                [
+                    {"role": "assistant", "content": "Which two?"},
+                    {"role": "user", "content": "A and B"},
+                ],
+            )
+        for args in ({}, {"question": " "}, {"question": 3}, {"question": "Q", "extra": "x"}):
+            with (
+                self.subTest(args=args),
+                provider(
+                    lambda _: (200, {}, choice(tool="lunima_ask_user", args=args)),
+                    allow_clarification=True,
+                ) as (model, _),
+            ):
+                with self.assertRaises(ModelResponseError):
+                    model(view)

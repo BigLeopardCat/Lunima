@@ -4,7 +4,7 @@ English · [简体中文](roadmap.zh-CN.md)
 
 ## Current capabilities and next steps
 
-The embeddable alpha pairs Rust Core 0.5.2 with Python SDK 0.4.2. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
+The embeddable alpha pairs Rust Core 0.5.2 with Python SDK 0.4.3. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
 
 | Capability | Current behavior | Where to verify it |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ The migration target is the full Lingyue blog agent. Use its LangChain model loo
 2. **P1 compares interaction and recovery.** With the same inputs and grants, compare steering, disconnection, review and restart across runtimes. Use an isolated write ledger. Lose a receipt after the blog commits, reconcile by operation ID and count actual writes. Before transferring schedules, verify time zones, overdue execution, cancellation and notification deduplication. Give each task one runtime owner. Run paired standard agent evaluations when the model, discovery or decision policy changes. Keep Core concurrency and recovery regressions on both databases.
 3. **P2 follows observed gaps.** Provide a minimal reproduction and identify the layer that owns the missing public contract. For example, define provenance, visibility and read behavior after revocation before adding cross-conversation references to article evidence. Extend parity to author editing and authorized administration, then switch by conversation. Let the old runtime finish or recover its own active tasks and approvals.
 
-Check clarification on the first integration. The SDK exposes `Decision.ask(question)` and the Web example accepts `/reply` on the original task. The 0.4.2 reference Chat Completions adapter maps provider output to tool calls or text completion. Trace how a model requests a wait and verify that the resumed call receives the earlier evidence and the user's reply. [SDK decisions](../sdk/python/src/lunima/contracts.py) · [Reference adapter](../sdk/python/src/lunima/chat_completions.py)
+Check clarification on the first integration. The SDK exposes `Decision.ask(question)` and the Web example accepts `/reply` on the original task. The 0.4.3 reference adapter supports `allow_clarification=True`. The Web example enables it so a model can request a durable wait and resume with the user's reply and authorized tool receipts. Verify when Lingyue's actual model chooses to clarify during migration. [SDK decisions](../sdk/python/src/lunima/contracts.py) · [Reference adapter](../sdk/python/src/lunima/chat_completions.py)
 
 ## Architecture boundaries
 

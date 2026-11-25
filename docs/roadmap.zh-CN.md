@@ -4,7 +4,7 @@
 
 ## 当前能力与下一步
 
-当前可嵌入的 Alpha 版本为 Rust Core 0.5.2 和 Python SDK 0.4.2。每个任务数据库由一个调度器持有，宿主设置执行槽数，让独立任务并行运行。用户认证、工具授权和入口路由由宿主管理。SQLite 和 PostgreSQL 提供相同的控制与恢复契约。[双宿主验收与复现](host-validation.zh-CN.md) · [Python API](../sdk/python/docs/api.zh-CN.md)
+当前可嵌入的 Alpha 版本为 Rust Core 0.5.2 和 Python SDK 0.4.3。每个任务数据库由一个调度器持有，宿主设置执行槽数，让独立任务并行运行。用户认证、工具授权和入口路由由宿主管理。SQLite 和 PostgreSQL 提供相同的控制与恢复契约。[双宿主验收与复现](host-validation.zh-CN.md) · [Python API](../sdk/python/docs/api.zh-CN.md)
 
 | 能力 | 已实现的行为 | 验证入口 |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Core 的增量以跨宿主必须一致的行为为准，例如持久等待、目
 2. **P1 对齐交互与恢复。** 用相同输入和授权对照两套运行时的中途改口、断线、审批和重启。写入用隔离账本；模拟博客已经写成功、执行器没收到回执，按操作编号查账并核对实际写入次数。定时任务分别验证时区、到期补跑、取消和通知去重，再决定调度归属。同一项任务只由一个运行时拥有。标准多轮评测在模型、工具发现或决策策略变化时做同条件对照，Core 的双库并发与恢复回归持续运行。
 3. **P2 由迁移缺口驱动。** 用最小复现指出缺失的公开接口及所属层。例如两个会话间引用文章阅读结果，应先定义来源、可见范围及撤权后的读行为，再决定 SDK 或 Core 的改动。将迁移覆盖到作者编辑和授权管理后，按会话逐步切换；旧运行时负责结束或恢复它拥有的在途任务和审批。
 
-第一次接入时重点核对澄清。SDK 已暴露 `Decision.ask(question)`，Web 示例也接受对原任务的 `/reply`。0.4.2 的参考 Chat Completions 适配器只把模型输出映射为工具调用或文本完成。迁移验收应追踪模型如何发起等待，以及恢复后的模型调用是否收到先前的证据和用户答复。[SDK 决策契约](../sdk/python/src/lunima/contracts.py) · [参考适配器](../sdk/python/src/lunima/chat_completions.py)
+第一次接入时重点核对澄清。SDK 已暴露 `Decision.ask(question)`，Web 示例也接受对原任务的 `/reply`。SDK 0.4.3 的参考适配器支持 `allow_clarification=True`。Web 示例启用后，模型可以请求澄清，恢复时能看到原任务的用户答复和获准工具回执。迁移时还需验证泠月喵的真实模型能在合适的时机选择追问。[SDK 决策契约](../sdk/python/src/lunima/contracts.py) · [参考适配器](../sdk/python/src/lunima/chat_completions.py)
 
 ## 架构边界
 
