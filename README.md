@@ -145,6 +145,14 @@ Start the desktop with `./scripts/desktop.ps1`. Open a folder in the sidebar, se
 
 The grant belongs to this conversation and survives restart once the conversation has its first message. The × beside **工作目录** revokes it. Replacing the grant, archiving the conversation or deleting it invalidates pending file operations. Closing the file browser closes its tree. To reproduce the real-window read, approval and file checks with a loopback model on Windows, run `./scripts/check.ps1 -Desktop` and inspect the terminal result. [Desktop file acceptance](apps/desktop/tests/attachments.mjs)
 
+### Run local commands from chat
+
+On Windows, start Lunima with `./scripts/desktop.ps1` or the desktop installer. Open a project folder, select **设为此对话的工作目录**, then enable **允许提议 PowerShell 命令** for that chat. For example, ask “Run Git status here and summarize the uncommitted changes.” Git and other programs must already be installed to use them.
+
+The approval card shows the exact PowerShell script and its starting directory. Approval runs it as the current Windows user, with access to files and programs outside that directory. Each invocation starts a fresh noninteractive shell with a two-minute limit. For an external CLI, end the script with `exit $LASTEXITCODE` to preserve its exact exit code. Expand the turn’s execution record to see its exit code, standard output and standard error. Output is bounded. Cancel the task or revoke command access to stop the running process tree. Changes made before cancellation may already be on disk.
+
+From the checkout, run `./scripts/check.ps1 -Desktop` on Windows. The desktop regression submits a command through chat, checks the file on disk before and after approval, checks both output streams, and declines another command. Results appear in the terminal. [Desktop acceptance](apps/desktop/tests/attachments.mjs)
+
 ### Read a website into a local document
 
 With Edge and Node.js installed on Windows, run the following from the checkout. On first use, the launcher downloads the pinned Microsoft Playwright MCP package. It prints the endpoint and allowed origin and starts a separate headless Edge profile. Keep the terminal open while using the browser tool. The installer includes the same launcher and configuration under `browser/` in the installation directory.

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, File, Folder, FolderOpen, X } from 'lucide-react'
-import { closeSourceFolder, getFolderAccess, listSourceFolder, openSourceFolder, readSourceFile, setFolderAccess, type FolderAccess, type SourceEntry, type SourceFolder } from './workspaceFiles'
+import { closeSourceFolder, listSourceFolder, openSourceFolder, readSourceFile, type SourceEntry, type SourceFolder, type useFolderAccess } from './workspaceFiles'
 
 interface EntryActions {
   disabled: boolean
@@ -45,37 +45,31 @@ function Entries({ folderId, path, disabled, openFile }: EntryActions & { folder
   return <ul>{entries.map(entry => <Entry key={entry.path} entry={entry} folderId={folderId} disabled={disabled} openFile={openFile}/>)}</ul>
 }
 
-function ConversationFolder({ conversation, folder, disabled }: { conversation: string; folder: SourceFolder | null; disabled: boolean }) {
-  const [access, setAccess] = useState<FolderAccess | null>()
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
-  useEffect(() => {
-    let active = true
-    getFolderAccess(conversation).then(value => { if (active) setAccess(value) })
-      .catch(e => { if (active) setError(String(e)) })
-    return () => { active = false }
-  }, [conversation])
-  async function change(id: string | null) {
-    setPending(true)
-    setError('')
-    try { setAccess(await setFolderAccess(conversation, id, access?.revision ?? null)) }
-    catch (e) {
-      setError(String(e))
-      try { setAccess(await getFolderAccess(conversation)) } catch { /* Keep the original error visible. */ }
-    } finally { setPending(false) }
-  }
+type FolderSettings = ReturnType<typeof useFolderAccess>
+
+function ConversationFolder({ settings, folder, disabled }: { settings: FolderSettings; folder: SourceFolder | null; disabled: boolean }) {
+  const { access, pending, error, changeFolder, changeCommands } = settings
+  const commandsHelp = useId()
   return <>
-    {access && <div className="folder-heading"><span className="folder-row" title={access.name}>工作目录 · {access.name}</span>
-      <button type="button" className="close-folder" aria-label="撤销此对话的目录授权" title="撤销此对话的目录授权" disabled={pending} onClick={() => void change(null)}><X size={14}/></button></div>}
+    {access && <>
+      <div className="folder-heading"><span className="folder-row" title={access.root}>工作目录 · {access.name}</span>
+        <button type="button" className="close-folder" aria-label="撤销此对话的目录授权" title="撤销此对话的目录授权" disabled={pending} onClick={() => void changeFolder(null)}><X size={14}/></button>
+      </div>
+      <div className="folder-commands">
+        <label><input type="checkbox" checked={access.commands} disabled={disabled || pending} aria-describedby={commandsHelp}
+          onChange={event => void changeCommands(event.target.checked)}/>允许提议 PowerShell 命令</label>
+        <small id={commandsHelp}>每条命令须经你确认。命令以当前 Windows 用户的权限运行，可影响工作目录以外的内容。</small>
+      </div>
+    </>}
     {folder && <button type="button" className="folder-row" disabled={disabled || pending || access === undefined}
-      title="允许此对话读取目录内容；新建文档时确认" onClick={() => void change(folder.id)}>
+      title="允许此对话读取目录内容，新建文档时确认" onClick={() => void changeFolder(folder.id)}>
       {access ? '将所选文件夹设为工作目录' : '设为此对话的工作目录'}
     </button>}
     {error && <small className="folder-status" role="alert">{error}</small>}
   </>
 }
 
-export default function WorkspaceFilesPanel({ attach, disabled, conversation }: { attach: (read: () => Promise<File | null>) => Promise<void>; disabled: boolean; conversation?: string }) {
+export default function WorkspaceFilesPanel({ attach, disabled, settings }: { attach: (read: () => Promise<File | null>) => Promise<void>; disabled: boolean; settings?: FolderSettings }) {
   const [folder, setFolder] = useState<SourceFolder | null>(null)
   const [expanded, setExpanded] = useState(true)
   const [selecting, setSelecting] = useState(false)
@@ -131,7 +125,7 @@ export default function WorkspaceFilesPanel({ attach, disabled, conversation }: 
   return <section className="workspace-folders" aria-label="文件夹">
     <button type="button" className="history open-folder" disabled={selecting} onClick={() => void open()}><FolderOpen size={16}/>打开文件夹</button>
     {error && <small className="folder-status" role="alert">{error}</small>}
-    {conversation && <ConversationFolder key={conversation} conversation={conversation} folder={folder} disabled={disabled || selecting}/>}
+    {settings && <ConversationFolder settings={settings} folder={folder} disabled={disabled || selecting}/>}
     {folder && <>
       <div className="folder-heading">
         <button type="button" className="folder-row" title={folder.name} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>

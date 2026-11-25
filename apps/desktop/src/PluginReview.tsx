@@ -1,5 +1,6 @@
 import { Fragment } from 'react'
 import type { ActionReview, ReviewChoice } from './client'
+import type { FolderAccess } from './workspaceFiles'
 
 const qqActions: Record<string, string> = {
   'c2c.send': '发送 QQ 私聊消息',
@@ -87,7 +88,9 @@ export interface ReviewControls {
   stop: () => void
 }
 
-export default function PluginReview({ approval, controls }: { approval: ActionReview; controls?: ReviewControls }) {
+export default function PluginReview({ approval, controls, folderAccess }: {
+  approval: ActionReview; controls?: ReviewControls; folderAccess?: FolderAccess | null
+}) {
   const { action, request } = approval
   const input = parse(action.input)
   const binding = parse(action.resource)
@@ -97,6 +100,9 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
   const body = object(args?.body)
   const qq = plugin === 'qq'
   const createDocument = plugin === 'workspace_files' && operation === 'create_document'
+  const runCommand = plugin === 'workspace_files' && operation === 'run_command'
+  const command = runCommand && typeof args?.command === 'string' ? args.command : undefined
+  const workingFolder = folderAccess?.commands && folderAccess.revision === binding?.revision ? folderAccess.root : undefined
   const submitForm = plugin === 'browser' && operation === 'submit_form'
   const form = submitForm ? browserForm(args) : undefined
   const operationLabel = createDocument ? '新建文档' : qq && Object.hasOwn(qqActions, operation) ? qqActions[operation] : operation === 'send' ? '发送消息' : operation
@@ -115,20 +121,29 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
       ? '执行后，相关成员也会被加入黑名单。'
       : `确认后将通过 ${endpoint} 执行。发送新要求会撤回这次确认。`
   const declined = approval.kind === 'action_declined'
+  const canApprove = (!submitForm || Boolean(form)) && (!runCommand || Boolean(command && workingFolder))
 
-  return <section className="plugin-review" aria-label={submitForm ? '表单提交确认' : '插件操作确认'}>
-    <h3>{declined ? '已拒绝这次操作' : submitForm ? '确认表单内容' : '确认插件操作'}</h3>
-    {submitForm ? form ? <>
+  return <section className="plugin-review" aria-label={runCommand ? 'PowerShell 命令确认' : submitForm ? '表单提交确认' : '插件操作确认'}>
+    <h3>{declined ? '已拒绝这次操作' : runCommand ? '确认 PowerShell 命令' : submitForm ? '确认表单内容' : '确认插件操作'}</h3>
+    {runCommand ? <>
       <dl>
-        <dt>网页地址</dt><dd className="plugin-review-form-value">{form.url}</dd>
-        <dt>提交地址</dt><dd className="plugin-review-form-value">{form.action}</dd>
+        <dt>工作目录</dt><dd className="plugin-review-verbatim">
+          {workingFolder ?? (folderAccess === undefined ? '正在核对工作目录授权…' : '工作目录授权已变更或 PowerShell 已关闭。')}
+        </dd>
+      </dl>
+      {command ? <pre aria-label="PowerShell 脚本" tabIndex={0}><code>{command}</code></pre> : <p role="alert">无法核对命令内容。</p>}
+      <p>命令以当前 Windows 用户的权限运行，可读取或修改工作目录以外的内容。</p>
+    </> : submitForm ? form ? <>
+      <dl>
+        <dt>网页地址</dt><dd className="plugin-review-verbatim">{form.url}</dd>
+        <dt>提交地址</dt><dd className="plugin-review-verbatim">{form.action}</dd>
       </dl>
       <section aria-label="表单字段">
         <strong>表单字段</strong>
         <dl className="plugin-review-form-fields">
           {form.fields.map(([name, value]) => <Fragment key={name}>
-            <dt className="plugin-review-form-value">{name}</dt>
-            <dd className="plugin-review-form-value">{value || <small>（空值）</small>}</dd>
+            <dt className="plugin-review-verbatim">{name}</dt>
+            <dd className="plugin-review-verbatim">{value || <small>（空值）</small>}</dd>
           </Fragment>)}
         </dl>
       </section>
@@ -139,7 +154,7 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
     </dl>}
     {declined ? <p>可以补充或调整本轮要求。</p> :
       controls?.submitted ? <p role="status">已提交决定，正在更新…</p> :
-      controls && (!submitForm || form) && <p>{consequence}</p>}
+      controls && !runCommand && canApprove && <p>{consequence}</p>}
     <details>
       <summary>技术详情</summary>
       <dl>
@@ -152,10 +167,10 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
     {controls && <div className="card-actions">
       {declined ? <button type="button" disabled={controls.disabled} onClick={controls.stop}>结束本轮</button> :
         <>
-          <button type="button" className="primary" disabled={controls.disabled || (submitForm && !form)}
-            onClick={() => controls.decide(request, 'Approve')}>{submitForm ? '确认提交表单' : '允许执行'}</button>
+          <button type="button" className="primary" disabled={controls.disabled || !canApprove}
+            onClick={() => controls.decide(request, 'Approve')}>{runCommand ? '确认运行命令' : submitForm ? '确认提交表单' : '允许执行'}</button>
           <button type="button" className="quiet" disabled={controls.disabled}
-            onClick={() => controls.decide(request, 'Decline')}>{submitForm ? '拒绝提交表单' : '拒绝'}</button>
+            onClick={() => controls.decide(request, 'Decline')}>{runCommand ? '拒绝运行命令' : submitForm ? '拒绝提交表单' : '拒绝'}</button>
         </>}
     </div>}
   </section>

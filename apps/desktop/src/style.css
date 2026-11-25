@@ -118,6 +118,9 @@ nav { flex: 1; min-height: 0; overflow-y: auto; }
 .folder-file { padding-left: 21px; }
 .folder-status { display: block; padding: 4px 8px; overflow-wrap: anywhere; }
 .folder-status button { margin-left: 6px; padding: 2px 5px; }
+.folder-commands { display: grid; gap: 3px; padding: 4px 6px; font-size: 12px; }
+.folder-commands label { display: flex; align-items: start; gap: 5px; cursor: pointer; }
+.folder-commands small { color: var(--muted); line-height: 1.45; }
 .sidebar-footer { flex: 0 0 auto; border-top: 1px solid var(--line); padding-top: 7px; }
 .connection { display: flex; align-items: center; gap: 7px; padding: 5px 10px 7px; color: var(--muted); font-size: 11px; }
 .connection i { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); }
@@ -150,7 +153,7 @@ main { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minm
 .plugin-review-content { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-wrap; }
 .plugin-review .plugin-review-form-fields { grid-template-columns: minmax(0, 1fr); }
 .plugin-review-form-fields dt:not(:first-child) { margin-top: 5px; }
-.plugin-review-form-value { white-space: break-spaces; }
+.plugin-review-verbatim { white-space: break-spaces; }
 .plugin-review details { margin-top: 4px; }
 .plugin-review summary { width: fit-content; cursor: pointer; }
 .plugin-review pre { margin: 4px 0 0; max-height: 14rem; overflow: auto; white-space: pre-wrap; }
@@ -189,6 +192,9 @@ button.message-source:hover, .chat-reference:hover { text-decoration: underline;
 .chat-actions ol { list-style: none; border-left: 1px solid var(--line); padding: 0 0 0 14px; margin: 8px 0 12px 6px; }
 .chat-actions li { display: flex; align-items: baseline; gap: 14px; padding: 3px 0; }
 .chat-actions small { font-size: 11px; }
+.command-output { margin: 6px 0 10px 20px; }
+.command-output header { color: var(--ink); font-weight: 600; }
+.command-output pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18em; overflow-y: auto; user-select: text; }
 .thread { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 :is(.thread, nav, .document article, .palette-results, textarea)::-webkit-scrollbar { width: 6px; height: 6px; }
 :is(.thread, nav, .document article, .palette-results, textarea)::-webkit-scrollbar-track { background: transparent; }

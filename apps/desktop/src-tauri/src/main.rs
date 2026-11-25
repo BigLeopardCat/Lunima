@@ -342,6 +342,7 @@ fn run() -> Result<()> {
             source_folders::read_source_file,
             source_folders::tools::folder_access,
             source_folders::tools::set_folder_access,
+            source_folders::tools::set_folder_commands,
             browser_mcp::browser_access,
             browser_mcp::set_browser_access,
             integration,

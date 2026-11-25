@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,8 +9,30 @@ import { promisify } from 'node:util'
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
 
+const documentGoal = '查找项目标记并整理成摘录.md'
+const approveGoal = '用 PowerShell 检查项目标记，并在工作目录写一个验证文件。'
+const approveReply = '已检查项目标记并写入验证文件。'
+const declineGoal = '请用 PowerShell 另外写一个待确认的验证文件。'
+const marker = 'verified project marker'
+const commandScript = [
+  "if (-not (Select-String -LiteralPath 'src/nested.rs' -SimpleMatch 'FOLDER_MARKER' -Quiet)) { exit 1 }",
+  `[IO.File]::WriteAllText((Join-Path (Get-Location).Path 'approved-cli.txt'), '${marker}')`,
+  "[Console]::WriteLine('project marker found')",
+  "[Console]::Error.WriteLine('fixture stderr')",
+  'exit 0',
+].join('\n')
+const declinedScript = "[IO.File]::WriteAllText((Join-Path (Get-Location).Path 'declined-cli.txt'), 'declined')"
+const useWorkspace = (operation, args) => ({ action: 'use_plugin', plugin: 'workspace_files', operation, arguments: args })
+
+function replyWithAction(res, action) {
+  res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', tool_calls: [{
+    id: 'folder-turn', type: 'function', function: { name: 'lunima_decide', arguments: JSON.stringify(action) },
+  }] } }] }))
+}
+
 export async function testAttachments(page, shot, desktopPid, directory) {
   const calls = []
+  const commandReceipts = []
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
     const chunks = []
@@ -21,23 +43,33 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     const last = payload.messages.at(-1).content
     if (typeof last === 'string' && last.startsWith('{')) {
       const plan = JSON.parse(last)
-      if (plan.goal === '查找项目标记并整理成摘录.md') {
+      if (plan.goal === documentGoal) {
         const receipts = plan.plugin_results
-        const used = (operation, args) => ({action:'use_plugin',plugin:'workspace_files',operation,arguments:args})
+        assert.ok(!plan.plugins.workspace_files.includes('run_command'))
         let action
-        if (!receipts.length) action = used('list', {path:''})
+        if (!receipts.length) action = useWorkspace('list', {path:''})
         else if (receipts[0].request === 'list') {
           assert.ok(JSON.parse(receipts[0].result).entries.some(e => e.directory && e.name === 'src'))
-          action = used('read', {path:'src/nested.rs'})
+          action = useWorkspace('read', {path:'src/nested.rs'})
         } else if (receipts[0].request === 'read') {
-          action = used('create_document', {name:'摘录.md',text:JSON.parse(receipts[0].result).text})
+          action = useWorkspace('create_document', {name:'摘录.md',text:JSON.parse(receipts[0].result).text})
         } else {
           assert.equal(JSON.parse(receipts[0].result).created, '摘录.md')
           action = {action:'answer',text:'已生成项目摘录。'}
         }
-        res.end(JSON.stringify({choices:[{message:{role:'assistant',tool_calls:[{
-          id:'folder-turn',type:'function',function:{name:'lunima_decide',arguments:JSON.stringify(action)}
-        }]}}]}))
+        replyWithAction(res, action)
+        return
+      }
+      if (plan.goal === approveGoal || plan.goal === declineGoal) {
+        assert.ok(plan.plugins.workspace_files.includes('run_command'))
+        const receipt = plan.plugin_results.find(result => result.request === 'run_command')
+        if (receipt) {
+          commandReceipts.push({ goal: plan.goal, receipt: JSON.parse(receipt.result) })
+          replyWithAction(res, { action: 'answer', text: approveReply })
+        } else {
+          const command = plan.goal === approveGoal ? commandScript : declinedScript
+          replyWithAction(res, useWorkspace('run_command', { command }))
+        }
         return
       }
     }
@@ -152,7 +184,10 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     await folderPicker('-PickFolder', project)
     await button('设为此对话的工作目录').click()
     await button('撤销此对话的目录授权').waitFor()
-    await composer.fill('查找项目标记并整理成摘录.md')
+    const allowCommands = page.getByRole('checkbox', { name: '允许提议 PowerShell 命令' })
+    await allowCommands.waitFor()
+    assert.equal(await allowCommands.isChecked(), false)
+    await composer.fill(documentGoal)
     await button('发送消息').click()
     const review = page.getByRole('region', {name:'插件操作确认'})
     await review.getByText('摘录.md', {exact:true}).waitFor()
@@ -160,9 +195,60 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     await review.getByRole('button', {name:'允许执行'}).click()
     await page.getByText('已生成项目摘录。', {exact:true}).waitFor()
     assert.ok((await readFile(path.join(project,'摘录.md'), 'utf8')).includes('从文件夹选中的代码'))
+
+    await allowCommands.check()
+    await page.getByRole('checkbox', { name: '允许提议 PowerShell 命令', checked: true }).waitFor()
+    await composer.fill(approveGoal)
+    await button('发送消息').click()
+    const commandReview = page.getByRole('region', { name: 'PowerShell 命令确认' })
+    const script = commandReview.locator('pre[aria-label="PowerShell 脚本"]')
+    await script.waitFor()
+    assert.equal(await script.textContent(), commandScript)
+    const expectedFolder = await realpath(project)
+    await commandReview.getByText(expectedFolder).waitFor()
+    const reviewedFolder = await commandReview.locator('dd').first().textContent()
+    assert.equal(path.toNamespacedPath(reviewedFolder), path.toNamespacedPath(expectedFolder))
+    await commandReview.getByText(/当前 Windows 用户.*工作目录以外/).waitFor()
+    const approvedFile = path.join(project, 'approved-cli.txt')
+    await assert.rejects(access(approvedFile), { code: 'ENOENT' })
+    await shot(page, 'powershell-review')
+    await commandReview.getByRole('button', { name: '确认运行命令' }).click()
+    const result = page.getByText(approveReply, { exact: true })
+    await result.waitFor()
+    assert.equal(await readFile(approvedFile, 'utf8'), marker)
+    assert.equal(commandReceipts.length, 1)
+    assert.equal(commandReceipts[0].goal, approveGoal)
+    assert.equal(commandReceipts[0].receipt.exit_code, 0)
+    assert.equal(commandReceipts[0].receipt.stdout.trim(), 'project marker found')
+    assert.equal(commandReceipts[0].receipt.stderr.trim(), 'fixture stderr')
+    const record = page.locator('.exchange').filter({ has: result }).locator('details[aria-label="执行记录"]')
+    await record.locator('summary').click()
+    const output = record.getByRole('region', { name: 'PowerShell 输出' })
+    await output.getByText('PowerShell · 退出码 0', { exact: true }).waitFor()
+    await output.getByText('project marker found', { exact: true }).waitFor()
+    await output.getByText('fixture stderr', { exact: true }).waitFor()
+
+    await composer.fill(declineGoal)
+    await button('发送消息').click()
+    await script.waitFor()
+    assert.equal(await script.textContent(), declinedScript)
+    const declinedFile = path.join(project, 'declined-cli.txt')
+    await assert.rejects(access(declinedFile), { code: 'ENOENT' })
+    await allowCommands.uncheck()
+    await page.getByRole('checkbox', { name: '允许提议 PowerShell 命令', checked: false }).waitFor()
+    await commandReview.getByText('工作目录授权已变更或 PowerShell 已关闭。', { exact: true }).waitFor()
+    assert.ok(await commandReview.getByRole('button', { name: '确认运行命令' }).isDisabled())
+    await commandReview.getByRole('button', { name: '拒绝运行命令' }).click()
+    await commandReview.getByRole('heading', { name: '已拒绝这次操作' }).waitFor()
+    await commandReview.getByRole('button', { name: '结束本轮' }).click()
+    await commandReview.waitFor({ state: 'hidden' })
+    await assert.rejects(access(declinedFile), { code: 'ENOENT' })
+    assert.equal(commandReceipts.length, 1)
+
     await button('撤销此对话的目录授权').click()
     await button('撤销此对话的目录授权').waitFor({state:'hidden'})
     console.log(JSON.stringify({workspaceFiles:'listed, read, reviewed, created and revoked', created:'摘录.md'}))
+    console.log(JSON.stringify({ powerShell: 'explicitly enabled, reviewed, executed and declined', exitCode: 0, created: 'approved-cli.txt' }))
   } finally {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))

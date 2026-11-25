@@ -168,6 +168,14 @@ OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/infe
 
 授权按对话保存。发出首条消息、建立会话后，重启仍可使用。「工作目录」旁的 × 可以撤销授权。更换授权、归档或删除会话后，原授权下的待执行操作失效。「关闭文件夹」只收起文件浏览器。在 Windows 运行 `./scripts/check.ps1 -Desktop`，终端会报告使用回环模型、真实 WebView2 及文件系统的复验结果。[桌面文件验收](apps/desktop/tests/attachments.mjs)
 
+### 从聊天执行本机命令
+
+在 Windows 安装桌面版，或在仓库运行 `./scripts/desktop.ps1`。打开项目文件夹，点 **设为此对话的工作目录**，勾选 **允许提议 PowerShell 命令**。例如，装有 Git 时可以说「在这里运行 Git，列出还没提交的改动并解释结果」。
+
+确认卡会显示完整的 PowerShell 命令和起始目录。点批准后，命令以当前 Windows 用户的权限运行，也能访问工作目录以外的文件和程序。每次执行都会新开一个非交互式 Shell，单次限时两分钟。若需要外部程序的原始退出码，命令末尾可写 `exit $LASTEXITCODE`。展开这一轮的「执行记录」可以查看退出码、标准输出和标准错误，过长的输出会截断。取消任务或撤回命令授权会终止正在运行的进程树，已经写入磁盘的更改可能保留。
+
+在 Windows 的仓库根目录运行 `./scripts/check.ps1 -Desktop` 可复验。从真实聊天提交命令，对照批准前后的磁盘文件，读取两路输出，再拒绝另一条命令，结果显示在终端。[桌面验收用例](apps/desktop/tests/attachments.mjs)
+
 ### 把网页资料整理成本地文档
 
 Windows 需安装 Edge 和带 npm 的 Node.js。在仓库根目录运行下面的命令。脚本首次运行时下载固定版本的微软 Playwright MCP，使用独立的无界面 Edge 配置，并打印本机服务地址和获准网站。使用期间保持终端打开。安装包也在安装目录的 `browser/` 中提供同一份脚本和配置。

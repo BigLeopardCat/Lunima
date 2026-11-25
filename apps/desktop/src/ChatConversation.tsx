@@ -6,6 +6,7 @@ import { modelCall, review, waitingReceipts } from './conversationInput'
 import { SentAttachments } from './AttachmentList'
 import PluginReview, { type ReviewControls } from './PluginReview'
 import { ChatActions, LinkedText, timeDivider, Waiting } from './ChatActivity'
+import type { FolderAccess } from './workspaceFiles'
 
 const ChatMarkdown = lazy(() => import('./ChatMarkdown'))
 
@@ -15,13 +16,14 @@ interface Props {
   rooms: Summary[]
   actions: Actions
   reviewControls?: ReviewControls
+  folderAccess?: FolderAccess | null
   showCall: (task: string, operation: string) => void
   restoreUnsent?: (turn: Turn) => void
   inputChoices?: { request: string; disabled: boolean; select: (value: string) => void }
   saveMemory?: (turn: Turn) => void
 }
 
-export default function ChatConversation({ turns, task, rooms, actions, reviewControls, showCall, restoreUnsent, saveMemory, inputChoices }: Props) {
+export default function ChatConversation({ turns, task, rooms, actions, reviewControls, folderAccess, showCall, restoreUnsent, saveMemory, inputChoices }: Props) {
   let previous: number | undefined
   const stamp = (at?: number) => {
     const divider = timeDivider(at, previous)
@@ -96,14 +98,14 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
             {receipt.withdrawn_peers > 0 && ` · 撤回 ${receipt.withdrawn_peers} 项协作`}</small>
         </div></Fragment>
       })}
-      {!inbound && <ChatActions activity={turn.activity}/>}
+      {!inbound && <ChatActions turn={turn} snapshot={current ? task : undefined}/>}
       {turn.artifact && turn.origin !== 'finding' && stamp(turn.answered_at_ms)}
       {!inbound && <div className="model-reply" aria-label="Lunima 的回复">
         {turn.artifact ? <Suspense fallback={<div className="plain-reply">{turn.artifact}</div>}><ChatMarkdown text={turn.artifact}/></Suspense> :
           pending && current && task.progress ? <div className="plain-reply">{task.progress}</div> :
           pending || waitingForPeers ? <Waiting label={waitingForPeers ? '等待协作者回复' : modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}/> :
           !askingUser && !(waiting && receipts.length) && !approval && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}
-        {approval && <PluginReview key={approval.request} approval={approval} controls={reviewControls}/>}
+        {approval && <PluginReview key={approval.request} approval={approval} controls={reviewControls} folderAccess={folderAccess}/>}
         {turn.model_failure && restoreUnsent && <button className="link" type="button" onClick={() => restoreUnsent(turn)}>
           {turn.model_failure === 'undelivered' ? '恢复未送达的草稿' : '复制到输入框'}</button>}
         {!current && turn.state === 'waiting' && actions.canOpen(turn.id) &&

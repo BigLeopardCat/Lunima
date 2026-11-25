@@ -12,6 +12,7 @@ import { useWorkspace } from './useWorkspace'
 import { useConversationSidebar } from './useConversationSidebar'
 import ChatConversation from './ChatConversation'
 import WorkspaceFilesPanel from './WorkspaceFilesPanel'
+import { useFolderAccess } from './workspaceFiles'
 import { integrate, type Connections, type ModelProfile, type SettingsTab } from './integrationClient'
 import { emptyDraft, stageChatAttachment, withAttachments, type Draft } from './chatAttachments'
 
@@ -69,6 +70,8 @@ export default function App() {
   const expired = draft.address !== undefined && draft.address !== address
   const loading = Boolean(work.id && !task)
   const ownerConversation = work.info && !loading && !readOnly ? room ?? (!work.id ? newRoom : undefined) : undefined
+  const folderSettings = useFolderAccess(ownerConversation)
+  const reviewFolder = ownerConversation && !folderSettings.error ? folderSettings.pending ? undefined : folderSettings.access : null
   const available = work.info?.supports_chat ? profiles.filter(p => p.models.length > 0) : []
   const originalChoice = originalModel && JSON.stringify([originalModel.profile, originalModel.model])
   const pinned = preferences[scope]
@@ -381,7 +384,7 @@ export default function App() {
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
         <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || readOnly}
-          conversation={ownerConversation}/>
+          settings={ownerConversation ? folderSettings : undefined}/>
         <ConversationHistory rooms={rooms} index={work.info?.supports_conversation_management ? work.conversations : undefined} selected={room ?? work.id ?? undefined}
           disabled={busy} choose={choose} manage={manageConversation}/>
         <footer className="sidebar-footer"><div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
@@ -395,7 +398,7 @@ export default function App() {
       {task && <span className={'task-state state-' + task.state}>{approval?.kind === 'action_approval' ? '待确认' :
         approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
-        {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall}
+        {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall} folderAccess={reviewFolder}
           inputChoices={openInput && !readOnly && task.version === taskVersion ? { request: openInput.id,
             disabled: busy || answeredChoice === openInput.id, select: value => {
               void mutate(JSON.stringify(['reply', task.id, task.version, openInput.id, value]),

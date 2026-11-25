@@ -1,6 +1,6 @@
 [package]
 name = "lunima-desktop"
-version = "0.6.13"
+version = "0.6.14"
 edition.workspace = true
 rust-version.workspace = true
 
@@ -33,7 +33,7 @@ lunima-qq-plugin = { path = "../../../crates/lunima-qq-plugin", features = ["tes
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [features]
 default = ["custom-protocol", "qq-plugin"]

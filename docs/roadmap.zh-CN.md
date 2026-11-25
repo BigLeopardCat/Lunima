@@ -47,6 +47,8 @@ Core 的增量以跨宿主必须一致的行为为准，例如持久等待、目
 
 ## 架构边界
 
+桌面端优先推进本机 CLI 工作流。桌面 0.6.14 从所有者对话中执行经确认的 PowerShell 命令，并提供起始目录、退出码和运行输出。Windows 进程和权限归桌面宿主，Core 提供审批、取消与恢复。后续长时间构建需要增量输出和可配置的执行时限；交互式终端还需定义持久会话、输入路由和断线重连。[试用本机命令](../README.zh-CN.md#从聊天执行本机命令)
+
 | 归属 | 职责 |
 | --- | --- |
 | Core | 管理任务和目标版本、调度、等待、授权范围、审批绑定、派发事务、操作 ID、回执和恢复。SQLite 与 PostgreSQL 对宿主提供一致的任务语义。 |
@@ -59,7 +61,7 @@ Core 的增量以跨宿主必须一致的行为为准，例如持久等待、目
 
 [分层设计与验收场景](adr/0005-tool-discovery.zh-CN.md)
 
-桌面 0.6.11 已支持按会话授权工作目录。规划器可发现目录与文档读取操作，并提议生成一份文档，用户批准后写入。桌面 0.6.12 已接入微软 Playwright MCP，可以在指定对话读取获准网站的可见文本，再提议生成带来源的本地文档。此后接 Windows 辅助功能接口，验证选定窗口中某个控件的操作和实际结果。SDK 已可注册工具、枚举已连接的 MCP 服务。[桌面目录契约](adr/0005-tool-discovery.zh-CN.md#桌面工作目录授权) · [SDK 工具注册](../sdk/python/src/lunima/registry.py) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
+桌面 0.6.11 已支持按会话授权工作目录。规划器可发现目录与文档读取操作，并提议生成一份文档，用户批准后写入。桌面 0.6.12 已接入微软 Playwright MCP，可以在指定对话读取获准网站的可见文本，再提议生成带来源的本地文档。SDK 已可注册工具、枚举已连接的 MCP 服务。[桌面目录契约](adr/0005-tool-discovery.zh-CN.md#桌面工作目录授权) · [SDK 工具注册](../sdk/python/src/lunima/registry.py) · [Playwright MCP](https://github.com/microsoft/playwright-mcp)
 
 桌面 0.6.13 支持准备同源静态文本表单。用户核对提交地址和实际字段值后，才会从原页面提交一次。网站直接返回回执时可以读取并反馈；回执丢失时保留结果未知。[网页表单工作流](../README.zh-CN.md#核对并提交网页表单)
 

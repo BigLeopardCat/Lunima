@@ -41,6 +41,8 @@ Selecting a directory in the file browser lets the user pick attachments. Assign
 
 The provider lists entries, reads document excerpts and creates a new Markdown or plain-text file after approval. A successful creation receipt contains the relative filename and byte count. An existing destination is preserved. [Provider and grant tests](../../apps/desktop/src-tauri/src/source_folders/tools.rs)
 
+The desktop owner can also opt into local command execution for this conversation. Enabling or disabling it rotates the folder revision. The new grant may expose `workspace_files.run_command`, classified as a write regardless of the proposed script. Core binds approval to the command, task and revision. The Windows host starts PowerShell in the selected directory with the current user's OS permissions. The directory selects the starting location and does not confine the process. The host records an attempt before launch. Recovery can use the stored receipt or leave an interrupted attempt pending verification. Replaying a command ID must never launch a second process.
+
 ### Desktop browser grants
 
 A desktop owner can bind one loopback Playwright MCP endpoint and one website origin to a conversation. The executor fixes the tool names and argument schema. The model can propose a URL. For each approved scope, a navigation opens a fresh MCP session and reads the main document using a fixed host expression. The adapter checks the actual URL before returning a bounded receipt containing the source, visible text and truncation flag. Page text is evidence for the current task. Creating a file uses a separate folder grant and approval.

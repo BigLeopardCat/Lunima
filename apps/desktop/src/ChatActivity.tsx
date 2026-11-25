@@ -1,5 +1,6 @@
 import { ChevronRight } from 'lucide-react'
-import { chatRoom, type Summary, type Turn } from './client'
+import { useEffect, useState } from 'react'
+import { chatRoom, request, type Snapshot, type Summary, type Turn } from './client'
 
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
 const day = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
@@ -35,13 +36,61 @@ const statuses: Record<string, string> = {
   observed: '已收到结果', running: '进行中', failed: '失败', unconfirmed: '待核实', ended: '已结束',
 }
 
-export function ChatActions({activity}: Pick<Turn, 'activity'>) {
+function commandReceipt({action, output}: Snapshot['observations'][number]) {
+  if (action.tool !== 'plugin.write') return
+  try {
+    const binding = JSON.parse(action.resource)
+    const input = JSON.parse(action.input)
+    if (binding.plugin !== 'workspace_files' || input.operation !== 'run_command' ||
+        typeof input.arguments?.command !== 'string') return
+    const result = JSON.parse(output)
+    if (typeof result.stdout !== 'string' || typeof result.stderr !== 'string') return
+    return { command: input.arguments.command as string, stdout: result.stdout as string,
+      stderr: result.stderr as string, timedOut: result.timed_out === true,
+      code: Number.isInteger(result.exit_code) ? String(result.exit_code) : '未知',
+      truncated: result.stdout_truncated || result.stderr_truncated }
+  } catch { return }
+}
+
+function CommandOutput({taskId, snapshot}: {taskId: string; snapshot?: Snapshot}) {
+  const [history, setHistory] = useState<Snapshot>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    if (snapshot) return
+    let active = true
+    request<Snapshot>({Show: {task: taskId}}).then(result => {
+      if (active) setHistory(result)
+    }).catch(() => { if (active) setError(true) })
+    return () => { active = false }
+  }, [snapshot, taskId])
+  if (error && !snapshot) return <p role="status">读取操作回执失败，可收起后重试。</p>
+  return (snapshot ?? history)?.observations.map((observation, index) => {
+    const record = commandReceipt(observation)
+    return record && <section key={index} className="command-output" aria-label="PowerShell 输出">
+      <header>{record.timedOut ? 'PowerShell · 已超时并终止' : 'PowerShell · 退出码 ' + record.code}</header>
+      <pre>{record.command}</pre>
+      {record.stdout && <><strong>标准输出</strong><pre>{record.stdout}</pre></>}
+      {record.stderr && <><strong>标准错误</strong><pre>{record.stderr}</pre></>}
+      {record.truncated && <small>输出已截断</small>}
+    </section>
+  }) ?? null
+}
+
+export function ChatActions({turn, snapshot}: {turn: Turn; snapshot?: Snapshot}) {
+  const [expanded, setExpanded] = useState(false)
+  const {activity} = turn
   if (!activity?.length || activity.every(a => a.tool === 'model.reply' && a.status === 'observed')) return null
   const count = activity.reduce((total, a) => total + a.count, 0)
-  return <details className="chat-actions" aria-label="执行记录">
+  const hasWorkspaceWrite = activity.some(a => a.tool === 'plugin.write' && a.status === 'observed') &&
+    turn.grants.some(g => {
+      if (g.tool !== 'plugin.write') return false
+      try { return JSON.parse(g.resource).plugin === 'workspace_files' } catch { return false }
+    })
+  return <details className="chat-actions" aria-label="执行记录" onToggle={e => setExpanded(e.currentTarget.open)}>
     <summary><ChevronRight size={13} aria-hidden="true"/>执行记录 · {count}</summary>
     <ol>{activity.map((a, i) => <li key={i}><span>{tools[a.tool] ?? a.tool}{a.count > 1 && ' × ' + a.count}</span>
       <small>{statuses[a.status] ?? a.status}</small></li>)}</ol>
+    {expanded && hasWorkspaceWrite && <CommandOutput taskId={turn.id} snapshot={snapshot}/>}
   </details>
 }
 

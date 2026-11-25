@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
+mod command;
 pub(crate) mod tools;
 
 type Result<T> = std::result::Result<T, String>;

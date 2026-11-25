@@ -27,6 +27,14 @@ CREATE TABLE IF NOT EXISTS desktop_rooms (
 CREATE TABLE IF NOT EXISTS desktop_erased_tasks (task TEXT PRIMARY KEY, room TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS desktop_folder_access (
     room TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, root TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS desktop_folder_command_access (revision TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS desktop_folder_command_attempts (operation TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS desktop_clear_command_attempt AFTER DELETE ON actions
+BEGIN DELETE FROM desktop_folder_command_attempts WHERE operation=OLD.operation; END;
+CREATE TRIGGER IF NOT EXISTS desktop_clear_command_revision AFTER DELETE ON desktop_folder_access
+BEGIN DELETE FROM desktop_folder_command_access WHERE revision=OLD.revision; END;
+CREATE TRIGGER IF NOT EXISTS desktop_replace_command_revision AFTER UPDATE OF revision ON desktop_folder_access
+BEGIN DELETE FROM desktop_folder_command_access WHERE revision=OLD.revision; END;
 CREATE TRIGGER IF NOT EXISTS desktop_clear_folder_access AFTER UPDATE ON desktop_rooms
 WHEN NEW.scoped=1 AND (NEW.deleted=1 OR NEW.archived=1)
 BEGIN DELETE FROM desktop_folder_access WHERE room=NEW.room; END;
