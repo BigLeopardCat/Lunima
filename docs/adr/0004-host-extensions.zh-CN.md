@@ -36,7 +36,9 @@ Harness 负责调用模型、让它看到本轮证据并提议下一步。Lunima
 
 ## 产物与外部交付
 
-Rust 的 `Runtime::start` 和 `Kernel::tick` 默认使用 `ObservedOutput`，要求产物逐字匹配当前版本的一次工具回执。宿主也可以通过 `start_with_completion` 或 `tick_with_completion` 注入自己的判据。判据使用提议时的快照，在事务外运行。恢复后可能再次调用，因此实现应可重复且无外部副作用。拒绝只会让仍然有效的目标版本失败。组成待交付内容时使用同一判据，批准后记录的最终结果来自已执行的外部操作。后台检查另有显式的静默结束或发布发现决定。
+Rust 的 `Runtime::start` 和 `Kernel::tick` 默认使用 `ObservedOutput`。产物必须逐字匹配本版目标的工具回执，或匹配本版目标委派的某个已完成子任务的答复。例如，A 只有向 B 委派的权限，也可以请 B 查询状态并把 B 的原答复交给用户。读取操作使用 B 获授的工具权限。父任务快照可见子任务编号及答复，核查具体工具调用需要有权读取子任务。运行 `cargo test --locked -p lunima-core --features sqlite --test agents` 可验证单个工作槽在重开数据库后走完这次往返。同一用例也可在独立 PostgreSQL 数据库上使用 `postgres-store` 特性运行。
+
+宿主也可以通过 `start_with_completion` 或 `tick_with_completion` 注入自己的判据。判据使用提议时的快照，在事务外运行。恢复后可能再次调用，因此实现应可重复且无外部副作用。拒绝只会让仍然有效的目标版本失败。组成待交付内容时使用同一判据，批准后记录的最终结果来自已执行的外部操作。后台检查另有显式的静默结束或发布发现决定。
 
 ## 可观察状态
 

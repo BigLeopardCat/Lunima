@@ -461,16 +461,23 @@ impl<F: Fn(&Snapshot, &str) -> Result<()> + Send + Sync> CompletionPolicy for F 
     }
 }
 
-/// Default contract for hosts that deliver an observed tool result verbatim.
+/// Deliver a tool result or a completed delegate's reply verbatim from this goal version.
 #[derive(Debug, Default)]
 pub struct ObservedOutput;
 
 impl CompletionPolicy for ObservedOutput {
     fn validate(&self, task: &Snapshot, candidate: &str) -> Result<()> {
-        if task.observations.iter().any(|o| o.output == candidate) {
+        let matching_reply = task
+            .delegates
+            .iter()
+            .any(|peer| peer.state == "completed" && peer.reply.as_deref() == Some(candidate));
+        if matching_reply || task.observations.iter().any(|o| o.output == candidate) {
             Ok(())
         } else {
-            Err("completion requires an observed tool receipt".into())
+            Err(
+                "completion requires an observed tool receipt or a completed delegate's reply"
+                    .into(),
+            )
         }
     }
 }

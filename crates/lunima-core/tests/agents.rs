@@ -1,6 +1,8 @@
 #![cfg(any(feature = "sqlite", feature = "postgres-store"))]
 #[path = "agents/conversation_message.rs"]
 mod conversation_message;
+#[path = "agents/delegated_status.rs"]
+mod delegated_status;
 use lunima_core::{
     Action, AgentQuestion, AgentRoute, Control, Database, Decision, Grant, Host, Kernel, Model,
     Result, Snapshot, TaskContext,
@@ -274,6 +276,7 @@ fn contract(db: &Database) -> Result<()> {
     assert_eq!(k.snapshot(&urgent)?.observations.len(), 1);
     drain(&mut k)?;
     conversation_message::contract(&mut k, db, &owner)?;
+    delegated_status::contract(k, db, &owner)?;
     Ok(())
 }
 #[cfg(feature = "sqlite")]

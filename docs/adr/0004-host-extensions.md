@@ -36,7 +36,9 @@ For an equipment loan, the model proposes a request and the SDK translates it in
 
 ## Artifacts and external delivery
 
-Rust's `Runtime::start` and `Kernel::tick` default to `ObservedOutput`, which requires an artifact to match a tool receipt from the current version exactly. A host can supply its own policy with `start_with_completion` or `tick_with_completion`. The policy runs outside a transaction using the snapshot from the proposal. Recovery can call it again, so it must be repeatable and have no external side effects. A rejection can fail only the goal version that is still current. The same policy validates content proposed for delivery. Once delivery is approved, the recorded final result comes from the executed external operation. Background checks have explicit decisions for quiet completion and publishing a finding.
+Rust's `Runtime::start` and `Kernel::tick` default to `ObservedOutput`. An artifact must exactly match either a tool receipt on this goal version or the reply of a completed task delegated by this goal version. For example, A can ask B for a status reading and return B's answer using only the grant to delegate to B. The reading runs with B's scoped tool grant. The parent snapshot identifies the child task and its answer. Inspecting the underlying tool call requires access to the child task. Run `cargo test --locked -p lunima-core --features sqlite --test agents` to exercise the single-worker round trip across a database reopen. The same contract runs with the `postgres-store` feature against a dedicated database.
+
+A host can supply its own policy with `start_with_completion` or `tick_with_completion`. The policy runs outside a transaction using the snapshot from the proposal. Recovery can call it again, so it must be repeatable and have no external side effects. A rejection can fail only the goal version that is still current. The same policy validates content proposed for delivery. Once delivery is approved, the recorded final result comes from the executed external operation. Background checks have explicit decisions for quiet completion and publishing a finding.
 
 ## Observable state
 
