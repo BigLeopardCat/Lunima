@@ -44,10 +44,21 @@ jobs:
         python: ['3.11', '3.14']
     env:
       RUSTUP_TOOLCHAIN: '1.92.0'
+      SDK_PROJECT: sdk/python
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'push' && runner.os == 'Linux' && matrix.python == '3.11' && '0' || '1' }}
+      - name: Pin the distributable wheel to the SDK source revision
+        if: github.event_name == 'push' && runner.os == 'Linux' && matrix.python == '3.11'
+        id: sdk-source
+        shell: bash
+        run: |
+          revision=$(git rev-list -1 HEAD -- sdk/python crates/lunima-core Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml)
+          git worktree add --detach "$RUNNER_TEMP/sdk-source" "$revision"
+          echo "SDK_PROJECT=$RUNNER_TEMP/sdk-source/sdk/python" >> "$GITHUB_ENV"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
@@ -64,7 +75,8 @@ jobs:
       - name: Build a source archive and reconstruct the wheel from it
         env:
           MATURIN_PEP517_ARGS: ${{ runner.os == 'Linux' && '--compatibility manylinux_2_39' || '' }}
-        run: python -m build --outdir target/python-dist sdk/python
+        shell: bash
+        run: python -m build --outdir "$GITHUB_WORKSPACE/target/python-dist" "$SDK_PROJECT"
       - run: python -m twine check --strict "target/python-dist/*"
       - run: >-
           python -m pip install --no-index --only-binary=:all: --find-links target/python-dist lunima
@@ -95,6 +107,26 @@ jobs:
       - run: mypy --config-file sdk/python/pyproject.toml sdk/python/src/lunima
       - run: python -I -c "import lunima.mcp, lunima.mcp_server"
       - run: python -I -m unittest discover -s sdk/python/tests -p "test_mcp*.py" -v
+      - name: Record the tested wheel checksum
+        if: steps.sdk-source.outcome == 'success'
+        working-directory: target/python-dist
+        env:
+          SOURCE_REVISION: ${{ steps.sdk-source.outputs.revision }}
+        run: |
+          printf '%s\n' "$SOURCE_REVISION" > SOURCE_REVISION
+          sha256sum *.whl > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the tested Linux SDK wheel
+        if: steps.sdk-source.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lunima-linux-x86_64-${{ steps.sdk-source.outputs.revision }}
+          path: |
+            target/python-dist/*.whl
+            target/python-dist/SOURCE_REVISION
+            target/python-dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
 
   postgres:
     name: PostgreSQL kernel contracts
