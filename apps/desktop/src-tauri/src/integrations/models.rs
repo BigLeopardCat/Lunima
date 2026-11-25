@@ -906,8 +906,9 @@ impl Provider {
                         continue;
                     }
                     if body["error"]["code"] == "context_length_exceeded" {
-                        reason
-                            .push_str("。模型服务报告上下文超限，请调小上下文窗口或缩短本轮输入。");
+                        reason.push_str(
+                            "。模型服务报告上下文超限，请缩短本轮输入或使用支持更长上下文的模型。",
+                        );
                     }
                 }
                 if payload.tools.is_some()

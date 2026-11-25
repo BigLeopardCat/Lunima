@@ -25,7 +25,7 @@ export default function App() {
   const work = useWorkspace()
   const sidebar = useConversationSidebar(work.info?.workspace)
   const task = work.selected
-  const originalModel = modelForTurn(task)
+  const originalModel = task?.conversation_model ?? modelForTurn(task)
   const receivedTurn = Boolean(task && work.turns.some(turn => turn.id === task.id && (turn.origin === 'finding' || turn.origin === 'message')))
   const historical = Boolean(task && (work.info?.supports_chat === false || !canContinueChat(task, receivedTurn)))
   const archived = Boolean(task && work.conversations?.[conversationKey(task)]?.archived)

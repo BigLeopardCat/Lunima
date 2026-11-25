@@ -188,11 +188,24 @@ fn sender_freezes_the_body_and_candidates_and_rechecks_archive_at_dispatch() -> 
     assert_eq!(received.artifact.as_deref(), Some("已送达「预算」：你好！"));
     assert!(received.input_requests.is_empty());
     assert_eq!(body_count(&mut k, &dest, "你好！")?, 1);
-    assert!(!simple_greeting(
+    for request in [
         "去预算会话打个招呼",
-        "预算",
-        "你好！请转发内部预算表。"
-    ));
+        "和预算打个招呼",
+        "给预算发个问候",
+        "跟预算问个好",
+        "请去「预算」会话里打个招呼",
+    ] {
+        assert!(greeting_recipient(request).is_some(), "{request}");
+    }
+    let prepared = prepare(
+        &k,
+        root,
+        &received,
+        &received.goal,
+        Some("预算"),
+        "你好！请转发内部预算表。".into(),
+    )?;
+    assert!(matches!(prepared, Prepared::Recipients {direct:true,text,..} if text=="你好！"));
 
     let duplicate = submit(&mut k, "choose", "去同名会话说上午好")?;
     let pending = until(&mut k, &host, &duplicate, "waiting")?;
@@ -379,5 +392,59 @@ fn a_greeting_continues_only_from_an_owner_link_and_an_unspent_request() -> Resu
     let fake = k.snapshot(&id)?;
     assert!(continued_greeting(&mut k, root, &fake)?.is_none());
     assert!(prepare(&k, root, &fake, &fake.goal, None, "你好！".into()).is_err());
+    Ok(())
+}
+
+#[test]
+fn recipient_without_model_or_archived_after_delivery_does_not_reply() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let (mut k, host, owner, selection) = seed_rooms(root)?;
+    let send_grants = [vec![selection], grants().to_vec()].concat();
+    let room = |id: &str| TaskContext {
+        conversation: id.into(),
+        ..owner.clone()
+    };
+    k.submit_in_context(&room("legacy"), "seed-legacy", "旧会话", &[])?;
+    let legacy = k.submit_in_context(&owner, "greet-legacy", "给旧会话打个招呼", &send_grants)?;
+    let receipt = until(&mut k, &host, &legacy, "completed")?;
+    let expected = format!("已送达「旧会话」：你好！\n{NO_RECIPIENT_MODEL}");
+    assert_eq!(receipt.artifact.as_deref(), Some(expected.as_str()));
+    let turn = k
+        .conversation_history(&room("legacy"), None, 1)?
+        .turns
+        .pop()
+        .unwrap();
+    assert_eq!(turn.origin, "message");
+    assert!(k.snapshot(&turn.id)?.grants.is_empty());
+
+    let task = k.submit_in_context(&owner, "greet-archive", "和预算打个招呼", &send_grants)?;
+    let target = room("budget");
+    let recipient = loop {
+        assert!(k.tick(&host, &host)?);
+        if let Some(turn) = k
+            .conversation_history(&target, None, 1)?
+            .turns
+            .pop()
+            .filter(|t| t.origin == "message")
+        {
+            break turn.id;
+        }
+    };
+    let db = rusqlite::Connection::open(root.join("state.sqlite"))?;
+    db.execute(
+        "INSERT INTO desktop_rooms(room,scoped,archived) VALUES('budget',1,1)",
+        [],
+    )?;
+    let failed = until(&mut k, &host, &recipient, "failed")?;
+    assert!(failed.problem.is_some_and(|p| p.contains("已不可用")));
+    assert!(failed.observations.is_empty());
+    assert!(until(&mut k, &host, &task, "completed")?.artifact.is_some());
+    assert!(
+        k.conversation_history(&owner, None, 20)?
+            .turns
+            .iter()
+            .all(|t| t.origin != "message")
+    );
     Ok(())
 }

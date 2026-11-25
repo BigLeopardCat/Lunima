@@ -1,5 +1,8 @@
-use super::{Kernel, context, event, insert_task, storage::params};
-use crate::{Action, CommandError, Result, TaskContext, TaskOptions};
+use super::{
+    Kernel, context, event, insert_task,
+    storage::{Db, params},
+};
+use crate::{Action, CommandError, Grant, Result, TaskContext, TaskOptions, ToolCall};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -21,6 +24,47 @@ impl Kernel {
         destination: &str,
         text: &str,
     ) -> Result<String> {
+        let call = ToolCall {
+            context: Some(ctx),
+            task,
+            version,
+            operation,
+        };
+        self.deliver_message(&call, destination, text, &[], false)
+    }
+
+    /// Deliver the dispatched message and admit a recipient turn with the host's scoped grants.
+    /// A return is a separate dispatched operation tied to the original sender.
+    pub fn admit_conversation_message(
+        &mut self,
+        call: &ToolCall<'_>,
+        destination: &str,
+        text: &str,
+        recipient_grants: &[Grant],
+    ) -> Result<String> {
+        self.deliver_message(call, destination, text, recipient_grants, false)
+    }
+
+    /// Deliver a response to its original sending conversation. The return turn is passive.
+    pub fn return_conversation_reply(
+        &mut self,
+        call: &ToolCall<'_>,
+        destination: &str,
+        text: &str,
+    ) -> Result<String> {
+        self.deliver_message(call, destination, text, &[], true)
+    }
+
+    fn deliver_message(
+        &mut self,
+        call: &ToolCall<'_>,
+        destination: &str,
+        text: &str,
+        grants: &[Grant],
+        returning: bool,
+    ) -> Result<String> {
+        let ctx = call.context.ok_or(CommandError::NotFound)?;
+        let (task, version, operation) = (call.task, call.version, call.operation);
         if destination.trim().is_empty()
             || destination == ctx.conversation
             || text.trim().is_empty()
@@ -40,7 +84,12 @@ impl Kernel {
             params![operation, task, version], |r| Ok((r.get(0)?,r.get(1)?))
         )?.ok_or(CommandError::NotFound)?;
         let action: Action = serde_json::from_str(&raw)?;
-        if action.tool != "conversation.send" || action.resource != "owner-directed" {
+        let (tool, resource) = if returning {
+            ("conversation.reply", destination)
+        } else {
+            ("conversation.send", "owner-directed")
+        };
+        if action.tool != tool || action.resource != resource {
             return Err(CommandError::NotFound.into());
         }
         let message: Message = serde_json::from_str(&action.input)?;
@@ -61,9 +110,24 @@ impl Kernel {
                 CommandError::Conflict("message operation is no longer current".into()).into(),
             );
         }
-        if tx.exists("SELECT 1 FROM agent_requests WHERE child=?1 UNION ALL SELECT 1 FROM follow_ups WHERE task=?1
+        if returning {
+            let sender: String = tx.one(
+                "SELECT source_task FROM conversation_messages WHERE turn=?1",
+                params![task],
+                |r| r.get(0),
+            )?;
+            tx.lock_task(&sender)?;
+        }
+        if returning && (version != 1 || !reply_route(&tx, ctx, task, destination)?) {
+            return Err(CommandError::Conflict(
+                "conversation reply is no longer authorized".into(),
+            )
+            .into());
+        }
+        if (!returning && tx.exists("SELECT 1 FROM agent_requests WHERE child=?1 UNION ALL SELECT 1 FROM follow_ups WHERE task=?1
+             UNION ALL SELECT 1 FROM background_checks WHERE task=?1
              UNION ALL SELECT 1 FROM conversation_messages WHERE turn=?1
-             UNION ALL SELECT 1 FROM deliveries WHERE executor=?1 AND task<>?1", params![task])?
+             UNION ALL SELECT 1 FROM deliveries WHERE executor=?1 AND task<>?1", params![task])?)
             || !tx.exists("SELECT 1 FROM task_context c LEFT JOIN background_checks b ON b.task=c.task
              WHERE c.tenant=?1 AND c.subject=?2 AND c.agent=?3 AND c.conversation=?4 AND (b.task IS NULL OR b.published=1)",
                 params![ctx.tenant,ctx.subject,ctx.agent,destination])? {
@@ -77,14 +141,16 @@ impl Kernel {
             &tx,
             &format!("conversation-message/{operation}"),
             text,
-            &[],
+            grants,
             Some(&target),
             TaskOptions::default(),
         )?;
-        tx.execute(
-            "UPDATE tasks SET state='completed' WHERE id=?1",
-            params![id],
-        )?;
+        if grants.is_empty() {
+            tx.execute(
+                "UPDATE tasks SET state='completed' WHERE id=?1",
+                params![id],
+            )?;
+        }
         tx.execute(
             &format!(
                 "INSERT INTO conversation_messages(turn,source_task,operation,received_at_ms)
@@ -97,6 +163,18 @@ impl Kernel {
         event(&tx, task, "conversation_message_sent", &id)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// Check the correlated route before requesting a response from the recipient.
+    /// Delivery checks the same route again under the participating tasks' locks.
+    pub fn conversation_reply_authorized(
+        &self,
+        ctx: &TaskContext,
+        task: &str,
+        destination: &str,
+    ) -> Result<bool> {
+        self.authorize(ctx, task)?;
+        reply_route(&self.db, ctx, task, destination)
     }
 
     /// Look up a committed delivery without sending it again during recovery.
@@ -121,4 +199,17 @@ impl Kernel {
             |r| r.get(0),
         )
     }
+}
+
+fn reply_route(db: &Db, ctx: &TaskContext, task: &str, destination: &str) -> Result<bool> {
+    db.exists(
+        "SELECT 1 FROM conversation_messages m JOIN tasks recipient ON recipient.id=m.turn
+         JOIN task_context sender ON sender.task=m.source_task
+         JOIN tasks s ON s.id=sender.task JOIN actions original ON original.operation=m.operation AND original.task=s.id
+         WHERE m.turn=?1 AND sender.tenant=?2 AND sender.subject=?3 AND sender.agent=?4 AND sender.conversation=?5
+         AND recipient.version=1 AND recipient.state IN ('accepted','running')
+         AND s.version=original.version AND s.state IN ('accepted','running','completed')
+         AND NOT EXISTS(SELECT 1 FROM conversation_messages earlier WHERE earlier.turn=m.source_task)
+         AND NOT EXISTS(SELECT 1 FROM conversation_messages sent WHERE sent.source_task=m.turn)",
+        params![task,ctx.tenant,ctx.subject,ctx.agent,destination])
 }

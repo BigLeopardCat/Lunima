@@ -5,11 +5,14 @@ use lunima_core::{
     Action, Database, Decision, Grant, Kernel, Reconciliation, Result, Snapshot, TaskContext,
     ToolCall,
 };
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::Path;
 
 pub(crate) const SEND: &str = "conversation.send";
+pub(crate) const NO_RECIPIENT_MODEL: &str = "收件会话尚未配置模型，无法自动回复。";
+pub(crate) const REPLY: &str = "conversation.reply";
 pub(crate) const LOOKUP: &str = "conversation.reference";
 const BOUNDARY: &str = "owner-directed";
 const LINK: &str = "lunima://conversation/";
@@ -223,7 +226,23 @@ fn greeting_turn(text: &str) -> Option<GreetingTurn<'_>> {
         words,
         "现在试试" | "再试试" | "试试看" | "试试" | "现在试一下" | "试一下" | "try now"
     );
-    let mut command = words;
+    // A pasted owner link can be addressed by an immediately following demonstrative.
+    let mut command = if link.is_some() {
+        [
+            "和这个会话",
+            "跟这个会话",
+            "给这个会话",
+            "和这个对话",
+            "跟这个对话",
+            "给这个对话",
+        ]
+        .iter()
+        .find_map(|prefix| words.strip_prefix(prefix))
+        .unwrap_or(words)
+        .trim_start()
+    } else {
+        words
+    };
     while let Some(rest) = [
         "麻烦",
         "帮我",
@@ -245,7 +264,14 @@ fn greeting_turn(text: &str) -> Option<GreetingTurn<'_>> {
     }
     let greet = matches!(
         command,
-        "打个招呼" | "打声招呼" | "打招呼" | "问声好" | "问个好" | "say hello" | "say hi"
+        "打个招呼"
+            | "打声招呼"
+            | "打招呼"
+            | "发个问候"
+            | "问声好"
+            | "问个好"
+            | "say hello"
+            | "say hi"
     );
     (greet || retry || (link.is_some() && words.is_empty())).then_some(GreetingTurn {
         link,
@@ -261,6 +287,17 @@ pub(crate) fn continued_greeting(
     root: &Path,
     task: &Snapshot,
 ) -> Result<Option<Prepared>> {
+    if let Some(address) = greeting_recipient(&task.goal) {
+        return prepare(
+            kernel,
+            root,
+            task,
+            &task.goal,
+            Some(address),
+            "你好！".into(),
+        )
+        .map(Some);
+    }
     let Some(current) = greeting_turn(&task.goal) else {
         return Ok(None);
     };
@@ -285,6 +322,10 @@ pub(crate) fn continued_greeting(
     let mut intent = task.id.clone();
     let mut refs: Vec<&str> = current.link.into_iter().collect();
     for turn in history.iter().rev() {
+        // A returned answer may have landed between the original send and the owner's retry.
+        if turn.origin == "message" && turn.grants.is_empty() {
+            continue;
+        }
         if turn.origin != "user"
             || !turn
                 .grants
@@ -446,6 +487,7 @@ fn addressed_action<'a>(req: &'a str, recipient: &str) -> Option<&'a str> {
             | "到"
             | "在"
             | "跟"
+            | "和"
             | "发给"
             | "转告"
             | "告诉"
@@ -471,38 +513,57 @@ fn addressed_action<'a>(req: &'a str, recipient: &str) -> Option<&'a str> {
     Some(tail)
 }
 
-fn simple_greeting(request: &str, recipient: &str, body: &str) -> bool {
-    let command = request.trim_end_matches([' ', '。', '！', '!', '.', '吧']);
-    if !matches!(
-        addressed_action(command, recipient),
-        Some("打个招呼" | "打声招呼" | "打招呼" | "问声好" | "问个好" | "say hello" | "say hi")
-    ) {
-        return false;
-    }
-    let greeting = body
+fn greeting_recipient(request: &str) -> Option<&str> {
+    let words = request
         .trim()
-        .trim_end_matches(['。', '！', '!', '.', '～', '~'])
-        .to_lowercase();
-    matches!(
-        greeting.as_str(),
-        "你好"
-            | "你好呀"
-            | "你好啊"
-            | "您好"
-            | "嗨"
-            | "哈喽"
-            | "大家好"
-            | "早上好"
-            | "上午好"
-            | "中午好"
-            | "下午好"
-            | "晚上好"
-            | "hello"
-            | "hi"
-            | "good morning"
-            | "good afternoon"
-            | "good evening"
-    )
+        .trim_end_matches([' ', '。', '！', '!', '.', '吧']);
+    let mut address = [
+        "打个招呼",
+        "打声招呼",
+        "打招呼",
+        "问声好",
+        "问个好",
+        "发个问候",
+    ]
+    .iter()
+    .find_map(|suffix| words.strip_suffix(suffix))?
+    .trim_end();
+    while let Some(rest) = ["请", "麻烦", "帮我", "替我", "你", "现在"]
+        .iter()
+        .find_map(|w| address.strip_prefix(w))
+    {
+        address = rest.trim_start();
+    }
+    let address = address
+        .strip_prefix(['去', '给', '向', '到', '在', '跟', '和'])?
+        .trim();
+    // Keep room titles intact. The resolver tries an exact match before removing
+    // the conversational suffix and searching for a fragment.
+    let address = address.trim_end_matches(['，', ',', ' ']);
+    let address = address
+        .strip_suffix("里面")
+        .or_else(|| address.strip_suffix(['里', '中']))
+        .unwrap_or(address)
+        .trim();
+    let unqualified = address
+        .strip_suffix("会话")
+        .or_else(|| address.strip_suffix("对话"))
+        .unwrap_or(address)
+        .trim_end();
+    let address = if unqualified.ends_with(['」', '』', '”', '"']) {
+        unqualified
+    } else {
+        address
+    };
+    let address = address.trim_matches(['「', '」', '『', '』', '“', '”', '"', ' ']);
+    (!address.is_empty() && addressed_greeting(request, address)).then_some(address)
+}
+
+fn addressed_greeting(request: &str, recipient: &str) -> bool {
+    let command = request.trim_end_matches([' ', '。', '！', '!', '.', '吧']);
+    addressed_action(command, recipient)
+        .and_then(greeting_turn)
+        .is_some_and(|turn| turn.greet)
 }
 
 pub(crate) fn prepare(
@@ -541,9 +602,12 @@ pub(crate) fn prepare(
         _ => None,
     });
     let who = selector.unwrap_or("");
-    let direct = !who.is_empty()
-        && ((request.contains(&text) && direct_order(request, who, &text))
-            || simple_greeting(request, who, &text));
+    // An owner-requested greeting has a safe default body even if the model proposes
+    // extra text. A verbatim message keeps the owner's wording.
+    let greeting = !who.is_empty() && addressed_greeting(request, who);
+    let direct = greeting
+        || (!who.is_empty() && request.contains(&text) && direct_order(request, who, &text));
+    let text = if greeting { "你好！".into() } else { text };
     let lower = request
         .replacen(who, "", 1)
         .replace(&text, "")
@@ -721,8 +785,13 @@ pub(crate) fn next(task: &Snapshot, prepared: Prepared) -> Result<Decision> {
     }))
 }
 
-fn delivered(title: &str, text: &str) -> String {
-    format!("已送达「{title}」：{text}")
+fn delivered(title: &str, text: &str, responding: bool) -> String {
+    let mut receipt = format!("已送达「{title}」：{text}");
+    if !responding {
+        receipt.push('\n');
+        receipt.push_str(NO_RECIPIENT_MODEL);
+    }
+    receipt
 }
 
 // The room-change lock serializes a newly supplied recipient with an old picker still
@@ -804,15 +873,113 @@ pub(crate) fn execute(
     let Some(target) = visible_target(kernel, root, ctx, &message.destination)? else {
         return Err(chat::Rejected("收件会话已不可用，本次没有发送。".into()).into());
     };
-    kernel.send_conversation_message(
-        ctx,
-        call.task,
-        call.version,
-        call.operation,
-        &target.id,
-        &message.text,
+    let target_ctx = TaskContext {
+        conversation: target.id.clone(),
+        ..ctx.clone()
+    };
+    let grants = recipient_model(root, &target_ctx)?
+        .map(|model| {
+            vec![
+                model,
+                Grant {
+                    tool: REPLY.into(),
+                    resource: ctx.conversation.clone(),
+                },
+            ]
+        })
+        .unwrap_or_default();
+    kernel.admit_conversation_message(call, &target.id, &message.text, &grants)?;
+    Ok(delivered(&target.title, &message.text, !grants.is_empty()))
+}
+
+// Use the recipient's most recent owner-selected model. An inbound turn or a scheduled
+// task cannot select the model on behalf of the owner.
+pub(crate) fn recipient_model(root: &Path, ctx: &TaskContext) -> Result<Option<Grant>> {
+    let db = rusqlite::Connection::open_with_flags(
+        root.join("state.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    Ok(delivered(&target.title, &message.text))
+    let resource = db.query_row(
+        "SELECT json_extract(g.value,'$.resource') FROM task_context c JOIN tasks t ON t.id=c.task
+         JOIN json_each(t.grants) g WHERE c.tenant=?1 AND c.subject=?2 AND c.conversation=?3 AND c.agent=?4
+         AND json_extract(g.value,'$.tool') IN (?5,?6)
+         AND NOT EXISTS(SELECT 1 FROM conversation_messages WHERE turn=t.id)
+         AND NOT EXISTS(SELECT 1 FROM agent_requests WHERE child=t.id)
+         AND NOT EXISTS(SELECT 1 FROM follow_ups WHERE task=t.id)
+         AND NOT EXISTS(SELECT 1 FROM background_checks WHERE task=t.id)
+         AND NOT EXISTS(SELECT 1 FROM deliveries WHERE executor=t.id AND task<>t.id)
+         ORDER BY t.rowid DESC LIMIT 1",
+        rusqlite::params![ctx.tenant,ctx.subject,ctx.conversation,ctx.agent, chat::TOOL,crate::team::PLAN], |r| r.get(0)).optional()?;
+    Ok(resource.map(|resource| Grant {
+        tool: chat::TOOL.into(),
+        resource,
+    }))
+}
+
+pub(crate) fn reply_action(task: &Snapshot, destination: &str) -> Result<Option<Decision>> {
+    if task.version != 1 {
+        return Err(chat::Rejected("原跨会话消息已变更。".into()).into());
+    }
+    let Some(last) = task.observations.last() else {
+        return Ok(None);
+    };
+    if last.action.tool != chat::TOOL {
+        return Ok(Some(Decision::Complete(last.output.clone())));
+    }
+    if last.output.trim().is_empty() || last.output.len() > 32_768 || last.output.contains('\0') {
+        return Err(chat::Rejected("收件模型没有给出可投递的回复正文。".into()).into());
+    }
+    Ok(Some(Decision::Act(Action {
+        tool: REPLY.into(),
+        resource: destination.into(),
+        input: serde_json::to_string(&Message {
+            destination: destination.into(),
+            text: last.output.clone(),
+        })?,
+    })))
+}
+
+pub(crate) fn check_reply_rooms(
+    kernel: &Kernel,
+    root: &Path,
+    ctx: &TaskContext,
+    destination: &str,
+) -> Result<()> {
+    if visible_target(kernel, root, ctx, &ctx.conversation)?.is_none()
+        || visible_target(kernel, root, ctx, destination)?.is_none()
+    {
+        return Err(chat::Rejected("会话或回信授权已不可用。".into()).into());
+    }
+    Ok(())
+}
+
+pub(crate) fn return_reply(
+    kernel: &mut Kernel,
+    root: &Path,
+    call: &ToolCall<'_>,
+    action: &Action,
+) -> Result<String> {
+    let ctx = call
+        .context
+        .filter(|c| chat::is_chat(c) && c.agent == "Lunima")
+        .ok_or("缺少收件会话身份。")?;
+    let message: Message = serde_json::from_str(&action.input)?;
+    let task = kernel.snapshot_in_context(ctx, call.task)?;
+    if !matches!(reply_action(&task, &action.resource)?,Some(Decision::Act(ref expected)) if expected == action)
+    {
+        return Err(chat::Rejected("会话或回信授权已不可用。".into()).into());
+    }
+    check_reply_rooms(kernel, root, ctx, &message.destination)?;
+    kernel
+        .return_conversation_reply(call, &message.destination, &message.text)
+        .map_err(|e| {
+            if e.is::<lunima_core::CommandError>() {
+                chat::Rejected(e.to_string()).into()
+            } else {
+                e
+            }
+        })?;
+    Ok(message.text)
 }
 
 pub(crate) fn reconcile(
@@ -825,11 +992,11 @@ pub(crate) fn reconcile(
         .filter(|c| chat::is_chat(c) && c.agent == "Lunima")
         .ok_or("无权核对桌面消息。")?;
     let message: Message = serde_json::from_str(&action.input)?;
-    if kernel
-        .conversation_message_receipt(ctx, call.task, call.operation)?
-        .is_none()
-    {
+    let Some(turn) = kernel.conversation_message_receipt(ctx, call.task, call.operation)? else {
         return Ok(Reconciliation::SafeToRetry);
+    };
+    if action.tool == REPLY {
+        return Ok(Reconciliation::Applied(message.text));
     }
     // A destination can be archived after delivery. Its original operation still has a receipt.
     let dest = TaskContext {
@@ -839,7 +1006,23 @@ pub(crate) fn reconcile(
     let title = kernel
         .conversation_subject(&dest)?
         .unwrap_or(message.destination);
-    Ok(Reconciliation::Applied(delivered(&title, &message.text)))
+    let responding = match kernel.snapshot_in_context(&dest, &turn) {
+        Ok(snapshot) => !snapshot.grants.is_empty(),
+        Err(err)
+            if matches!(
+                err.downcast_ref::<lunima_core::CommandError>(),
+                Some(lunima_core::CommandError::NotFound)
+            ) =>
+        {
+            true
+        }
+        Err(err) => return Err(err),
+    };
+    Ok(Reconciliation::Applied(delivered(
+        &title,
+        &message.text,
+        responding,
+    )))
 }
 
 #[cfg(test)]

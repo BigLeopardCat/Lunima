@@ -84,7 +84,8 @@ fn fit_window(
     }
     if input > available {
         return Err(ModelUndelivered(
-            "上下文窗口不足以包含本轮消息、系统指令和已授权资料。请调大窗口或缩短当前输入。".into(),
+            "上下文窗口不足以包含本轮消息、系统指令和已授权资料。请缩短本轮输入或减少附件内容。"
+                .into(),
         )
         .into());
     }

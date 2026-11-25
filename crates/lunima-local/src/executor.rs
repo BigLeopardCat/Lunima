@@ -639,21 +639,31 @@ fn handle(
                     {
                         return Err("请选择不同的协作对话。".into());
                     }
-                    let grant = snapshot
+                    let model = if let Some(grant) = snapshot
                         .grants
                         .iter()
                         .find(|g| g.tool == chat::TOOL || g.tool == team::PLAN)
-                        .ok_or(
-                            "选中的对话尚未使用模型服务。请先在该对话选择模型并发送一条消息。",
-                        )?;
+                    {
+                        Some(Grant {
+                            tool: chat::TOOL.into(),
+                            resource: grant.resource.clone(),
+                        })
+                    } else if kernel
+                        .history_in_context(&target, &id, 1)?
+                        .last()
+                        .is_some_and(|t| t.origin == "message")
+                    {
+                        // A passive return can now be the selected conversation's latest turn.
+                        crate::chat_send::recipient_model(&host.root, &target)?
+                    } else {
+                        None
+                    }
+                    .ok_or("选中的对话尚未使用模型服务。请先在该对话选择模型并发送一条消息。")?;
                     peers.push(AgentRoute {
                         label: kernel.conversation_subject(&target)?,
                         conversation: target.conversation,
                         agent: target.agent,
-                        grants: vec![Grant {
-                            tool: chat::TOOL.into(),
-                            resource: grant.resource.clone(),
-                        }],
+                        grants: vec![model],
                     });
                 }
                 let mut grants = team::grants(&ctx, &selection, peers, allow_follow_up)?;
@@ -786,12 +796,19 @@ fn handle(
                 .map(|id| kernel.snapshot(&id).map(local_snapshot))
                 .transpose()?;
             let mut turns = Vec::new();
+            let mut conversation_model: Option<chat::Selection> = None;
             if let Some(task) = &selected
                 && let Some(ctx) = task.context.as_ref().filter(|c| chat::is_chat(c))
             {
                 let mut bytes = 0;
                 let transcript = crate::chat_history::Transcript::open(&host.root)?;
                 let mut entries = crate::chat_history::turns(kernel, ctx, &task.id, 32)?;
+                if entries.iter().any(|entry| {
+                    entry.id == task.id && matches!(entry.origin.as_str(), "message" | "finding")
+                }) {
+                    conversation_model = crate::chat_send::recipient_model(&host.root, ctx)?
+                        .and_then(|grant| serde_json::from_str(&grant.resource).ok());
+                }
                 // Keep the composer's controls bound to the running task while showing
                 // messages that arrived in its room after the task started.
                 if matches!(task.state.as_str(), "accepted" | "running" | "waiting")
@@ -810,7 +827,7 @@ fn handle(
                             .filter(|turn| turn.origin == "message"),
                     );
                 }
-                let mut activity = transcript.activity(&entries)?;
+                let mut activity = transcript.activity(ctx, &entries)?;
                 for turn in entries.into_iter().rev() {
                     let turn = ChatTurn {
                         activity: activity.remove(&turn.id).unwrap_or_default(),
@@ -832,7 +849,10 @@ fn handle(
                 }
                 turns.reverse();
             }
-            let selected = selected.map(crate::chat_memory::display).transpose()?;
+            let mut selected = selected.map(crate::chat_memory::display).transpose()?;
+            if let (Some(view), Some(model)) = (&mut selected, conversation_model) {
+                view["conversation_model"] = serde_json::to_value(model)?;
+            }
             let inbox = kernel.inbox_for_subject(chat::TENANT, chat::SUBJECT, None, 100)?;
             return Ok(
                 serde_json::json!({ "cursor": cursor, "tasks": tasks, "selected": selected, "turns":turns,"inbox":inbox,"conversations":conversations.flags(&tasks)? }),

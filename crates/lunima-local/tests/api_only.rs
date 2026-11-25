@@ -224,6 +224,14 @@ impl ChatProvider for EchoApi {
                 .iter()
                 .all(|message| !message.content.contains("must-stay-local"))
         );
+        if messages
+            .first()
+            .is_some_and(|m| m.role == "system" && m.content.starts_with("另一会话给你发来消息"))
+        {
+            assert_eq!(messages.len(), 2, "only the inbound message may be shared");
+            assert_eq!(messages[1].content, "你好！");
+            return Ok("你好，我收到你的问候了！".into());
+        }
         if let Some(answer) = unanswered::model_response(messages)? {
             return Ok(answer);
         }

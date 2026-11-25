@@ -435,21 +435,19 @@ impl Db {
         };
         #[cfg(feature = "postgres-store")]
         #[allow(irrefutable_let_patterns)]
-        if let Self::Postgres(client) = &*tx {
-            let mut client = client.borrow_mut();
-            if let Some(id) = _command {
-                client
-                    .query(
-                        "SELECT pg_advisory_xact_lock(hashtextextended($1,1))",
-                        &[&id],
-                    )
-                    .map_err(storage_error)?;
-            }
-            if let Some(id) = _task {
-                client
-                    .query("SELECT id FROM tasks WHERE id=$1 FOR UPDATE", &[&id])
-                    .map_err(storage_error)?;
-            }
+        if let Self::Postgres(client) = &*tx
+            && let Some(id) = _command
+        {
+            client
+                .borrow_mut()
+                .query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1,1))",
+                    &[&id],
+                )
+                .map_err(storage_error)?;
+        }
+        if let Some(id) = _task {
+            tx.lock_task(id)?;
         }
         Ok(tx)
     }
@@ -466,6 +464,19 @@ impl Deref for Transaction<'_> {
     }
 }
 impl Transaction<'_> {
+    /// Serialize a second task's state checks with its controls in this transaction.
+    pub(super) fn lock_task(&self, _id: &str) -> Result<()> {
+        #[cfg(feature = "postgres-store")]
+        #[allow(irrefutable_let_patterns)]
+        if let Db::Postgres(client) = &*self.db {
+            client
+                .borrow_mut()
+                .query("SELECT id FROM tasks WHERE id=$1 FOR UPDATE", &[&_id])
+                .map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
     /// Policy readers share the lock for the principal. PostgreSQL's two-key lock namespace is
     /// separate from command deduplication. SQLite already holds its write transaction.
     pub(super) fn lock_approval_policy(

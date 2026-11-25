@@ -155,6 +155,7 @@ pub(super) fn contract(k: &mut Kernel, db: &Database, owner: &TaskContext) -> Re
             k.tick(&Send, &Deliver(db))?;
         }
     }
+    round_trip(k, db, owner, &recipient)?;
     assert_eq!(
         check.conversation_history(&foreign, None, 10)?.turns.len(),
         1
@@ -166,5 +167,187 @@ pub(super) fn contract(k: &mut Kernel, db: &Database, owner: &TaskContext) -> Re
             .len(),
         1
     );
+    Ok(())
+}
+
+struct RoundTrip<'a>(&'a Database);
+const REPLY: &str = "conversation.reply";
+const ANSWER: &str = "Thanks for the greeting.";
+
+impl Model for RoundTrip<'_> {
+    fn next(&self, task: &Snapshot) -> Result<Decision> {
+        if let Some(observation) = task.observations.last() {
+            return Ok(Decision::Complete(observation.output.clone()));
+        }
+        let route = &task.grants[0];
+        let (destination, text) = if route.tool == SENDER {
+            (&task.goal, TEXT)
+        } else {
+            (&route.resource, ANSWER)
+        };
+        Ok(Decision::Act(Action {
+            tool: route.tool.clone(),
+            resource: route.resource.clone(),
+            input: serde_json::json!({"destination":destination,"text":text}).to_string(),
+        }))
+    }
+}
+
+impl Host for RoundTrip<'_> {
+    fn execute(&self, _: &str, _: &Action) -> Result<String> {
+        unreachable!()
+    }
+
+    fn execute_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<String> {
+        let mut k = Kernel::session(self.0)?;
+        let ctx = call.context.unwrap();
+        let args: serde_json::Value = serde_json::from_str(&action.input)?;
+        let dest = args["destination"].as_str().unwrap();
+        if action.tool == SENDER {
+            let grant = Grant {
+                tool: REPLY.into(),
+                resource: ctx.conversation.clone(),
+            };
+            return k.admit_conversation_message(call, dest, TEXT, &[grant]);
+        }
+        if k.history_in_context(ctx, call.task, 1)?[0].origin != "message" {
+            assert!(k.return_conversation_reply(call, dest, ANSWER).is_err());
+            return Ok("denied".into());
+        }
+        assert!(
+            k.return_conversation_reply(call, "third-party", ANSWER)
+                .is_err()
+        );
+        assert!(
+            k.return_conversation_reply(call, dest, "substituted")
+                .is_err()
+        );
+        let outsider = TaskContext {
+            subject: "stranger".into(),
+            ..ctx.clone()
+        };
+        assert!(
+            k.return_conversation_reply(
+                &ToolCall {
+                    context: Some(&outsider),
+                    ..*call
+                },
+                dest,
+                ANSWER
+            )
+            .is_err()
+        );
+        if ctx.conversation == "cancel-source" {
+            assert!(!k.conversation_reply_authorized(ctx, call.task, dest)?);
+            assert!(k.return_conversation_reply(call, dest, ANSWER).is_err());
+            return Ok("source cancelled".into());
+        }
+        assert!(k.conversation_reply_authorized(ctx, call.task, dest)?);
+        if ctx.conversation == "cancel-return" {
+            k.control_in_context(
+                ctx,
+                call.task,
+                "withdraw-reply",
+                call.version,
+                Control::Cancel,
+            )?;
+            assert!(k.return_conversation_reply(call, dest, ANSWER).is_err());
+            return Ok("cancelled".into());
+        }
+        let id = k.return_conversation_reply(call, dest, ANSWER)?;
+        assert_eq!(k.return_conversation_reply(call, dest, ANSWER)?, id);
+        assert_eq!(
+            k.conversation_message_receipt(ctx, call.task, call.operation)?,
+            Some(id)
+        );
+        Ok(ANSWER.into())
+    }
+}
+
+fn round_trip(
+    k: &mut Kernel,
+    db: &Database,
+    owner: &TaskContext,
+    recipient: &TaskContext,
+) -> Result<()> {
+    let runner = RoundTrip(db);
+    let route = [Grant {
+        tool: SENDER.into(),
+        resource: "owner-directed".into(),
+    }];
+    let cancelled = TaskContext {
+        conversation: "cancel-return".into(),
+        ..owner.clone()
+    };
+    let withdrawn = TaskContext {
+        conversation: "cancel-source".into(),
+        ..owner.clone()
+    };
+    for dest in [&cancelled, &withdrawn] {
+        k.submit_in_context(dest, "open", "open", &[evidence()])?;
+    }
+    drain(k)?;
+    for dest in [recipient, &cancelled, &withdrawn] {
+        let source = k.submit_in_context(
+            owner,
+            &format!("reply-{}", dest.conversation),
+            &dest.conversation,
+            &route,
+        )?;
+        assert!(k.tick(&runner, &runner)?);
+        let incoming = k.conversation_history(dest, None, 1)?.turns.pop().unwrap();
+        assert_eq!(incoming.origin, "message");
+        if dest == &withdrawn {
+            k.control_in_context(owner, &source, "withdraw-source", 1, Control::Cancel)?;
+        }
+        // Another session takes over between admission and recipient execution.
+        let mut restarted = Kernel::session(db)?;
+        for _ in 0..6 {
+            if !restarted.tick(&runner, &runner)? {
+                break;
+            }
+        }
+        let target = restarted.snapshot_in_context(dest, &incoming.id)?;
+        if dest == recipient {
+            assert_eq!(target.artifact.as_deref(), Some(ANSWER));
+        } else if dest == &withdrawn {
+            assert_eq!(target.artifact.as_deref(), Some("source cancelled"));
+        } else {
+            assert_eq!(target.state, "cancelled");
+        }
+    }
+    // A route-shaped grant alone has no correlated inbound message to answer.
+    let forged = k.submit_in_context(
+        recipient,
+        "forged",
+        "fabricated",
+        &[Grant {
+            tool: REPLY.into(),
+            resource: owner.conversation.clone(),
+        }],
+    )?;
+    for _ in 0..2 {
+        assert!(k.tick(&runner, &runner)?);
+    }
+    assert_eq!(
+        k.snapshot_in_context(recipient, &forged)?
+            .artifact
+            .as_deref(),
+        Some("denied")
+    );
+    let returned: Vec<_> = k
+        .conversation_history(owner, None, 100)?
+        .turns
+        .into_iter()
+        .filter(|t| t.origin == "message" && t.goal.as_deref() == Some(ANSWER))
+        .collect();
+    assert_eq!(returned.len(), 1);
+    assert_eq!(
+        returned[0].source_conversation.as_ref(),
+        Some(&recipient.conversation)
+    );
+    let passive = k.snapshot_in_context(owner, &returned[0].id)?;
+    assert_eq!(passive.state, "completed");
+    assert!(passive.grants.is_empty() && passive.observations.is_empty());
     Ok(())
 }

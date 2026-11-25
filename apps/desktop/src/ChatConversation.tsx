@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense } from 'react'
 import { BookmarkPlus } from 'lucide-react'
-import { chatRoom, labels, modelForTurn, type Snapshot, type Summary, type Turn } from './client'
+import { chatRoom, labels, modelForTurn, type SentMessage, type Snapshot, type Summary, type Turn } from './client'
 import { DeliveryCard, type Actions } from './Conversation'
 import { modelCall, review, waitingReceipts } from './conversationInput'
 import { SentAttachments } from './AttachmentList'
@@ -9,6 +9,28 @@ import { ChatActions, LinkedText, timeDivider, Waiting } from './ChatActivity'
 import type { FolderAccess } from './workspaceFiles'
 
 const ChatMarkdown = lazy(() => import('./ChatMarkdown'))
+
+type TranscriptItem = { order: number } & (
+  { kind: 'turn'; turn: Turn; at?: number } | { kind: 'sent'; message: SentMessage }
+)
+
+function transcriptOrder(turns: Turn[]) {
+  let previous = 0
+  return turns.flatMap<TranscriptItem>(turn => {
+    const at = turn.origin === 'message' ? turn.received_at_ms : turn.origin === 'finding' ? turn.answered_at_ms : turn.sent_at_ms
+    previous = Math.max(previous, at ?? 0)
+    return [
+      { kind: 'turn', turn, at, order: previous },
+      ...(turn.sent_messages ?? []).map(message => ({ kind: 'sent' as const, message, order: Math.max(previous, message.sent_at_ms) })),
+    ]
+  }).sort((a, b) => a.order - b.order)
+}
+
+function ConversationLabel({ room, actions, label, unavailable }: { room?: Summary; actions: Actions; label: string; unavailable: string }) {
+  return room && actions.canOpen(room.id)
+    ? <button type="button" className="message-source" onClick={() => actions.select(room.id)}>{label}{room.goal}</button>
+    : <small className="message-source">{unavailable}</small>
+}
 
 interface Props {
   turns: Turn[]
@@ -27,10 +49,23 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
   let previous: number | undefined
   const stamp = (at?: number) => {
     const divider = timeDivider(at, previous)
-    if (at) previous = at
+    if (at && (!previous || at > previous)) previous = at
     return divider
   }
-  return <div className="conversation chat-thread">{turns.map(turn => {
+  return <div className="conversation chat-thread">{transcriptOrder(turns).map(item => {
+    if (item.kind === 'sent') {
+      const message = item.message
+      const destination = message.destination_conversation ? rooms.find(r => chatRoom(r) === message.destination_conversation) : undefined
+      return <section key={'sent/' + message.id} className="exchange">
+        {stamp(message.sent_at_ms)}
+        <div className="cross-chat-message sent-message" aria-label="已发送的跨会话消息">
+          <p className="bubble"><LinkedText text={message.text} rooms={rooms} open={actions.select}/></p>
+          <ConversationLabel room={destination} actions={actions} label="已送达 · 收件会话：" unavailable="已送达 · 收件会话已不可用"/>
+          {message.delivery_note && <small className="message-source">{message.delivery_note}</small>}
+        </div>
+      </section>
+    }
+    const turn = item.turn
     const current = turn.id === task.id
     const pending = turn.state === 'running' || turn.state === 'accepted'
     const waiting = current && turn.state === 'waiting'
@@ -55,20 +90,21 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
     const approval = waiting ? review(task) : undefined
     const originalGoal = turn.original_goal ?? turn.goal
     const inbound = turn.origin === 'message'
-    const sourceRoom = turn.source_conversation && rooms.find(r => chatRoom(r) === turn.source_conversation)
+    const sourceRoom = turn.source_conversation ? rooms.find(r => chatRoom(r) === turn.source_conversation) : undefined
+    const showedSentArtifact = turn.sent_messages?.some(message => message.replaces_artifact)
+    const artifact = showedSentArtifact ? null : turn.artifact
+    const showReply = inbound ? Boolean(artifact || pending || waiting) : !showedSentArtifact
     return <section key={turn.id} className="exchange">
-      {stamp(inbound ? turn.received_at_ms : turn.origin === 'finding' ? turn.answered_at_ms : turn.sent_at_ms)}
+      {stamp(item.at)}
       {turn.model_failure === 'undelivered' ? <small className="turn-origin">消息未送达模型</small> :
         turn.origin === 'finding' ? <small className="turn-origin">Lunima 的发现</small> :
         turn.origin === 'follow_up' ? <div className="peer-question"><small>Lunima 主动跟进</small><p>{originalGoal}</p></div> :
-        <div className={inbound ? 'received-message' : turn.origin === 'agent' ? 'peer-question' : 'user-message'}
+        <div className={inbound ? 'cross-chat-message received-message' : turn.origin === 'agent' ? 'peer-question' : 'user-message'}
           aria-label={inbound ? '跨会话消息' : turn.origin === 'agent' ? '协作请求' : '你的消息'}>
           {turn.origin === 'agent' && <small>收到协作请求</small>}
           {turn.attachments && turn.attachments.length > 0 && <SentAttachments items={turn.attachments}/>}
           <p className="bubble"><LinkedText text={originalGoal} rooms={rooms} open={actions.select}/></p>
-          {inbound && (sourceRoom && actions.canOpen(sourceRoom.id)
-            ? <button type="button" className="message-source" onClick={() => actions.select(sourceRoom.id)}>来源：{sourceRoom.goal}</button>
-            : <small className="message-source">来源会话已不可用</small>)}
+          {inbound && <ConversationLabel room={sourceRoom} actions={actions} label="来源：" unavailable="来源会话已不可用"/>}
           {saveMemory && turn.origin === 'user' && !turn.model_failure && <button type="button" className="save-turn-memory"
             title="保存为记忆" aria-label="保存为记忆" onClick={() => saveMemory(turn)}><BookmarkPlus size={14}/></button>}
         </div>}
@@ -98,10 +134,12 @@ export default function ChatConversation({ turns, task, rooms, actions, reviewCo
             {receipt.withdrawn_peers > 0 && ` · 撤回 ${receipt.withdrawn_peers} 项协作`}</small>
         </div></Fragment>
       })}
-      {!inbound && <ChatActions turn={turn} snapshot={current ? task : undefined}/>}
-      {turn.artifact && turn.origin !== 'finding' && stamp(turn.answered_at_ms)}
-      {!inbound && <div className="model-reply" aria-label="Lunima 的回复">
-        {turn.artifact ? <Suspense fallback={<div className="plain-reply">{turn.artifact}</div>}><ChatMarkdown text={turn.artifact}/></Suspense> :
+      {(!inbound || modelForTurn(turn)) && <ChatActions turn={turn} snapshot={current ? task : undefined}/>}
+      {inbound && turn.state === 'failed' && !artifact && !turn.sent_messages?.length &&
+        <p className="reply-status" role="status">{turn.problem ?? '未能回复来源会话。'}</p>}
+      {artifact && turn.origin !== 'finding' && stamp(turn.answered_at_ms)}
+      {showReply && <div className="model-reply" aria-label="Lunima 的回复">
+        {artifact ? <Suspense fallback={<div className="plain-reply">{artifact}</div>}><ChatMarkdown text={artifact}/></Suspense> :
           pending && current && task.progress ? <div className="plain-reply">{task.progress}</div> :
           pending || waitingForPeers ? <Waiting label={waitingForPeers ? '等待协作者回复' : modelForTurn(turn) ? '等待模型回复' : labels[turn.state]}/> :
           !askingUser && !(waiting && receipts.length) && !approval && <p className="reply-status">{turn.problem ?? (waitingForPeers ? '等待协作者回复' : labels[turn.state])}</p>}

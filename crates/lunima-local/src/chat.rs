@@ -354,6 +354,14 @@ impl Model for LocalTools {
         if !has_api_model(task) {
             return Err(LEGACY_TASK.into());
         }
+        if let Some(grant) = task
+            .grants
+            .iter()
+            .find(|g| g.tool == crate::chat_send::REPLY)
+            && let Some(next) = crate::chat_send::reply_action(task, &grant.resource)?
+        {
+            return Ok(next);
+        }
         if crate::chat_send::allowed(&task.grants)
             && let Some(next) = crate::chat_send::initial_or_finished(task)?
         {
@@ -456,6 +464,14 @@ impl LocalTools {
         history_bytes: usize,
     ) -> Result<(Vec<Message>, Vec<MessageAttachments>, Range<usize>)> {
         let current = turns.pop().ok_or("缺少当前对话消息。")?;
+        if current.origin == "message" {
+            // Only the delivered text may leave this room in the correlated reply. Prior
+            // owner turns, attachments, and memories never enter this model request.
+            return Ok((vec![
+                Message::new("system", "另一会话给你发来消息。请直接回复对方，仅依据这条消息作答。你的回复会回到发起会话。".into()),
+                Message::new("user", action.input.clone())
+            ], Vec::new(), 0..0));
+        }
         let delegated = current.origin == "agent";
         let ordinary = action.tool == TOOL && current.origin == "user";
         let transcript = (is_chat(ctx) && current.origin == "user")
@@ -815,6 +831,7 @@ impl Host for LocalTools {
                 action.tool.as_str(),
                 TOOL | team::PLAN
                     | crate::chat_send::SEND
+                    | crate::chat_send::REPLY
                     | crate::chat_send::LOOKUP
                     | crate::chat_memory::TOOL
                     | team::PUBLISH
@@ -838,15 +855,14 @@ impl Host for LocalTools {
         }
         if matches!(
             action.tool.as_str(),
-            crate::chat_send::SEND | crate::chat_send::LOOKUP
+            crate::chat_send::SEND | crate::chat_send::REPLY | crate::chat_send::LOOKUP
         ) {
             let _rooms = self.room_changes.lock().map_err(|_| "会话状态锁不可用。")?;
-            return crate::chat_send::execute(
-                &mut Kernel::session(&self.database)?,
-                &self.root,
-                call,
-                action,
-            );
+            let mut kernel = Kernel::session(&self.database)?;
+            if action.tool == crate::chat_send::REPLY {
+                return crate::chat_send::return_reply(&mut kernel, &self.root, call, action);
+            }
+            return crate::chat_send::execute(&mut kernel, &self.root, call, action);
         }
         if action.tool == crate::chat_memory::TOOL {
             let mut kernel = Kernel::session(&self.database)?;
@@ -993,6 +1009,13 @@ impl Host for LocalTools {
                 false,
             )
         };
+        let return_to = turns.last().and_then(|current| {
+            current
+                .grants
+                .iter()
+                .find(|g| g.tool == crate::chat_send::REPLY)
+                .map(|g| g.resource.clone())
+        });
         let revision = turns.last().and_then(|current| {
             current
                 .grants
@@ -1062,7 +1085,20 @@ impl Host for LocalTools {
                     96_000
                 },
             )?;
-            let before_retry = || self.check_model_retry(ctx, call, action);
+            let before_retry = || {
+                self.check_model_retry(ctx, call, action)?;
+                if let Some(destination) = &return_to {
+                    let db = Kernel::session(&self.database)?;
+                    crate::chat_send::check_reply_rooms(&db, &self.root, ctx, destination)?;
+                    if !db.conversation_reply_authorized(ctx, call.task, destination)? {
+                        return Err(Rejected("原消息的回信授权已失效。".into()).into());
+                    }
+                }
+                Ok(())
+            };
+            if return_to.is_some() {
+                before_retry()?;
+            }
             let turn = ModelTurn {
                 conversation: &ctx.conversation,
                 external_source: ctx.tenant.strip_prefix(EXTERNAL_TENANT_PREFIX),
@@ -1164,11 +1200,17 @@ impl Host for LocalTools {
         };
         let saved = self.record_response(
             call.operation,
-            response.map(|text| {
+            response.and_then(|text| {
                 if action.tool == TOOL && team::is_plugin_decision(&text) {
-                    "本轮没有可调用的插件授权。".into()
+                    if return_to.is_some() {
+                        return Err(Rejected(
+                            "收件模型请求了未授权的工具，未生成回复正文。".into(),
+                        )
+                        .into());
+                    }
+                    Ok("本轮没有可调用的插件授权。".into())
                 } else {
-                    text
+                    Ok(text)
                 }
             }),
         );
@@ -1185,7 +1227,10 @@ impl Host for LocalTools {
         saved
     }
     fn reconcile_for(&self, call: &ToolCall<'_>, action: &Action) -> Result<Reconciliation> {
-        if action.tool == crate::chat_send::SEND {
+        if matches!(
+            action.tool.as_str(),
+            crate::chat_send::SEND | crate::chat_send::REPLY
+        ) {
             return crate::chat_send::reconcile(
                 &mut Kernel::session(&self.database)?,
                 call,

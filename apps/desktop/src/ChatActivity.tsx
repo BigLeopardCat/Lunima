@@ -29,7 +29,7 @@ export function LinkedText({text, rooms, open}: { text: string; rooms: Summary[]
 
 const tools: Record<string, string> = {
   'model.plan': '规划下一步', 'model.reply': '生成回复', 'conversation.list': '查找会话',
-  'conversation.send': '发送会话消息', 'conversation.reference': '定位引用会话', 'conversation.publish': '交付回复', 'desktop.memory.change': '更新记忆',
+  'conversation.send': '发送会话消息', 'conversation.reply': '回复来源会话', 'conversation.reference': '定位引用会话', 'conversation.publish': '交付回复', 'desktop.memory.change': '更新记忆',
   'plugin.read': '读取插件数据', 'plugin.write': '执行插件操作',
 }
 const statuses: Record<string, string> = {

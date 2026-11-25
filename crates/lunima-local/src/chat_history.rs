@@ -30,6 +30,8 @@ pub(crate) struct TurnActivity {
     steering_times: HashMap<i64, i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     activity: Vec<TranscriptAction>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sent_messages: Vec<SentMessage>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +39,19 @@ struct TranscriptAction {
     tool: String,
     status: String,
     count: usize,
+}
+
+#[derive(Serialize)]
+struct SentMessage {
+    id: String,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination_conversation: Option<String>,
+    sent_at_ms: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    replaces_artifact: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_note: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -48,9 +63,12 @@ pub(crate) struct TranscriptPage {
 }
 
 impl Transcript {
-    /// Read display metadata for the already-authorized page. Never send action payloads
-    /// or tool output to the renderer as part of the activity disclosure.
-    pub fn activity(&self, turns: &[ContextEntry]) -> Result<HashMap<String, TurnActivity>> {
+    /// Read display metadata and committed messages for the already-authorized page.
+    pub fn activity(
+        &self,
+        ctx: &TaskContext,
+        turns: &[ContextEntry],
+    ) -> Result<HashMap<String, TurnActivity>> {
         let ids = serde_json::to_string(&turns.iter().map(|t| &t.id).collect::<Vec<_>>())?;
         let mut result = HashMap::<String, TurnActivity>::new();
         let mut times = self.0.prepare_cached(
@@ -103,6 +121,61 @@ impl Transcript {
                     count: 1,
                 });
             }
+        }
+        let mut sent = self.0.prepare_cached(
+            "SELECT m.source_task,m.turn,json_extract(json_extract(a.action,'$.input'),'$.text'),
+                    target.conversation,m.received_at_ms,
+                    CASE WHEN a.version=t.version AND a.output=t.artifact THEN a.output END,
+                    CASE WHEN target.task IS NOT NULL AND recipient.state IN ('failed','cancelled') AND EXISTS (
+                        SELECT 1 FROM json_each(recipient.grants) grant
+                        WHERE json_extract(grant.value,'$.tool')=?6
+                    ) THEN recipient.state END
+             FROM conversation_messages m JOIN tasks t ON t.id=m.source_task
+             JOIN actions a ON a.task=t.id AND a.operation=m.operation
+             JOIN task_context source ON source.task=t.id
+             LEFT JOIN task_context target ON target.task=m.turn AND target.tenant=source.tenant
+                 AND target.subject=source.subject AND target.agent=source.agent
+             JOIN tasks recipient ON recipient.id=m.turn
+             WHERE source.tenant=?1 AND source.subject=?2 AND source.conversation=?3 AND source.agent=?4
+               AND m.source_task IN (SELECT value FROM json_each(?5))
+             ORDER BY m.received_at_ms,recipient.rowid",
+        )?;
+        let mut rows = sent.query(params![
+            ctx.tenant,
+            ctx.subject,
+            ctx.conversation,
+            ctx.agent,
+            ids,
+            crate::chat_send::REPLY,
+        ])?;
+        while let Some(r) = rows.next()? {
+            let text: String = r.get(2)?;
+            let receipt: Option<String> = r.get(5)?;
+            let reply_state: Option<String> = r.get(6)?;
+            let note = crate::chat_send::NO_RECIPIENT_MODEL;
+            let delivery_note = match reply_state.as_deref() {
+                Some("failed") => Some("收件会话未能回复。"),
+                Some("cancelled") => Some("收件会话已取消自动回复。"),
+                _ => receipt
+                    .as_deref()
+                    .and_then(|receipt| receipt.strip_suffix(note)?.strip_suffix('\n'))
+                    .is_some_and(|receipt| {
+                        receipt.starts_with("已送达「") && receipt.ends_with(&format!("」：{text}"))
+                    })
+                    .then_some(note),
+            };
+            result
+                .entry(r.get(0)?)
+                .or_default()
+                .sent_messages
+                .push(SentMessage {
+                    id: r.get(1)?,
+                    text,
+                    destination_conversation: r.get(3)?,
+                    sent_at_ms: r.get(4)?,
+                    replaces_artifact: receipt.is_some(),
+                    delivery_note,
+                });
         }
         Ok(result)
     }

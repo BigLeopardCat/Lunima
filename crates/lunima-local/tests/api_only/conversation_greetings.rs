@@ -95,7 +95,7 @@ fn assert_planned(turn: &Snapshot) {
 
 fn deliveries(db: &Connection) -> Result<Vec<(String, String, String)>> {
     let mut query =
-        db.prepare("SELECT m.source_task,m.operation,m.turn FROM conversation_messages m")?;
+        db.prepare("SELECT m.source_task,m.operation,m.turn FROM conversation_messages m JOIN actions a ON a.operation=m.operation WHERE json_extract(a.action,'$.tool')='conversation.send'")?;
     Ok(query
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?)
@@ -107,6 +107,7 @@ enum SecondTurn {
     Reference,
     LegacyReference,
     Direct,
+    LinkWithDemonstrative,
 }
 
 fn replay_trace(second_turn: SecondTurn) -> Result<()> {
@@ -143,6 +144,7 @@ fn replay_trace(second_turn: SecondTurn) -> Result<()> {
         SecondTurn::Try => format!("{address}现在试试"),
         SecondTurn::Reference | SecondTurn::LegacyReference => address,
         SecondTurn::Direct => format!("{address}打个招呼"),
+        SecondTurn::LinkWithDemonstrative => format!("{address}和这个会话打个招呼"),
     };
     let second = submit(
         root,
@@ -178,7 +180,11 @@ fn replay_trace(second_turn: SecondTurn) -> Result<()> {
                 .any(|grant| grant.tool == "conversation.send")
         );
     }
-    if matches!(second_turn, SecondTurn::Direct) {
+    if matches!(
+        second_turn,
+        SecondTurn::Direct | SecondTurn::LinkWithDemonstrative
+    ) {
+        assert!(second_result.input_requests.is_empty());
         assert_eq!(
             before_retry.len(),
             1,
@@ -256,6 +262,29 @@ fn replay_trace(second_turn: SecondTurn) -> Result<()> {
             .as_ref(),
         Some(received_task)
     );
+    let received = wait(&mut kernel, received_task, "completed")?;
+    let answer = "你好，我收到你的问候了！";
+    assert_eq!(received.artifact.as_deref(), Some(answer));
+    let tools: Vec<_> = received
+        .observations
+        .iter()
+        .map(|o| o.action.tool.as_str())
+        .collect();
+    assert_eq!(tools, ["model.reply", "conversation.reply"]);
+    let returned = kernel
+        .conversation_history(&sender_context, None, 10)?
+        .turns
+        .into_iter()
+        .filter(|t| t.origin == "message" && t.source_conversation.as_deref() == Some(&target))
+        .collect::<Vec<_>>();
+    assert_eq!(returned.len(), 1);
+    assert_eq!(returned[0].goal.as_deref(), Some(answer));
+    assert!(
+        kernel
+            .snapshot_in_context(&sender_context, &returned[0].id)?
+            .grants
+            .is_empty()
+    );
     let target_history = kernel.conversation_history(&target_context, None, 8)?;
     let incoming: Vec<_> = target_history
         .turns
@@ -273,16 +302,16 @@ fn replay_trace(second_turn: SecondTurn) -> Result<()> {
     assert_eq!(
         db.query_row(
             "SELECT count(*) FROM actions WHERE task=?1",
-            [received_task],
+            [&returned[0].id],
             |row| row.get::<_, usize>(0)
         )?,
         0,
-        "the receiving turn must never invoke a model"
+        "the returned answer must never start another model turn"
     );
     println!(
         "{}",
         json!({"planning":"model.plan","second_turn":format!("{second_turn:?}"),
-        "before_follow_up":before_retry.len(),"delivered":delivered.len(),"recipient_model_calls":0})
+        "before_follow_up":before_retry.len(),"delivered":delivered.len(),"recipient_model_calls":1,"correlated_replies":returned.len()})
     );
     Ok(())
 }
@@ -305,4 +334,9 @@ fn planner_does_not_repeat_a_committed_linked_greeting() -> Result<()> {
 #[test]
 fn planner_can_reuse_a_read_only_reference_after_a_new_owner_authorization() -> Result<()> {
     replay_trace(SecondTurn::LegacyReference)
+}
+
+#[test]
+fn owner_pasted_link_and_demonstrative_greet_and_receive_one_reply() -> Result<()> {
+    replay_trace(SecondTurn::LinkWithDemonstrative)
 }

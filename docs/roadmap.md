@@ -4,7 +4,7 @@ English · [简体中文](roadmap.zh-CN.md)
 
 ## Current capabilities and next steps
 
-The embeddable alpha pairs Rust Core 0.5.3 with Python SDK 0.4.4. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
+The embeddable alpha pairs Rust Core 0.5.4 with Python SDK 0.4.4. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
 
 | Capability | Current behavior | Where to verify it |
 | --- | --- | --- |
