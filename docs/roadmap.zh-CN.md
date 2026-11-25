@@ -4,7 +4,7 @@
 
 ## 当前能力与下一步
 
-当前可嵌入的 Alpha 版本为 Rust Core 0.5.2 和 Python SDK 0.4.3。每个任务数据库由一个调度器持有，宿主设置执行槽数，让独立任务并行运行。用户认证、工具授权和入口路由由宿主管理。SQLite 和 PostgreSQL 提供相同的控制与恢复契约。[双宿主验收与复现](host-validation.zh-CN.md) · [Python API](../sdk/python/docs/api.zh-CN.md)
+当前可嵌入的 Alpha 版本为 Rust Core 0.5.3 和 Python SDK 0.4.4。每个任务数据库由一个调度器持有，宿主设置执行槽数，让独立任务并行运行。用户认证、工具授权和入口路由由宿主管理。SQLite 和 PostgreSQL 提供相同的控制与恢复契约。[双宿主验收与复现](host-validation.zh-CN.md) · [Python API](../sdk/python/docs/api.zh-CN.md)
 
 | 能力 | 已实现的行为 | 验证入口 |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ Core 的增量以跨宿主必须一致的行为为准，例如持久等待、目
 
 [分层设计与验收场景](adr/0005-tool-discovery.zh-CN.md)
 
-桌面 0.6.11 已支持按会话授权工作目录。规划器可发现目录与文档读取操作，并提议生成一份文档，用户批准后写入。下一步用同一套会话授权接入现成 MCP 浏览器服务，验证从指定站点取证、生成带来源的本地文档。此后接 Windows 辅助功能接口，验证选定窗口中某个控件的操作和实际结果。SDK 已可注册工具、枚举已连接的 MCP 服务。[桌面目录契约](adr/0005-tool-discovery.zh-CN.md#桌面工作目录授权) · [SDK 工具注册](../sdk/python/src/lunima/registry.py) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
+桌面 0.6.11 已支持按会话授权工作目录。规划器可发现目录与文档读取操作，并提议生成一份文档，用户批准后写入。桌面 0.6.12 已接入微软 Playwright MCP，可以在指定对话读取获准网站的可见文本，再提议生成带来源的本地文档。此后接 Windows 辅助功能接口，验证选定窗口中某个控件的操作和实际结果。SDK 已可注册工具、枚举已连接的 MCP 服务。[桌面目录契约](adr/0005-tool-discovery.zh-CN.md#桌面工作目录授权) · [SDK 工具注册](../sdk/python/src/lunima/registry.py) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
 
 ### 跨会话沟通和历史引用
 

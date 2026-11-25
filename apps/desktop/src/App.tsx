@@ -68,6 +68,7 @@ export default function App() {
   const canRestoreDraft = !busy && !readOnly && address === 'message'
   const expired = draft.address !== undefined && draft.address !== address
   const loading = Boolean(work.id && !task)
+  const ownerConversation = work.info && !loading && !readOnly ? room ?? (!work.id ? newRoom : undefined) : undefined
   const available = work.info?.supports_chat ? profiles.filter(p => p.models.length > 0) : []
   const originalChoice = originalModel && JSON.stringify([originalModel.profile, originalModel.model])
   const pinned = preferences[scope]
@@ -380,7 +381,7 @@ export default function App() {
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
         <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || readOnly}
-          conversation={work.info && !loading && !readOnly ? room ?? (!work.id ? newRoom : undefined) : undefined}/>
+          conversation={ownerConversation}/>
         <ConversationHistory rooms={rooms} index={work.info?.supports_conversation_management ? work.conversations : undefined} selected={room ?? work.id ?? undefined}
           disabled={busy} choose={choose} manage={manageConversation}/>
         <footer className="sidebar-footer"><div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>
@@ -436,6 +437,7 @@ export default function App() {
       collaboration={draft.collaboration} setCollaboration={value => updateDraft(current => ({ ...current, collaboration: value }))}
       canCollaborate={Boolean(work.info?.supports_collaboration && activeProfile)}
       conversationName={roomSummary?.goal ?? (task ? title(task.goal) : '新对话')}
+      browserConversation={work.info?.supports_chat ? ownerConversation : undefined}
       peerRooms={rooms.filter(r => chatRoom(r) && chatRoom(r) !== room && !work.conversations?.[conversationKey(r)]?.archived)}/></Suspense>}
     {activity && <Suspense fallback={null}><ActivityCenter inbox={work.inbox} selection={activeProfile && modelId ? {profile:activeProfile.id,model:modelId} : undefined}
       close={()=>setActivity(false)} open={id=>{setActivity(false);choose(id)}} reload={work.reload}/></Suspense>}

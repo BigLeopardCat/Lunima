@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 export type Provider = 'qq' | 'gmail'
-export type SettingsTab = Provider | 'models' | 'memory' | 'collaboration' | 'diagnostics' | 'about'
+export type SettingsTab = Provider | 'models' | 'memory' | 'collaboration' | 'browser' | 'diagnostics' | 'about'
 export interface ModelProfile { id: string; name: string; base_url: string; models: string[]; has_key: boolean; deepseek_web_available?: boolean; deepseek_web_enabled?: boolean }
 export interface ModelChoice { profile: string; model: string }
 export type MailAccess = { mailbox: 'none' | 'read' | 'manage'; send: boolean }
@@ -47,6 +47,13 @@ export interface Connections {
 export type MailRow = { id: string; from: string; subject: string; unread: boolean }
 export type MailDraft = { to: string; subject: string; body: string }
 export type MailPreview = MailDraft & { id: string; from: string }
+
+export interface BrowserLocation { endpoint: string; origin: string }
+export interface BrowserAccess extends BrowserLocation { revision: string }
+export const getBrowserAccess = (conversation: string) =>
+  invoke<BrowserAccess | null>('browser_access', { conversation })
+export const setBrowserAccess = (conversation: string, access: BrowserLocation | null, expected: string | null) =>
+  invoke<BrowserAccess | null>('set_browser_access', { conversation, access, expected })
 
 export type DiagnosticDomain = 'desktop' | 'executor' | 'task' | 'model' | 'qq' | 'plugin' | 'gmail' | 'files' | 'notifications'
 export type DiagnosticLevel = 'debug' | 'info' | 'warn' | 'error'

@@ -143,7 +143,24 @@ On Windows, run `cargo test --locked -p lunima-desktop metered_web_tools_` from 
 
 Start the desktop with `./scripts/desktop.ps1`. Open a folder in the sidebar, select **设为此对话的工作目录**, then send a text request such as “Read the project notes and create a summary.md”. Lunima can list directories, read paginated excerpts from text, code, PDF, DOCX and XLSX, and propose a new UTF-8 Markdown or text file at the folder root. Review the filename and contents in chat. Approval creates the file there. Existing files are preserved.
 
-The grant belongs to this conversation and survives restart. The × beside **工作目录** revokes it. Replacing the grant, archiving the conversation or deleting it invalidates pending file operations. Closing the file browser closes its tree. To reproduce the real-window read, approval and file checks with a loopback model on Windows, run `./scripts/check.ps1 -Desktop` and inspect the terminal result. [Desktop file acceptance](apps/desktop/tests/attachments.mjs)
+The grant belongs to this conversation and survives restart once the conversation has its first message. The × beside **工作目录** revokes it. Replacing the grant, archiving the conversation or deleting it invalidates pending file operations. Closing the file browser closes its tree. To reproduce the real-window read, approval and file checks with a loopback model on Windows, run `./scripts/check.ps1 -Desktop` and inspect the terminal result. [Desktop file acceptance](apps/desktop/tests/attachments.mjs)
+
+### Read a website into a local document
+
+With Edge and Node.js installed on Windows, run the following from the checkout. On first use, the launcher downloads the pinned Microsoft Playwright MCP package. It prints the endpoint and allowed origin and starts a separate headless Edge profile. Keep the terminal open while using the browser tool. The installer includes the same launcher and configuration under `browser/` in the installation directory.
+
+```powershell
+./apps/desktop/start-browser.ps1 -Origin https://example.org
+```
+
+In the intended chat, open **Settings → 浏览器工具**, enter the printed endpoint and website origin, and save. Grant a working folder in the same chat and ask “Read https://example.org/ and save the heading and source to reference.md”. Review the draft before creating the file. The tool reads bounded, visible text from the requested top-level document. This profile disables website JavaScript and downloads. A redirect requires a new request for the final URL within the granted origin. A new chat retains its grant across restarts after the first message is sent. Removing the grant or archiving the chat invalidates its revision.
+
+After building the release, run the following to verify the desktop with real Edge, a local test site and a loopback model. The test prints the path of the created file. [Windows acceptance](apps/desktop/tests/playwright-mcp.mjs) · [Playwright MCP](https://github.com/microsoft/playwright-mcp)
+
+```powershell
+npm install --prefix target/playwright-mcp-acceptance --ignore-scripts --no-audit --no-fund --save-exact @playwright/mcp@0.0.86
+node apps/desktop/tests/playwright-mcp.mjs
+```
 
 ## What Core and the host each own
 

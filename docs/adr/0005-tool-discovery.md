@@ -41,6 +41,12 @@ Selecting a directory in the file browser lets the user pick attachments. Assign
 
 The provider lists entries, reads document excerpts and creates a new Markdown or plain-text file after approval. A successful creation receipt contains the relative filename and byte count. An existing destination is preserved. [Provider and grant tests](../../apps/desktop/src-tauri/src/source_folders/tools.rs)
 
+### Desktop browser grants
+
+A desktop owner can bind one loopback Playwright MCP endpoint and one website origin to a conversation. The executor fixes the tool names and argument schema. The model can propose a URL. For each approved scope, a navigation opens a fresh MCP session and reads the main document using a fixed host expression. The adapter checks the actual URL before returning a bounded receipt containing the source, visible text and truncation flag. Page text is evidence for the current task. Creating a file uses a separate folder grant and approval.
+
+Changing or revoking the grant invalidates its revision. A lost navigation receipt can mean that the website already received a request. Recovery preserves that uncertainty and the original operation ID. The supplied launcher starts an isolated session, limits browser requests to the selected origin and disables website scripts. [Adapter](../../apps/desktop/src-tauri/src/browser_mcp.rs) · [Browser configuration](../../apps/desktop/playwright-mcp.json)
+
 ## Acceptance
 
 1. A request to search the open folder favors workspace search. A request to search the official site favors web search. An explicit URL to read favors web fetch. Search and describe perform no external operation.

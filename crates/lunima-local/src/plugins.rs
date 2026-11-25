@@ -11,6 +11,8 @@ pub(crate) const READ: &str = "plugin.read";
 pub(crate) const WRITE: &str = "plugin.write";
 pub(crate) const PREAUTHORIZED_WRITE: &str = "plugin.write.preauthorized";
 const PLANNER_DESCRIPTION_BYTES: usize = 4_096;
+/// Maximum Unicode characters of a single tool receipt shown on a desktop planning turn.
+pub const MAX_PLANNER_RECEIPT_CHARS: usize = 4_000;
 pub use lunima_core::{ToolDefinition, ToolEffect};
 
 pub(crate) fn is_plugin_tool(tool: &str) -> bool {

@@ -4,7 +4,7 @@ English · [简体中文](roadmap.zh-CN.md)
 
 ## Current capabilities and next steps
 
-The embeddable alpha pairs Rust Core 0.5.2 with Python SDK 0.4.3. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
+The embeddable alpha pairs Rust Core 0.5.3 with Python SDK 0.4.4. One scheduler owns a task database, and host-configured workers execute independent tasks concurrently. A host authenticates users, chooses grants and routes requests to that owner. SQLite and PostgreSQL support the same control and recovery contracts. [Host acceptance and reproduction](host-validation.md) · [Python API](../sdk/python/docs/api.md)
 
 | Capability | Current behavior | Where to verify it |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ The integration used the public SDK. The host persisted the mapping from browser
 
 ## Architecture boundaries
 
-Desktop 0.6.11 gives an owner conversation a working folder for listing, reading document excerpts and creating a reviewed text file. The next desktop integration should exercise an existing MCP provider through the same conversation permissions. A browser task can verify discovery, extraction from a selected site, and delivery of a local document with a source. Windows application control can subsequently use accessibility actions and verify the resulting state in the selected window. [Desktop folder contract](adr/0005-tool-discovery.md#desktop-folder-grants) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
+Desktop 0.6.11 gives an owner conversation a working folder for listing, reading document excerpts and creating a reviewed text file. Desktop 0.6.12 adds a conversation-scoped adapter for Microsoft Playwright MCP. It reads visible text from an explicitly granted website and can use the existing folder tool to propose a document with that source. Windows application control can subsequently use accessibility actions and verify the resulting state in the selected window. [Desktop folder contract](adr/0005-tool-discovery.md#desktop-folder-grants) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
 
 | Owner | Responsibility |
 | --- | --- |

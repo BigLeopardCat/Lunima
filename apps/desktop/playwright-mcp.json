@@ -1,0 +1,8 @@
+{
+  "browser": {
+    "browserName": "chromium",
+    "isolated": true,
+    "launchOptions": { "channel": "msedge", "headless": true },
+    "contextOptions": { "javaScriptEnabled": false, "serviceWorkers": "block", "acceptDownloads": false }
+  }
+}

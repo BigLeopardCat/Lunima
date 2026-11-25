@@ -259,8 +259,9 @@ pub(crate) fn next(
         state["plugins"] = crate::plugins::catalog(task, plugins)?;
         state["plugin_guide"] = json!(PLUGIN_GUIDE);
         let recent: Vec<_> = task.observations.iter().enumerate().rev().filter(|(_,o)| crate::plugins::is_plugin_tool(&o.action.tool)).take(8).map(|(index, o)| {
-            let result: String = o.output.chars().take(4000).collect();
-            json!({"index":index, "request":serde_json::from_str::<serde_json::Value>(&o.action.input).ok().and_then(|v| v.get("operation").cloned()),"truncated":result.len() < o.output.len(), "result":result})
+            let result: String = o.output.chars().take(crate::plugins::MAX_PLANNER_RECEIPT_CHARS).collect();
+            let plugin = serde_json::from_str::<Value>(&o.action.resource).ok().and_then(|v| v.get("plugin").cloned());
+            json!({"index":index, "plugin":plugin, "request":serde_json::from_str::<Value>(&o.action.input).ok().and_then(|v| v.get("operation").cloned()),"truncated":result.len() < o.output.len(), "result":result})
         }).collect();
         state["plugin_results"] = json!(recent);
     }

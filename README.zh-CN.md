@@ -166,7 +166,24 @@ OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/infe
 
 在 Windows 用 `./scripts/desktop.ps1` 启动。侧栏打开文件夹，点 **设为此对话的工作目录**，然后发一条文字要求，例如「读项目笔记并整理成 摘要.md」。Lunima 可以列目录、分段读取文本、代码、PDF、DOCX 和 XLSX 的摘录，并在目录顶层新建 UTF-8 的 Markdown 或 TXT 文件。确认卡展示文件名和正文；批准后才写入，遇到同名文件会保留原文件。
 
-授权按对话保存，重启后仍有效。「工作目录」旁的 × 可以撤销授权。更换授权、归档或删除会话后，原授权下的待执行操作失效。「关闭文件夹」只收起文件浏览器。在 Windows 运行 `./scripts/check.ps1 -Desktop`，终端会报告使用回环模型、真实 WebView2 及文件系统的复验结果。[桌面文件验收](apps/desktop/tests/attachments.mjs)
+授权按对话保存。发出首条消息、建立会话后，重启仍可使用。「工作目录」旁的 × 可以撤销授权。更换授权、归档或删除会话后，原授权下的待执行操作失效。「关闭文件夹」只收起文件浏览器。在 Windows 运行 `./scripts/check.ps1 -Desktop`，终端会报告使用回环模型、真实 WebView2 及文件系统的复验结果。[桌面文件验收](apps/desktop/tests/attachments.mjs)
+
+### 把网页资料整理成本地文档
+
+Windows 需安装 Edge 和带 npm 的 Node.js。在仓库根目录运行下面的命令。脚本首次运行时下载固定版本的微软 Playwright MCP，使用独立的无界面 Edge 配置，并打印本机服务地址和获准网站。使用期间保持终端打开。安装包也在安装目录的 `browser/` 中提供同一份脚本和配置。
+
+```powershell
+./apps/desktop/start-browser.ps1 -Origin https://example.org
+```
+
+从目标对话打开 **设置 → 浏览器工具**，填入终端显示的地址和网站来源并保存。在同一对话授权工作目录后，可以说「读 https://example.org/ ，把网页标题和来源整理到 来源笔记.md」。确认预览后才创建文件。浏览器读取指定网址主文档中有长度上限的可见文字，配置中已关闭网站 JavaScript 和文件下载。遇到网址跳转时，要用授权来源内的最终网址重新发起读取。新对话发出首条消息后，浏览器授权可跨重启保留。撤销授权或归档对话会使原授权失效。
+
+构建 release 后，在仓库根目录运行下面的命令，可以用真实 Edge、本机临时网页和回环模型复验。测试会打印实际生成的文档路径。[Windows 验收脚本](apps/desktop/tests/playwright-mcp.mjs) · [Playwright MCP](https://github.com/microsoft/playwright-mcp)
+
+```powershell
+npm install --prefix target/playwright-mcp-acceptance --ignore-scripts --no-audit --no-fund --save-exact @playwright/mcp@0.0.86
+node apps/desktop/tests/playwright-mcp.mjs
+```
 
 ## 内核和宿主各负责什么
 

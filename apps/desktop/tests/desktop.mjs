@@ -15,6 +15,7 @@ import { testChatTimeout } from './chat-timeout.mjs'
 import { testChatUndelivered } from './chat-undelivered.mjs'
 import { testDesktopLayout } from './layout.mjs'
 import { testMemory } from './memory.mjs'
+import { testBrowserSettings } from './browser-settings.mjs'
 
 // Exercise the packaged Tauri window, its real IPC and its own isolated executor.
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
@@ -142,6 +143,7 @@ try {
   if(await button('会话列表').getAttribute('aria-expanded')==='false')await button('会话列表').click()
   await testTeam(page,shot)
   await testMemory(page)
+  await testBrowserSettings(page, shot)
   await testAttachments(page, shot, desktop.process.pid, directory)
   await testSteering(page, shot)
   page = await testHistory(page, workspace, async () => { await closeWindow(); return launch() }, shot)

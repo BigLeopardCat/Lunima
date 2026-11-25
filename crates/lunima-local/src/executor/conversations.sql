@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS desktop_folder_access (
 CREATE TRIGGER IF NOT EXISTS desktop_clear_folder_access AFTER UPDATE ON desktop_rooms
 WHEN NEW.scoped=1 AND (NEW.deleted=1 OR NEW.archived=1)
 BEGIN DELETE FROM desktop_folder_access WHERE room=NEW.room; END;
+CREATE TABLE IF NOT EXISTS desktop_browser_access (
+    room TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL, origin TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS desktop_clear_browser_access AFTER UPDATE ON desktop_rooms
+WHEN NEW.scoped=1 AND (NEW.deleted=1 OR NEW.archived=1)
+BEGIN DELETE FROM desktop_browser_access WHERE room=NEW.room; END;
 CREATE TABLE IF NOT EXISTS desktop_receipts_to_erase (operation TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS desktop_erased_follow_ups (event_key TEXT PRIMARY KEY);
 
