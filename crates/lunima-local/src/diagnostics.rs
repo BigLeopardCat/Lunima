@@ -56,7 +56,7 @@ codes!(Status {
     Connecting => "connecting", Connected => "connected", Resumed => "resumed", Reconnecting => "reconnecting",
     Queued => "queued", Duplicate => "duplicate", ModelRequired => "model_required", ModelUnavailable => "model_unavailable",
     Malformed => "malformed", QueueFull => "queue_full", Timeout => "timeout", TransportError => "transport_error",
-    DnsError => "dns_error", TlsError => "tls_error", ProxyError => "proxy_error",
+    DnsError => "dns_error", TlsError => "tls_error", TlsInterrupted => "tls_interrupted", ProxyError => "proxy_error",
     ConnectError => "connect_error", ConnectTimeout => "connect_timeout", BodyError => "body_error",
     ClientError => "client_error", ServerError => "server_error", RateLimited => "rate_limited", Cancelled => "cancelled",
     NotFound => "not_found", Conflict => "conflict", PermissionDenied => "permission_denied",

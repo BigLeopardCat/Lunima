@@ -8,12 +8,19 @@ use std::{
 };
 
 fn persisted_provider(root: &Path, address: SocketAddr) -> Result<(Provider, Selection)> {
+    persisted_profile(root, &format!("http://{address}/v1/chat/completions/"))
+}
+
+fn persisted_profile(root: &Path, base_url: &str) -> Result<(Provider, Selection)> {
     // Write the pre-update profile format directly, then reopen it through the normal selection path.
     let profile = Uuid::new_v4().to_string();
-    Vault::open(root)?.save(&storage_key(&profile)?, &json!({
-        "name": "old local profile", "base_url": format!("http://{address}/v1/chat/completions/"),
-        "key": "synthetic-key", "models": ["fixture"]
-    }))?;
+    Vault::open(root)?.save(
+        &storage_key(&profile)?,
+        &json!({
+            "name": "old local profile", "base_url": base_url,
+            "key": "synthetic-key", "models": ["fixture"]
+        }),
+    )?;
     Ok((
         Provider::new(root.into())?,
         Selection {
@@ -73,7 +80,12 @@ fn classifies_dns_tls_and_proxy_setup_without_exposing_the_error_chain() -> Resu
     assert!(!failure.retryable());
     assert!(!failure.message().contains("sensitive") && !failure.message().contains("secret"));
 
-    for proxy in [true, false] {
+    for (expected, retryable) in [
+        ("proxy_error", false),
+        ("tls_error", false),
+        ("tls_interrupted", true),
+    ] {
+        let proxy = expected == "proxy_error";
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let server = thread::spawn(move || -> Result<()> {
@@ -89,10 +101,12 @@ fn classifies_dns_tls_and_proxy_setup_without_exposing_the_error_chain() -> Resu
                 }
                 stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")?;
             } else {
-                // Fatal TLS handshake_failure alert in response to ClientHello.
                 let len = u16::from_be_bytes([prefix[3], prefix[4]]) as usize;
                 stream.read_exact(&mut vec![0; len - 3])?;
-                stream.write_all(&[21, 3, 3, 0, 2, 2, 40])?;
+                if !retryable {
+                    // Fatal TLS handshake_failure alert in response to ClientHello.
+                    stream.write_all(&[21, 3, 3, 0, 2, 2, 40])?;
+                }
             }
             Ok(())
         });
@@ -111,11 +125,107 @@ fn classifies_dns_tls_and_proxy_setup_without_exposing_the_error_chain() -> Resu
         };
         let error = client.post(target).send().unwrap_err();
         let failure = super::Failure::classify(&error);
-        assert_eq!(
-            failure.status().key(),
-            if proxy { "proxy_error" } else { "tls_error" }
-        );
-        assert!(!failure.retryable());
+        assert_eq!(failure.status().key(), expected);
+        assert_eq!(failure.retryable(), retryable);
+        server.join().unwrap()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_tls_reconnects_before_one_post_and_untrusted_certificates_stay_terminal()
+-> Result<()> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    use std::sync::Arc;
+    const CERT: &[u8] = include_bytes!(
+        "../../../../../../../crates/lunima-qq-plugin/tests/fixtures/qq-test-cert.pem"
+    );
+    const KEY: &[u8] = include_bytes!(
+        "../../../../../../../crates/lunima-qq-plugin/tests/fixtures/qq-test-key.pem"
+    );
+    const ROOT: &[u8] = include_bytes!(
+        "../../../../../../../crates/lunima-qq-plugin/tests/fixtures/qq-test-root.pem"
+    );
+    const HOST: &str = "fixture.cos.ap-guangzhou.myqcloud.com";
+    let tls = Arc::new(
+        rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(CERT)?],
+            PrivateKeyDer::from_pem_slice(KEY)?,
+        )?,
+    );
+    for trust_fixture in [true, false] {
+        let workspace = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let (mut provider, selection) = persisted_profile(
+            workspace.path(),
+            &format!("https://{HOST}:{}/v1/", address.port()),
+        )?;
+        let client = Client::builder()
+            .no_proxy()
+            .resolve(HOST, address)
+            .retry(reqwest::retry::never());
+        provider.http = if trust_fixture {
+            client.tls_certs_merge([reqwest::Certificate::from_pem(ROOT)?])
+        } else {
+            client
+        }
+        .build()?;
+        let tls = Arc::clone(&tls);
+        let server = thread::spawn(move || -> Result<()> {
+            if trust_fixture {
+                // Close only after consuming the ClientHello, before any HTTP can arrive.
+                let mut first = accept(&listener)?;
+                let mut header = [0; 5];
+                first.read_exact(&mut header)?;
+                assert_eq!(header[0], 22);
+                let mut hello = vec![0; u16::from_be_bytes([header[3], header[4]]) as usize];
+                first.read_exact(&mut hello)?;
+                assert_eq!(hello[0], 1);
+            }
+            let raw = accept(&listener)?;
+            let mut stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls)?, raw);
+            if trust_fixture {
+                let request =
+                    attachment_test::read_chat_request(&mut stream, Some("synthetic-key"))?;
+                assert_eq!(request["model"], "fixture");
+                stream.write_all(concat!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n",
+                    r#"{"choices":[{"message":{"content":"ready"}}]}"#
+                ).as_bytes())?;
+                stream.conn.send_close_notify();
+                stream.flush()?;
+            } else {
+                assert!(
+                    !matches!(stream.read(&mut [0; 1]), Ok(1)),
+                    "an untrusted server received HTTP data"
+                );
+            }
+            Ok(())
+        });
+        let retries = Cell::new(0);
+        let before_retry = || {
+            retries.set(retries.get() + 1);
+            Ok(())
+        };
+        let turn = ModelTurn {
+            before_retry: &before_retry,
+            ..standalone_turn("room", &selection, &[], &[])
+        };
+        let result = provider.complete_turn(turn, None);
+        if trust_fixture {
+            assert_eq!(result?, "ready");
+            assert_eq!(retries.get(), 1);
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.is::<ModelUndelivered>() && error.to_string().contains("TLS"));
+            assert_eq!(retries.get(), 0);
+        }
         server.join().unwrap()?;
     }
     Ok(())

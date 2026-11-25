@@ -85,8 +85,12 @@ pub(super) fn read_authenticated_request(
     stream: &mut TcpStream,
     token: Option<&str>,
 ) -> Result<Value> {
-    let mut authenticated = token.is_none();
     stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+    read_chat_request(stream, token)
+}
+
+pub(super) fn read_chat_request(stream: impl Read, token: Option<&str>) -> Result<Value> {
+    let mut authenticated = token.is_none();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
