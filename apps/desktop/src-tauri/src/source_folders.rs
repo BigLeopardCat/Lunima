@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
+pub(crate) mod tools;
 
 type Result<T> = std::result::Result<T, String>;
 const MAX_FOLDER_ENTRIES: usize = 4096;

@@ -139,6 +139,12 @@ DeepSeek runs both standalone APIs. Its rates on November 25, 2026 were $0.75 pe
 
 On Windows, run `cargo test --locked -p lunima-desktop metered_web_tools_` from the repository root. The loopback test uses temporary credentials and checks the actual requests, source URLs, truncation, and withdrawal. The result appears in the terminal.
 
+### Work with files from chat
+
+Start the desktop with `./scripts/desktop.ps1`. Open a folder in the sidebar, select **设为此对话的工作目录**, then send a text request such as “Read the project notes and create a summary.md”. Lunima can list directories, read paginated excerpts from text, code, PDF, DOCX and XLSX, and propose a new UTF-8 Markdown or text file at the folder root. Review the filename and contents in chat. Approval creates the file there. Existing files are preserved.
+
+The grant belongs to this conversation and survives restart. The × beside **工作目录** revokes it. Replacing the grant, archiving the conversation or deleting it invalidates pending file operations. Closing the file browser closes its tree. To reproduce the real-window read, approval and file checks with a loopback model on Windows, run `./scripts/check.ps1 -Desktop` and inspect the terminal result. [Desktop file acceptance](apps/desktop/tests/attachments.mjs)
+
 ## What Core and the host each own
 
 | Behavior | What the host or user can observe |

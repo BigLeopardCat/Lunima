@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,8 +15,32 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') { res.writeHead(404).end(); return }
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
-    calls.push(JSON.parse(Buffer.concat(chunks)))
+    const payload = JSON.parse(Buffer.concat(chunks))
+    calls.push(payload)
     res.setHeader('content-type', 'application/json')
+    const last = payload.messages.at(-1).content
+    if (typeof last === 'string' && last.startsWith('{')) {
+      const plan = JSON.parse(last)
+      if (plan.goal === '查找项目标记并整理成摘录.md') {
+        const receipts = plan.plugin_results
+        const used = (operation, args) => ({action:'use_plugin',plugin:'workspace_files',operation,arguments:args})
+        let action
+        if (!receipts.length) action = used('list', {path:''})
+        else if (receipts[0].request === 'list') {
+          assert.ok(JSON.parse(receipts[0].result).entries.some(e => e.directory && e.name === 'src'))
+          action = used('read', {path:'src/nested.rs'})
+        } else if (receipts[0].request === 'read') {
+          action = used('create_document', {name:'摘录.md',text:JSON.parse(receipts[0].result).text})
+        } else {
+          assert.equal(JSON.parse(receipts[0].result).created, '摘录.md')
+          action = {action:'answer',text:'已生成项目摘录。'}
+        }
+        res.end(JSON.stringify({choices:[{message:{role:'assistant',tool_calls:[{
+          id:'folder-turn',type:'function',function:{name:'lunima_decide',arguments:JSON.stringify(action)}
+        }]}}]}))
+        return
+      }
+    }
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: '附件回执已收到。' } }] }))
   })
   server.listen(0, '127.0.0.1')
@@ -124,6 +148,21 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     assert.ok(parts.some(part => part.type === 'image_url' && part.image_url.url === `data:image/png;base64,${png}`))
     assert.ok(parts.some(part => part.type === 'text' && part.text.includes('可读取的代码')))
     assert.ok(parts.some(part => part.type === 'text' && part.text.includes('从文件夹选中的代码')))
+
+    await folderPicker('-PickFolder', project)
+    await button('设为此对话的工作目录').click()
+    await button('撤销此对话的目录授权').waitFor()
+    await composer.fill('查找项目标记并整理成摘录.md')
+    await button('发送消息').click()
+    const review = page.getByRole('region', {name:'插件操作确认'})
+    await review.getByText('摘录.md', {exact:true}).waitFor()
+    await assert.rejects(access(path.join(project,'摘录.md')), {code:'ENOENT'})
+    await review.getByRole('button', {name:'允许执行'}).click()
+    await page.getByText('已生成项目摘录。', {exact:true}).waitFor()
+    assert.ok((await readFile(path.join(project,'摘录.md'), 'utf8')).includes('从文件夹选中的代码'))
+    await button('撤销此对话的目录授权').click()
+    await button('撤销此对话的目录授权').waitFor({state:'hidden'})
+    console.log(JSON.stringify({workspaceFiles:'listed, read, reviewed, created and revoked', created:'摘录.md'}))
   } finally {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))

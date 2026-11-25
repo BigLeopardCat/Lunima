@@ -87,16 +87,17 @@ export default function PluginReview({ approval, controls }: { approval: ActionR
   const args = object(input?.arguments)
   const body = object(args?.body)
   const qq = plugin === 'qq'
-  const operationLabel = qq && Object.hasOwn(qqActions, operation) ? qqActions[operation] : operation === 'send' ? '发送消息' : operation
+  const createDocument = plugin === 'workspace_files' && operation === 'create_document'
+  const operationLabel = createDocument ? '新建文档' : qq && Object.hasOwn(qqActions, operation) ? qqActions[operation] : operation === 'send' ? '发送消息' : operation
   const fields = { ...args, ...object(args?.path), ...body }
   const destination = Object.entries(fields).flatMap(([key, value]) => {
     if (!Object.hasOwn(targets, key)) return []
     const id = identifier(value) ?? identifier(object(value)?.id)
     return id ? [`${targets[key]} ${id}`] : []
   }).join(' · ')
-  const content = fields.content ?? object(fields.markdown)?.content ?? fields.name
-  const endpoint = qq ? 'QQ' : plugin ?? action.tool
-  const destinationLabel = destination || (!binding && action.resource) || endpoint
+  const content = createDocument ? fields.text : fields.content ?? object(fields.markdown)?.content ?? fields.name
+  const endpoint = createDocument ? '此对话的工作目录' : qq ? 'QQ' : plugin ?? action.tool
+  const destinationLabel = createDocument ? identifier(fields.name) : destination || (!binding && action.resource) || endpoint
   const consequence = fields.add_to_member_blacklist === true || fields.add_blacklist === true
     ? '执行后，相关成员也会被加入黑名单。'
     : `确认后将通过 ${endpoint} 执行。发送新要求会撤回这次确认。`

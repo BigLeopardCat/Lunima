@@ -147,6 +147,7 @@ export async function testChatTimeout(page, reopen, shot) {
 
     await send(nextReply)
     await thread().getByText(completed, { exact: true }).waitFor()
+    await page.locator('main .task-state.state-completed').waitFor()
     await send(continued)
     await thread().getByText(continuedAnswer, { exact: true }).waitFor()
     await checkTranscript([...markers, nextReply, continued])

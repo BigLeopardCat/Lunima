@@ -32,6 +32,12 @@ pub trait WorkspacePlugin: Send + Sync {
     fn id(&self) -> &'static str;
     /// Report an opaque, non-secret revision that changes when an installation or its grants change.
     fn active_revision(&self) -> Result<Option<String>>;
+    fn revision_for_context(&self, _context: &TaskContext) -> Result<Option<String>> {
+        self.active_revision()
+    }
+    fn revision_is_active(&self, revision: &str) -> Result<bool> {
+        Ok(self.active_revision()?.as_deref() == Some(revision))
+    }
     fn operations(&self) -> Vec<&'static str>;
     /// Omit write capabilities entirely for providers offering only reads.
     fn read_only(&self) -> bool {
@@ -149,7 +155,7 @@ pub(crate) fn grant_enabled(
 ) -> Result<()> {
     let mut enabled = Vec::new();
     for plugin in plugins.0.values() {
-        if let Some(revision) = plugin.active_revision()? {
+        if let Some(revision) = plugin.revision_for_context(ctx)? {
             let resource = serde_json::to_string(&Binding {
                 plugin: plugin.id().into(),
                 revision,
@@ -315,6 +321,7 @@ pub(crate) fn propose(
 
 pub(crate) fn execute(
     plugins: &WorkspacePlugins,
+    context: &TaskContext,
     operation_id: &str,
     action: &Action,
     draft: impl FnOnce(&str, &str, &str) -> Result<String>,
@@ -324,7 +331,7 @@ pub(crate) fn execute(
     let plugin = plugins
         .installed(&binding.plugin)
         .ok_or_else(|| Rejected("工作区未安装此插件。".into()))?;
-    if plugin.active_revision()?.as_deref() != Some(&binding.revision) {
+    if plugin.revision_for_context(context)?.as_deref() != Some(&binding.revision) {
         return Err(Rejected("插件配置或授权已变更，请重新发起操作。".into()).into());
     }
     let Some(arguments) = input.arguments else {
@@ -382,7 +389,7 @@ pub(crate) fn reconcile(
         });
     }
     if let (Some(plugin), Some(arguments)) = (plugins.installed(&binding.plugin), input.arguments)
-        && plugin.active_revision()?.as_deref() == Some(&binding.revision)
+        && plugin.revision_is_active(&binding.revision)?
     {
         return plugin.reconcile(
             &binding.revision,

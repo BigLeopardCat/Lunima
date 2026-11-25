@@ -26,6 +26,17 @@ pub const SUBJECT: &str = "workspace-owner";
 pub(crate) const EXTERNAL_TENANT_PREFIX: &str = "lunima-desktop.external.";
 pub(crate) const EXTERNAL_REVISION: &str = "desktop.external.revision";
 pub const MAX_ATTACHMENT_BYTES: usize = crate::attachment_reader::MAX_ATTACHMENT_BYTES;
+
+/// Extract text with the same document readers and limits used for chat attachments.
+pub fn document_excerpt(name: &str, bytes: &[u8]) -> std::result::Result<(String, bool), String> {
+    use crate::attachment_reader::{AttachmentContent, read_attachment};
+    match read_attachment(name, bytes)? {
+        AttachmentContent::Text {
+            text, truncated, ..
+        } => Ok((text, truncated)),
+        AttachmentContent::Image { .. } => Err("请将图片作为对话附件发送。".into()),
+    }
+}
 pub use chat_attachments::{
     Attachment, AttachmentRef, stage as stage_attachment, stage_bytes as stage_attachment_bytes,
 };
@@ -904,6 +915,7 @@ impl Host for LocalTools {
             let result = diag::with_context(call.task, Some(call.operation), || {
                 crate::plugins::execute(
                     &self.plugins,
+                    call.context.ok_or(LEGACY_TASK)?,
                     call.operation,
                     action,
                     |source, revision, brief| {

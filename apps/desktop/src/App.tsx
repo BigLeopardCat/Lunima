@@ -55,6 +55,7 @@ export default function App() {
   const activeId = useRef(work.id)
   activeId.current = work.id
   const room = chatRoom(task)
+  const [newRoom, setNewRoom] = useState(() => crypto.randomUUID())
   const waitingForPeers = task?.state === 'waiting' && task.delegates?.some(d => ['accepted', 'running', 'waiting'].includes(d.state))
   const generating = task?.state === 'accepted' || task?.state === 'running' || Boolean(waitingForPeers)
   const store = work.info ? 'models:' + work.info.workspace : null
@@ -296,7 +297,7 @@ export default function App() {
       const key = JSON.stringify(['chat', room, task?.id, activeProfile.id, modelId, text, collaboration,
         draft.attachments.map(a => a.id)])
       accepted = await mutate<{ task: string }>(key, async id => {
-        const conversation = room ?? id
+        const conversation = room ?? newRoom
         const attachmentIds = []
         for (const { file } of draft.attachments) {
           const cached = staged.current.get(file)
@@ -316,6 +317,7 @@ export default function App() {
       }, true, result => pendingSends.current.set(result.task, draft))
     }
     if (!accepted) return
+    if (intent.kind === 'chat' && !room) setNewRoom(crypto.randomUUID())
     const sent = new Set(intent.kind === 'chat' ? draft.attachments.map(a => a.id) : [])
     updateDraft(current => ({ ...current, text: current.text === text ? '' : current.text,
       address: current.text === text ? undefined : current.address,
@@ -377,7 +379,8 @@ export default function App() {
     {rail && <button className="scrim" aria-label="收起侧栏" onClick={() => setRail(false)}/>}
       <aside id="conversation-list" aria-label="会话侧栏" hidden={!rail}>
         <button className="new" aria-label="新对话" disabled={busy} onClick={() => choose(null)}><SquarePen size={16}/> 新对话</button>
-        <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || readOnly}/>
+        <WorkspaceFilesPanel attach={attachWorkspaceFile} disabled={busy || loading || readOnly}
+          conversation={work.info && !loading && !readOnly ? room ?? (!work.id ? newRoom : undefined) : undefined}/>
         <ConversationHistory rooms={rooms} index={work.info?.supports_conversation_management ? work.conversations : undefined} selected={room ?? work.id ?? undefined}
           disabled={busy} choose={choose} manage={manageConversation}/>
         <footer className="sidebar-footer"><div className="connection" title={work.info?.workspace}><i className={work.connection === '已连接' ? 'online' : ''}/>

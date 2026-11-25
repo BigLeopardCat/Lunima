@@ -162,6 +162,12 @@ OpenCode Go 的 DeepSeek V4.1 Flash 使用基础地址 `https://opencode.ai/infe
 
 在 Windows 仓库根目录运行 `cargo test --locked -p lunima-desktop metered_web_tools_`。回环测试使用临时凭据，核对实际 HTTP 请求、两种回执、网址来源、内容截断与停用授权，结果打印在终端。
 
+### 在桌面对话里处理本地文件
+
+在 Windows 用 `./scripts/desktop.ps1` 启动。侧栏打开文件夹，点 **设为此对话的工作目录**，然后发一条文字要求，例如「读项目笔记并整理成 摘要.md」。Lunima 可以列目录、分段读取文本、代码、PDF、DOCX 和 XLSX 的摘录，并在目录顶层新建 UTF-8 的 Markdown 或 TXT 文件。确认卡展示文件名和正文；批准后才写入，遇到同名文件会保留原文件。
+
+授权按对话保存，重启后仍有效。「工作目录」旁的 × 可以撤销授权。更换授权、归档或删除会话后，原授权下的待执行操作失效。「关闭文件夹」只收起文件浏览器。在 Windows 运行 `./scripts/check.ps1 -Desktop`，终端会报告使用回环模型、真实 WebView2 及文件系统的复验结果。[桌面文件验收](apps/desktop/tests/attachments.mjs)
+
 ## 内核和宿主各负责什么
 
 内核负责任务执行、目标修订、恢复，以及在调用工具前核对授权。宿主提供用户身份、可用工具、允许访问的资源与交互界面，并在工具执行处落实相应权限。用户可以把一个目标托付给内核，新增权限仍由用户或宿主授予。

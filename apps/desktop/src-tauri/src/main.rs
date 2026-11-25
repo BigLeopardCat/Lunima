@@ -256,6 +256,7 @@ fn run() -> Result<()> {
         let root = options.workspace.as_deref().unwrap();
         notifications::start_worker(root.to_path_buf());
         let plugins: Vec<Arc<dyn lunima_local::plugins::WorkspacePlugin>> = vec![
+            Arc::new(source_folders::tools::FolderTools::new(root.to_path_buf())),
             Arc::new(integrations::models::web_tools::WebTools::new(
                 root.to_path_buf(),
             )),
@@ -337,6 +338,8 @@ fn run() -> Result<()> {
             source_folders::close_source_folder,
             source_folders::list_source_folder,
             source_folders::read_source_file,
+            source_folders::tools::folder_access,
+            source_folders::tools::set_folder_access,
             integration,
             notifications::notification_settings
         ])

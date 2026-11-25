@@ -35,6 +35,12 @@ For the cross-provider planner, serialize the directly available definitions fir
 
 With an ordinary function-calling API, the first request can expose discovery functions. After a selection, the adapter supplies the chosen tool's actual schema in its next request. A provider offering native deferred tools can perform the same transition through its own protocol. A failed discovery returns an empty shortlist or a focused question; it must never silently broaden the task's resource scope.
 
+### Desktop folder grants
+
+Selecting a directory in the file browser lets the user pick attachments. Assigning it as a conversation's working folder separately grants the desktop owner chat access to the `workspace_files` operations. The host stores the canonical root and an opaque revision. Models use relative paths. Replacing or revoking the grant, archiving the chat or deleting it invalidates that revision. A pending approval still refers to its original revision.
+
+The provider lists entries, reads document excerpts and creates a new Markdown or plain-text file after approval. A successful creation receipt contains the relative filename and byte count. An existing destination is preserved. [Provider and grant tests](../../apps/desktop/src-tauri/src/source_folders/tools.rs)
+
 ## Acceptance
 
 1. A request to search the open folder favors workspace search. A request to search the official site favors web search. An explicit URL to read favors web fetch. Search and describe perform no external operation.

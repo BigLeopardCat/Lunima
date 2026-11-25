@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS desktop_rooms (
     cleanup INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room,scoped));
 -- Only opaque identities survive erasure, so commands can retry without restoring content.
 CREATE TABLE IF NOT EXISTS desktop_erased_tasks (task TEXT PRIMARY KEY, room TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS desktop_folder_access (
+    room TEXT PRIMARY KEY, revision TEXT NOT NULL UNIQUE, root TEXT NOT NULL, name TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS desktop_clear_folder_access AFTER UPDATE ON desktop_rooms
+WHEN NEW.scoped=1 AND (NEW.deleted=1 OR NEW.archived=1)
+BEGIN DELETE FROM desktop_folder_access WHERE room=NEW.room; END;
 CREATE TABLE IF NOT EXISTS desktop_receipts_to_erase (operation TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS desktop_erased_follow_ups (event_key TEXT PRIMARY KEY);
 

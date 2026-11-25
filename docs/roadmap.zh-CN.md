@@ -57,7 +57,7 @@ Core 的增量以跨宿主必须一致的行为为准，例如持久等待、目
 
 [分层设计与验收场景](adr/0005-tool-discovery.zh-CN.md)
 
-桌面规划器已有获准插件操作目录、常用只读操作的简要说明和按需描述接口。SDK 可注册工具、枚举已连接的 MCP 服务。下一项验收可以从工作区文档修改任务开始：按意图搜索获准工具、返回少量候选、展开所选工具的参数，完成变更并复核。桌面宿主提供文件能力，Core 核验任务授权并记录操作回执。[桌面插件目录](../crates/lunima-local/src/plugins.rs) · [SDK 工具注册](../sdk/python/src/lunima/registry.py)
+桌面 0.6.11 已支持按会话授权工作目录。规划器可发现目录与文档读取操作，并提议生成一份文档，用户批准后写入。下一步用同一套会话授权接入现成 MCP 浏览器服务，验证从指定站点取证、生成带来源的本地文档。此后接 Windows 辅助功能接口，验证选定窗口中某个控件的操作和实际结果。SDK 已可注册工具、枚举已连接的 MCP 服务。[桌面目录契约](adr/0005-tool-discovery.zh-CN.md#桌面工作目录授权) · [SDK 工具注册](../sdk/python/src/lunima/registry.py) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
 
 ### 跨会话沟通和历史引用
 

@@ -1,6 +1,6 @@
 [package]
 name = "lunima-desktop"
-version = "0.6.10"
+version = "0.6.11"
 edition.workspace = true
 rust-version.workspace = true
 
@@ -24,12 +24,12 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 tauri = { version = "2", features = [] }
+tempfile.workspace = true
 url = "2"
 uuid.workspace = true
 
 [dev-dependencies]
 lunima-qq-plugin = { path = "../../../crates/lunima-qq-plugin", features = ["test-support"] }
-tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }

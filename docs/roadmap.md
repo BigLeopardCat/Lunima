@@ -45,6 +45,8 @@ Check clarification on the first integration. The SDK exposes `Decision.ask(ques
 
 ## Architecture boundaries
 
+Desktop 0.6.11 gives an owner conversation a working folder for listing, reading document excerpts and creating a reviewed text file. The next desktop integration should exercise an existing MCP provider through the same conversation permissions. A browser task can verify discovery, extraction from a selected site, and delivery of a local document with a source. Windows application control can subsequently use accessibility actions and verify the resulting state in the selected window. [Desktop folder contract](adr/0005-tool-discovery.md#desktop-folder-grants) · [Playwright MCP](https://github.com/microsoft/playwright-mcp) · [Windows UI Automation](https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/ui-automation-overview)
+
 | Owner | Responsibility |
 | --- | --- |
 | Core | Own task and goal versions, scheduling, waits, scoped grants, approval binding, the dispatch transaction, operation IDs, receipts and recovery. Preserve the same observable task semantics on SQLite and PostgreSQL. |
