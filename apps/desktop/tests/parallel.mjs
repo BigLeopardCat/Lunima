@@ -77,12 +77,14 @@ export async function testParallel(page, workspace, closeWindow, launch, shot) {
       return selected()
     }
     const cancelled = await start(first)
-    await button('新对话').click()
-    await button('设置').click()
-    await button('本轮协作').click()
-    await page.getByLabel('允许委派给协作者').check()
-    await button('关闭设置').click()
-    const sibling = await start(second)
+    const incoming = once(arrived, second, {signal:AbortSignal.timeout(15000)})
+    const {task: sibling} = await callTestExecutor(workspace, {Chat:{
+      command_id:crypto.randomUUID(), conversation:crypto.randomUUID(), profile, model:'parallel-api',
+      text:second, coordinated:true,
+    }})
+    await incoming
+    await button(second).click()
+    await button('停止回复').waitFor()
     assert.notEqual(cancelled, sibling)
     assert.equal(calls.get(first).end, null)
     assert.equal(calls.get(second).end, null)

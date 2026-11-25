@@ -567,8 +567,8 @@ fn handle(
                 return Err("每条消息限 24,000 UTF-8 字节，且不能为空。".into());
             }
             scheduler.health()?;
-            let ctx = if let Some(anchor) = anchor {
-                let task = desktop_snapshot(kernel, &anchor)?;
+            let ctx = if let Some(anchor) = anchor.as_deref() {
+                let task = desktop_snapshot(kernel, anchor)?;
                 let finding =
                     task.background_check && task.state == "completed" && task.artifact.is_some();
                 let received_message = task.state == "completed"
@@ -593,7 +593,7 @@ fn handle(
                 }
                 if attached
                     && kernel
-                        .snapshot_in_context(&ctx, &anchor)?
+                        .snapshot_in_context(&ctx, anchor)?
                         .input_requests
                         .iter()
                         .any(|r| r.state == "pending")
@@ -607,8 +607,82 @@ fn handle(
             let selection = Selection { profile, model };
             let mut peer = peer;
             let mut coordinated = coordinated;
-            let addressed = if workspace_actions && !attached && ctx.agent == "Lunima" {
-                crate::chat_directory::addressed_peer(kernel, &host.root, &ctx, &text)?
+            let owner_workspace = workspace_actions && !attached && ctx.agent == "Lunima";
+            // An ordinary 0.6.15 submission had directory access and no delegate
+            // routes. Rebuild its grants without the new automatic routes; Core
+            // still compares the original goal and every ordered grant on replay.
+            let legacy_workspace_replay = if owner_workspace
+                && !coordinated
+                && peer.is_empty()
+                && let Some(id) = kernel.submitted_task_in_context(&ctx, &command_id)?
+            {
+                let old = kernel.snapshot_in_context(&ctx, &id)?;
+                old.grants.contains(&crate::chat_directory::grant())
+                    && !old.grants.iter().any(|g| {
+                        g.tool == "agent.delegate" || g.tool == crate::chat_directory::PICK
+                    })
+            } else {
+                false
+            };
+            let automatic_routes = owner_workspace && !legacy_workspace_replay;
+            let onward = automatic_routes
+                && allow_conversation_messages
+                && crate::chat_directory::onward_question(&text).is_some();
+            let mut recent = false;
+            let mut pick = false;
+            let addressed = if onward {
+                conversations.require_editable_room(&ctx.conversation)?;
+                if peer.len() == 1 {
+                    peer.first().cloned()
+                } else if peer.is_empty()
+                    && let Some(id) = crate::chat_directory::previous_recipient(
+                        kernel,
+                        &host.root,
+                        &ctx,
+                        &text,
+                        anchor.as_deref(),
+                        &command_id,
+                    )?
+                {
+                    Some(id)
+                } else {
+                    pick = true;
+                    coordinated = true;
+                    if peer.is_empty() {
+                        peer = crate::chat_directory::consultation_candidates(
+                            kernel, &host.root, &ctx,
+                        )?;
+                    }
+                    None
+                }
+            } else if automatic_routes {
+                let explicit =
+                    crate::chat_directory::addressed_peer(kernel, &host.root, &ctx, &text)?;
+                if explicit.is_none()
+                    && allow_conversation_messages
+                    && !coordinated
+                    && peer.is_empty()
+                {
+                    let candidate = crate::chat_directory::previous_recipient(
+                        kernel,
+                        &host.root,
+                        &ctx,
+                        &text,
+                        anchor.as_deref(),
+                        &command_id,
+                    )?;
+                    if let Some(candidate) = candidate
+                        && let Some(room) = kernel.snapshot(&candidate)?.context
+                        && crate::chat_send::recipient_model(&host.root, &room)?.is_some()
+                    {
+                        recent = true;
+                        Some(candidate)
+                    } else {
+                        None
+                    }
+                } else {
+                    explicit
+                }
             } else {
                 None
             };
@@ -618,7 +692,7 @@ fn handle(
                 }
                 coordinated = true;
             }
-            if peer.len() > 8 {
+            if peer.len() > 8 && !pick {
                 return Err("每轮最多可选择八个协作对话。".into());
             }
             let mut grants = if coordinated {
@@ -639,7 +713,9 @@ fn handle(
                     {
                         return Err("请选择不同的协作对话。".into());
                     }
-                    let model = if let Some(grant) = snapshot
+                    let model = if onward || recent {
+                        crate::chat_send::recipient_model(&host.root, &target)?
+                    } else if let Some(grant) = snapshot
                         .grants
                         .iter()
                         .find(|g| g.tool == chat::TOOL || g.tool == team::PLAN)
@@ -659,17 +735,40 @@ fn handle(
                         None
                     }
                     .ok_or("选中的对话尚未使用模型服务。请先在该对话选择模型并发送一条消息。")?;
+                    let mut child_grants = vec![model];
+                    if onward || recent {
+                        child_grants[0].tool = team::PLAN.into();
+                        child_grants.push(team::publish_grant());
+                        child_grants
+                            .extend(crate::plugins::consultation_grants(&target, &host.plugins)?);
+                    }
                     peers.push(AgentRoute {
                         label: kernel.conversation_subject(&target)?,
                         conversation: target.conversation,
                         agent: target.agent,
-                        grants: vec![model],
+                        grants: child_grants,
                     });
                 }
-                let mut grants = team::grants(&ctx, &selection, peers, allow_follow_up)?;
+                let no_candidates = pick && peers.is_empty();
+                let mut grants = team::grants(&ctx, &selection, peers, allow_follow_up && !onward)?;
+                if pick {
+                    // No synthetic default peers when the desktop has no eligible room.
+                    if no_candidates {
+                        grants.retain(|g| g.tool != "agent.delegate");
+                    }
+                    grants.push(Grant {
+                        tool: crate::chat_directory::PICK.into(),
+                        resource: "owner-selection".into(),
+                    });
+                }
                 if let Some(resource) = addressed_room {
                     grants.push(Grant {
-                        tool: crate::chat_directory::ADDRESSED.into(),
+                        tool: if recent {
+                            crate::chat_directory::RECENT
+                        } else {
+                            crate::chat_directory::ADDRESSED
+                        }
+                        .into(),
                         resource,
                     });
                 }
@@ -677,7 +776,7 @@ fn handle(
             } else {
                 vec![selection.grant()?]
             };
-            if !attached {
+            if !attached && !onward {
                 crate::plugins::grant_enabled(kernel, &ctx, &host.plugins, &mut grants)?;
                 if !coordinated && grants.iter().any(|g| g.tool == crate::plugins::READ) {
                     let model = grants
@@ -689,7 +788,19 @@ fn handle(
                 }
             }
             grants.extend(chat_attachments::grants(&host.root, &ctx, &attachment_ids)?);
-            if workspace_actions && !attached && ctx.agent == "Lunima" {
+            if owner_workspace && !onward {
+                if automatic_routes
+                    && grants.iter().any(|grant| grant.tool == chat::TOOL)
+                    && !grants.iter().any(|grant| grant.tool == team::PLAN)
+                {
+                    let mut planner = selection.grant()?;
+                    planner.tool = team::PLAN.into();
+                    grants.extend([planner, team::publish_grant()]);
+                }
+                if automatic_routes && !coordinated {
+                    let namespace = format!("{}/task/{command_id}", ctx.conversation);
+                    grants.extend(team::isolated_grants(&namespace, &selection)?);
+                }
                 grants.push(crate::chat_directory::grant());
                 if allow_conversation_messages {
                     conversations.require_editable_room(&ctx.conversation)?;

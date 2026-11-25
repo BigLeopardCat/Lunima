@@ -313,7 +313,8 @@ export default function App() {
           }
         }
         return { Chat: { command_id: id, conversation, profile: activeProfile.id, model: modelId, text,
-          anchor: room ? task?.id : undefined, coordinated: Boolean(collaboration), peer: collaboration?.peers ?? [], allow_follow_up: collaboration?.followUp ?? false,
+          anchor: room ? task?.id : undefined,
+          ...(collaboration && { coordinated: true, peer: collaboration.peers, allow_follow_up: collaboration.followUp }),
           ...(work.info?.supports_scoped_memory && { memory_topic: ['desktop.preferences'], session_memory_topic: ['desktop.preferences'] }),
           ...(work.info?.supports_workspace_actions && { workspace_actions: true }),
           ...(work.info?.supports_conversation_messages && { allow_conversation_messages: true }),
@@ -396,7 +397,7 @@ export default function App() {
       {task && roomSummary && roomSummary.id !== task.id && <button className="link" type="button" disabled={busy}
         onClick={() => choose(roomSummary.id)}>返回最新消息</button>}
       {task && <span className={'task-state state-' + task.state}>{approval?.kind === 'action_approval' ? '待确认' :
-        approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : labels[task.state]}</span>}</header>
+        approval?.kind === 'action_declined' || openInput ? '等你补充' : waitingForPeers ? '协作中' : task.outcome === 'not_sent' ? '未发送' : labels[task.state]}</span>}</header>
       <div className="thread" ref={thread} onScroll={e => { const t = e.currentTarget; follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 64 }}>
         {task && room ? <ChatConversation key={task.id} turns={turns} task={task} actions={actions} rooms={rooms} showCall={showCall} folderAccess={reviewFolder}
           inputChoices={openInput && !readOnly && task.version === taskVersion ? { request: openInput.id,

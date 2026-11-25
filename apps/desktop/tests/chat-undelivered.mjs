@@ -10,6 +10,7 @@ export async function testChatUndelivered(page) {
   const rejected = '请整理入场时间'
   const refused = '请确认彩排时间'
   const resumed = '彩排时间已确认。'
+  const plannerGoal = '请安排另一次试听活动。'
   const answer = '已拟好试听活动方案。'
   const tlsModel = 'undelivered-tls-fixture'
   const httpModel = 'undelivered-http-fixture'
@@ -42,7 +43,7 @@ export async function testChatUndelivered(page) {
       return res.end(JSON.stringify({ error: { message: 'fixture refusal' } }))
     }
     res.writeHead(200, { 'content-type': 'application/json' })
-    const content = call.messages.at(-1).content === refused ? resumed : JSON.stringify({ action: 'answer', text: answer })
+    const content = call.messages.at(-1).content === refused ? resumed : answer
     res.end(JSON.stringify({ choices: [{ message: { content } }] }))
   })
   await Promise.all([tls, http].map(server => {
@@ -64,17 +65,14 @@ export async function testChatUndelivered(page) {
   const submit = async text => { await composer.fill(text); await composer.press('Enter') }
   const nextHandshake = () => once(arrivals, 'handshake', { signal: AbortSignal.timeout(15000) })
   try {
-    await save('https', tls, tlsModel)
+    const tlsStatus = await save('https', tls, tlsModel)
+    const tlsProfile = tlsStatus.models.find(item => item.models.includes(tlsModel)).id
     await save('http', http, httpModel)
     await button('新对话').click()
     await button('设置').click()
     await button('编辑 ' + tlsModel).waitFor()
     await button('关闭设置').click()
     await chooseModel(tlsModel)
-    await button('设置').click()
-    await button('本轮协作').click()
-    await page.getByLabel('允许委派给协作者').check()
-    await button('关闭设置').click()
 
     const first = nextHandshake()
     await submit(planned)
@@ -82,7 +80,7 @@ export async function testChatUndelivered(page) {
     await thread.locator('.user-message').getByText(planned, { exact: true }).waitFor()
     failFirst()
     await thread.getByText('消息未送达模型', { exact: true }).waitFor()
-    await thread.getByText(/model\.plan failed: 与模型 API 的 TLS 握手失败/).waitFor()
+    await thread.getByText(/model\.reply failed: 与模型 API 的 TLS 握手失败/).waitFor()
     await inputIs(planned)
     assert.equal(await thread.locator('.user-message .bubble').count(), 0)
     assert.equal(handshakes, 1)
@@ -94,7 +92,7 @@ export async function testChatUndelivered(page) {
     assert.equal(calls.length, 1)
     const outbound = calls[0].messages.filter(message => message.role === 'user')
     assert.equal(outbound.length, 1)
-    assert.equal(JSON.parse(outbound[0].content).goal, planned)
+    assert.equal(outbound[0].content, planned)
 
     await chooseModel(tlsModel)
     await page.locator('.composer input[type=file]').setInputFiles({
@@ -106,7 +104,8 @@ export async function testChatUndelivered(page) {
     await thread.getByText(followUp, { exact: true }).waitFor()
     await composer.fill(newer)
     failSecond()
-    await thread.getByText(/model\.reply failed: 与模型 API 的 TLS 握手失败/).waitFor()
+    await thread.locator('.user-message').getByText(followUp, {exact:true}).waitFor({state:'hidden'})
+    await thread.getByText(/model\.reply failed: 与模型 API 的 TLS 握手失败/).last().waitFor()
     assert.equal(await composer.inputValue(), newer)
     assert.deepEqual(await thread.locator('.user-message .bubble').allTextContents(), [planned])
     assert.equal(await button('恢复未送达的草稿').count(), 0)
@@ -150,9 +149,23 @@ export async function testChatUndelivered(page) {
     await thread.getByText(resumed, { exact: true }).waitFor()
     assert.equal(calls.length, 3)
     assert.equal(calls.at(-1).messages.filter(message => message.role === 'user' && message.content === refused).length, 1)
+
+    const plannerHandshake = nextHandshake()
+    await page.evaluate(({ tlsProfile, tlsModel, plannerGoal }) => window.__TAURI_INTERNALS__.invoke('request', {
+      command: { Chat: { command_id: crypto.randomUUID(), conversation: crypto.randomUUID(),
+        profile: tlsProfile, model: tlsModel, text: plannerGoal, coordinated: true } },
+    }), { tlsProfile, tlsModel, plannerGoal })
+    const [failPlanner] = await plannerHandshake
+    await page.getByRole('navigation', { name: '最近对话' }).getByRole('button', { name: plannerGoal, exact: true }).click()
+    failPlanner()
+    await thread.getByText(/model\.plan failed: 与模型 API 的 TLS 握手失败/).waitFor()
+    await button('恢复未送达的草稿').click()
+    await inputIs(plannerGoal)
+    assert.equal(handshakes, 3)
     console.log(JSON.stringify({ chatUndelivered: 'first TLS failure restores an editable draft',
       sentByExplicitAction: true, newerDraftPreserved: true, attachmentRestored: true,
-      persistedFailureEvidence: true, duplicateModelHistory: false, rejectedHistoryManuallyCopied: true }))
+      persistedFailureEvidence: true, duplicateModelHistory: false, rejectedHistoryManuallyCopied: true,
+      plannerFailureRecoverable: true }))
   } finally {
     for (const socket of sockets) socket.destroy()
     http.closeAllConnections()

@@ -23,6 +23,10 @@ pub(crate) fn grant() -> Grant {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Intent {
+    UpdatePlan {
+        reason: String,
+        steps: Vec<lunima_core::PlanStep>,
+    },
     Ask {
         text: String,
     },
@@ -50,6 +54,7 @@ enum Intent {
 
 #[derive(Serialize, Deserialize)]
 enum Prepared {
+    StartPlan(lunima_core::TaskPlan),
     Clarify {
         question: String,
         request_index: usize,
@@ -217,6 +222,9 @@ pub(crate) fn prepare(
     let valid_value =
         |value: &str| !value.trim().is_empty() && value.len() <= 2048 && !value.contains('\0');
     let prepared = match intent {
+        Intent::UpdatePlan { reason, steps } if tools.planning && !planner => {
+            Prepared::StartPlan(team::updated_plan(task, reason, steps)?)
+        }
         Intent::Ask { text }
             if tools.enabled()
                 && !text.trim().is_empty()
@@ -461,8 +469,21 @@ pub(crate) fn display(task: Snapshot) -> Result<serde_json::Value> {
             Prepared::Message(send) => crate::chat_send::choices(&send),
             _ => None,
         });
+    let recipient_prompt = if recipient_prompt.is_some() {
+        recipient_prompt
+    } else {
+        team::consultation_choices(&task)?
+    };
     let prompt = last_prompt(&task);
     let mut view = serde_json::to_value(&task)?;
+    if task.state == "completed"
+        && task
+            .observations
+            .last()
+            .is_some_and(|o| crate::chat_send::is_unsent_notice(&o.action))
+    {
+        view["outcome"] = "not_sent".into();
+    }
     if let Some((question, choices)) = prompt
         && let Some(requests) = view["input_requests"].as_array_mut()
         && let Some(request) = requests
@@ -504,11 +525,10 @@ pub(crate) fn next(task: &Snapshot) -> Result<Option<Decision>> {
     let Some(last) = task.observations.last() else {
         return Ok(None);
     };
-    if last.action.tool == TOOL {
+    if last.action.tool == TOOL && task.plan.is_none() {
         return Ok(Some(Decision::Complete(last.output.clone())));
     }
-    if last.action.tool == chat_directory::TOOL && !task.grants.iter().any(|g| g.tool == team::PLAN)
-    {
+    if last.action.tool == chat_directory::TOOL && !team::is_planning(task) {
         let pages = task
             .observations
             .iter()
@@ -542,6 +562,9 @@ pub(crate) fn next(task: &Snapshot) -> Result<Option<Decision>> {
         return Ok(None);
     };
     let prepared: Prepared = serde_json::from_str(raw)?;
+    if let Prepared::StartPlan(plan) = prepared {
+        return Ok(task.plan.is_none().then_some(Decision::UpdatePlan(plan)));
+    }
     if let Prepared::Clarify {
         question,
         request_index,

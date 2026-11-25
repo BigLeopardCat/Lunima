@@ -91,6 +91,11 @@ export default function ConnectionSettings({ close, initialTab, initialDiagnosti
   const inputChanged = Boolean(file) || access.mailbox !== gmail?.access.mailbox || access.send !== gmail?.access.send
   const stop = () => { if (pending.current) void integrate({ action: 'cancel', provider: 'gmail' }).catch(e => setError(String(e))) }
   const matches = categories.filter(item => (item.name + item.group + item.keywords).toLowerCase().includes(query.trim().toLowerCase()))
+  const peers = collaboration?.peers ?? []
+  const followUp = collaboration?.followUp ?? false
+  function authorizeCollaboration(peers: string[], followUp: boolean) {
+    setCollaboration(peers.length || followUp ? { peers, followUp } : undefined)
+  }
 
   return <Modal className="connections" label="设置" close={close}>
     <div className="settings-sidebar">
@@ -115,16 +120,15 @@ export default function ConnectionSettings({ close, initialTab, initialDiagnosti
         {tab === 'memory' && <section aria-label="记忆设置"><MemorySettings source={memorySource} account={state?.qq?.app_id}/></section>}
         <section hidden={tab !== 'collaboration'} aria-label="本轮协作设置">
           <div className="provider-heading"><h3>本轮协作</h3></div>
-          <p className="field-help">{canCollaborate ? `授权仅用于「${conversationName}」中的下一条新消息。` : '先为当前对话选择支持协作的已配置模型。'}</p>
-          <label className="check-field"><input type="checkbox" checked={Boolean(collaboration)} disabled={!canCollaborate}
-            onChange={e => setCollaboration(e.target.checked ? { peers: [], followUp: false } : undefined)}/>允许委派给协作者</label>
-          {collaboration && canCollaborate && <div className="connection-tools"><h4>收件对话</h4>
-            <p className="field-help">留空时使用独立的资料研究和复核对话。选定已有对话时，协作者可以读取该对话的历史。</p>
-            {peerRooms.map(r => <label className="check-field" key={r.id}><input type="checkbox" checked={collaboration.peers.includes(r.id)}
-              onChange={e => setCollaboration({ ...collaboration, peers: e.target.checked ?
-                [...collaboration.peers, r.id] : collaboration.peers.filter(id => id !== r.id) })}/>{r.goal}</label>)}
-            <label className="check-field"><input type="checkbox" checked={collaboration.followUp}
-              onChange={e => setCollaboration({ ...collaboration, followUp: e.target.checked })}/>允许本轮主动安排一次后续对话</label>
+          <p className="field-help">{canCollaborate ? `以下可选授权仅用于「${conversationName}」中的下一条新消息。` : '为当前对话选择模型后，可以授权指定对话参与或安排一次后续对话。'}</p>
+          {canCollaborate && <div className="connection-tools">
+            {peerRooms.length > 0 && <><h4>收件对话</h4>
+              <p className="field-help">选定已有对话后，该对话可以使用自己的历史回答协作问题。</p>
+              {peerRooms.map(r => <label className="check-field" key={r.id}><input type="checkbox" checked={peers.includes(r.id)}
+                onChange={e => authorizeCollaboration(e.target.checked ? [...peers, r.id] : peers.filter(id => id !== r.id), followUp)}/>{r.goal}</label>)}
+            </>}
+            <label className="check-field"><input type="checkbox" checked={followUp}
+              onChange={e => authorizeCollaboration(peers, e.target.checked)}/>允许本轮主动安排一次后续对话</label>
           </div>}
         </section>
         {tab === 'browser' && <section aria-label="浏览器工具设置">

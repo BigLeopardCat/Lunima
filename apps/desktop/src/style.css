@@ -195,6 +195,7 @@ button.message-source:hover:enabled { background: none; text-decoration: underli
 .chat-actions { color: var(--muted); margin: 4px 0 8px; font-size: 12px; }
 .chat-actions summary { display: flex; gap: 4px; align-items: center; width: fit-content; cursor: pointer; list-style: none; }
 .chat-actions summary::-webkit-details-marker { display: none; }
+.chat-actions summary svg { flex: none; }
 .chat-actions[open] summary svg { transform: rotate(90deg); }
 .chat-actions ol { list-style: none; border-left: 1px solid var(--line); padding: 0 0 0 14px; margin: 8px 0 12px 6px; }
 .chat-actions li { display: flex; align-items: baseline; gap: 14px; padding: 3px 0; }

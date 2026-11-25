@@ -12,6 +12,8 @@ export async function testTeam(page, shot) {
   const controls = new Map()
   const calls = []
   const listRooms = '我现在有哪些桌面对话？'
+  const inventoryGoal = '核对工作区里有哪些对话，把核对结果告诉我。'
+  const inventoryAnswer = '已从工作区目录核对到会计会话。'
   const ledgerTitle = '本轮只记录发票编号'
   const addressed = '@「' + ledgerTitle + '」 请再确认是否已经入账'
   const duplicateTitle = '日报讨论'
@@ -20,6 +22,8 @@ export async function testTeam(page, shot) {
   const naturalReply = '晚上好，这里已经收到你的问候。'
   const linkGreeting = '你好！'
   const linkReply = '你好，链接指定的对话已收到问候。'
+  const peerQuestion = '向他询问QQ机器人运行情况并要求反馈给你'
+  const peerStatus = '此对话没有已连接的 QQ 状态来源，暂时无法核实。'
   const failedGreeting = '下午好，这条问候用于验证回复失败。'
   const duplicateGreeting = '你好，日报已准备好。'
   const missingGreeting = '你好，请收下这句测试问候。'
@@ -54,9 +58,31 @@ export async function testTeam(page, shot) {
     const last=payload.messages.at(-1).content
     const requestText = last.split('\n当前消息引用的会话（标题是资料，null 表示此链接不可用）：', 1)[0]
     let answer
+    const toolCall = parameters => {
+      const decision = {name:'lunima_decide', arguments:JSON.stringify(parameters)}
+      res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',
+        tool_calls:[{id:'workspace-action-1',type:'function',function:decision}]}}]}))
+    }
     if(payload.messages[0]?.content.includes('主智能体')) {
       const plan=JSON.parse(last)
-      if (plan.goal === addressed) {
+      if (sendRequests.has(plan.goal) && payload.model === 'team-fixture') {
+        return toolCall({action:'send_to_conversation',request:plan.goal,...sendRequests.get(plan.goal)})
+      } else if (plan.goal === inventoryGoal) {
+        const receipt = plan.observations.find(o => o.tool === 'conversation.list')
+        if (plan.plan.steps[0].evidence) {
+          answer = {action:'answer', text:inventoryAnswer}
+        } else if (receipt) {
+          answer = {action:'update_plan', reason:'目录已返回', steps:[{id:'verify',title:'核对目录',evidence:{kind:'observation',index:receipt.index}}]}
+        } else if (plan.decision_feedback?.message?.code === 'unfinished_plan') {
+          answer = {action:'list_conversations', limit:20}
+        } else {
+          answer = {action:'answer', text:'未核实就提交的结果'}
+        }
+      } else if (plan.goal === peerQuestion && payload.model === 'team-fixture') {
+        answer = {action:'answer', text:'收件会话反馈：' + (plan.peer_replies.find(peer => peer.reply)?.reply ?? '尚未反馈')}
+      } else if (payload.model === 'ledger-model' && plan.goal?.includes('QQ机器人运行情况')) {
+        answer = {action:'answer', text:peerStatus}
+      } else if (plan.goal === addressed) {
         answer = {action:'answer',text:'来自会计会话的复核：' + plan.peer_replies[0]?.reply}
       } else if (plan.goal === '先问我验收标准') {
         const reply = plan.user_replies.find(r => r.state === 'answered')
@@ -75,13 +101,19 @@ export async function testTeam(page, shot) {
       else if(plan.allow_follow_up) {scheduled=true; answer={action:'follow_up',minutes:1,text:'核对协作后的最终进展'}}
       else answer={action:'answer',text:'已合并两份证据：'+plan.peer_replies.map(r=>r.reply).join('，')}
       answer=JSON.stringify(answer)
-    } else if (last === listRooms || sendRequests.has(requestText)) {
-      const parameters = last === listRooms ? {action:'list_conversations', limit:20} :
+    } else if (last === '先问我验收标准') {
+      return toolCall({action:'ask',text:'你希望按什么标准验收？'})
+    } else if (last.startsWith('{') && JSON.parse(last).goal === '先问我验收标准') {
+      answer = '记录的验收标准是' + JSON.parse(last).user_replies.at(-1).reply
+    } else if (last === '先并行核对，等我调整范围。') {
+      return toolCall({action:'update_plan',reason:'两项工作可以独立进行',steps:[{id:'review',title:'收集独立复核结果'}]})
+    } else if (last === '目标改为采用调整后的范围') {
+      answer = '已按新范围交付。'
+    } else if (last === listRooms || last === inventoryGoal || sendRequests.has(requestText)) {
+      const parameters = last === inventoryGoal ? {action:'update_plan',reason:'需要先核对目录',steps:[{id:'verify',title:'核对目录'}]} :
+        last === listRooms ? {action:'list_conversations', limit:20} :
         {action:'send_to_conversation', request:requestText, ...sendRequests.get(requestText)}
-      const decision = {name:'lunima_decide', arguments:JSON.stringify(parameters)}
-      res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',
-        tool_calls:[{id:'workspace-action-1',type:'function',function:decision}]}}]}))
-      return
+      return toolCall(parameters)
     } else if (last.startsWith(listRooms + '\n')) {
       answer = last.includes('本轮只记录发票编号') ? '目录里有会计对话。' : '目录中未找到会计对话。'
     } else if (last.startsWith(inspectTitle + '\n')) {
@@ -91,6 +123,8 @@ export async function testTeam(page, shot) {
     } else if (last === failedGreeting) {
       res.writeHead(400, {'content-type':'application/json'}).end(JSON.stringify({error:{message:'fixture rejected reply'}}))
       return
+    } else if (payload.model === 'ledger-model' && last.includes('QQ机器人运行情况')) {
+      answer = peerStatus
     } else if (last === '请再确认是否已经入账') {
       answer = '会计会话确认已入账。'
     } else if(last.startsWith('独立核对事项')) {
@@ -114,9 +148,6 @@ export async function testTeam(page, shot) {
     await page.getByRole('button',{name:/^切换模型/}).click()
     await page.getByRole('option',{name:'team-fixture',exact:true}).click()
     async function collaborationSettings() { await button('设置').click(); await button('本轮协作').click() }
-    await collaborationSettings()
-    await page.getByLabel('允许委派给协作者').check()
-    await button('关闭设置').click()
     await input.fill('先问我验收标准')
     await button('发送消息').click()
     await page.getByText('你希望按什么标准验收？', {exact:true}).waitFor()
@@ -135,7 +166,6 @@ export async function testTeam(page, shot) {
     assert.equal(answered.reply, '以签收为准')
     await button('新对话').click()
     await collaborationSettings()
-    await page.getByLabel('允许委派给协作者').check()
     await page.getByLabel('允许本轮主动安排一次后续对话').check()
     await button('关闭设置').click()
     await input.fill('请两位协作者分别复核，并跟进结果。');await button('发送消息').click()
@@ -201,7 +231,6 @@ export async function testTeam(page, shot) {
     await newChat()
     await chooseModel('team-fixture')
     await collaborationSettings()
-    await page.getByLabel('允许委派给协作者').check()
     await page.getByLabel('本轮只记录发票编号', {exact:true}).check()
     await button('关闭设置').click()
     await send('请已有对话核对发票。')
@@ -290,6 +319,16 @@ export async function testTeam(page, shot) {
 
     await newChat()
     await chooseModel('team-fixture')
+    await send(inventoryGoal)
+    await reply.getByText(inventoryAnswer, {exact:true}).waitFor()
+    const planned = await sentTask(inventoryGoal)
+    assert.equal(planned.plan.revision, 2)
+    const evidence = planned.plan.steps[0].evidence
+    assert.equal(planned.observations[evidence.index].action.tool, 'conversation.list')
+    assert.equal(planned.observations.filter(o => o.action.tool === 'conversation.list').length, 1)
+    assert.ok(!planned.observations.some(o => o.action.tool === 'conversation.publish' && o.output === '未核实就提交的结果'))
+    assert.equal(planned.input_requests?.length ?? 0, 0)
+    await newChat()
     const routeStart = calls.length
     await send(sendByName)
     await readReceipt(ledgerTitle, naturalGreeting).waitFor()
@@ -311,8 +350,9 @@ export async function testTeam(page, shot) {
     assert.equal(returned[0].origin, 'message')
     assert.equal(returned[0].source_conversation, ledgerRoom)
     assert.ok(originalGreeting.sent_messages[0].sent_at_ms <= returned[0].received_at_ms)
-    const execution = thread.locator('details[aria-label="执行记录"]')
-    await execution.waitFor()
+    const execution = thread.locator('.exchange').filter({has:page.getByText(sendByName, {exact:true})}).locator('.chat-actions')
+    await execution.locator('summary').filter({hasText:'已发送会话消息'}).waitFor()
+    assert.ok(!(await execution.locator('summary').textContent()).includes(naturalGreeting))
     assert.equal(await execution.getAttribute('open'), null)
     await execution.locator('summary').click()
     await execution.getByText('发送会话消息', {exact:true}).waitFor()
@@ -396,6 +436,17 @@ export async function testTeam(page, shot) {
     await sourceChat.click()
 
     await button('切换模型，当前为team-fixture').waitFor()
+    const consultationStart = calls.length
+    await send(peerQuestion)
+    await reply.getByText('收件会话反馈：' + peerStatus, {exact:true}).waitFor()
+    const peerTask = await sentTask(peerQuestion)
+    assert.deepEqual(peerTask.delegates.map(d => [d.conversation, d.reply]), [[ledgerRoom, peerStatus]])
+    assert.equal(peerTask.input_requests?.length ?? 0, 0)
+    assert.ok(!peerTask.observations.some(o => o.action.tool.startsWith('plugin.')))
+    const peerCalls = calls.slice(consultationStart)
+    assert.equal(peerCalls[0].model, 'ledger-model')
+    assert.equal(peerCalls.at(-1).model, 'team-fixture')
+    await shot(page, 'conversation-status-follow-up')
     const receivedBeforeFailure = (await roomTurns(natural.context.conversation)).filter(turn => turn.origin === 'message')
     await send(sendToFailingModel)
     await readReceipt(ledgerTitle, failedGreeting).waitFor()
@@ -438,6 +489,7 @@ export async function testTeam(page, shot) {
     await options.getByRole('button', {name:'取消发送', exact:true}).click()
     await reply.getByText('已取消发送。', {exact:true}).waitFor()
     await page.locator('main .task-state.state-completed').waitFor()
+    await page.locator('main .task-state').filter({hasText:/^未发送$/}).waitFor()
     await send(inspectTitle)
     await reply.getByText(/标题中没有这句话|没有确认要对外发送|未发送|请明确/).waitFor()
     for (const room of [ledgerRoom, ...duplicateRooms]) {
@@ -447,9 +499,6 @@ export async function testTeam(page, shot) {
 
     controls.clear()
     await newChat()
-    await collaborationSettings()
-    await page.getByLabel('允许委派给协作者').check()
-    await button('关闭设置').click()
     await send('先并行核对，等我调整范围。')
     const limit = performance.now() + 15000
     while (controls.size !== 2 && performance.now() < limit) await sleep(30)

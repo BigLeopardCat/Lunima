@@ -15,6 +15,51 @@ const FOLLOW_UP: &str = "你随便打个招呼";
 const TARGET: &str = "复验收件会话";
 const GREETING: &str = "你好！";
 const LINK: &str = "lunima://conversation/";
+pub(super) const ONWARD: &str = "向他询问QQ机器人运行情况并要求反馈给你";
+const DYNAMIC: &str = "刚刚打过招呼的那位知道展览几点开始吗？替我打听一下";
+const EVIDENCE: &str = "fixture gateway connected at 17:41";
+
+pub(super) fn consultation_response(messages: &[chat::Message], plan: &Value) -> Option<Value> {
+    let goal = plan["goal"].as_str()?;
+    if goal == ONWARD || goal == DYNAMIC {
+        if let Some(child) = plan["peer_replies"].get(0) {
+            return Some(json!({"action":"answer","text":child["reply"]}));
+        }
+        assert_eq!(
+            goal, DYNAMIC,
+            "an addressed question must delegate before sampling the sender model"
+        );
+        return Some(json!({"action":"delegate","questions":[{
+            "conversation":plan["routes"][0]["conversation"],"question":"展览几点开始？"
+        }]}));
+    }
+    if goal == "展览几点开始？" {
+        return Some(json!({"action":"answer","text":"开幕时间尚待确认。"}));
+    }
+    if goal != "QQ机器人运行情况并要求反馈给你" {
+        return None;
+    }
+    assert_eq!(
+        messages.len(),
+        2,
+        "the recipient's private history must stay out of the consultation"
+    );
+    assert_eq!(plan["plugins"], json!({"qq":["gateway.status"]}));
+    assert!(
+        plan["plugin_descriptions"]["qq"]
+            .get("inbox.recent")
+            .is_none()
+    );
+    let next = if let Some(result) = plan["plugin_results"].get(0) {
+        assert_eq!(result["result"], EVIDENCE);
+        json!({"action":"answer","text":EVIDENCE})
+    } else if plan.get("decision_feedback").is_none() {
+        json!({"action":"use_plugin","plugin":"qq","operation":"inbox.recent","arguments":{}})
+    } else {
+        json!({"action":"use_plugin","plugin":"qq","operation":"gateway.status","arguments":{}})
+    };
+    Some(next)
+}
 
 pub(super) fn model_response(
     messages: &[chat::Message],
@@ -30,9 +75,16 @@ pub(super) fn model_response(
     let goal = plan["goal"].as_str().unwrap_or_default();
     let decision = if goal == INITIAL {
         assert!(planner && tools.directory && !tools.send);
-        if plan["conversation_pages"] == json!([]) {
+        if plan["conversation_directory"] == "not_queried" {
+            assert!(plan.get("conversation_pages").is_none());
             json!({"action":"list_conversations","limit":5})
         } else {
+            assert_eq!(plan["conversation_directory"], "queried");
+            assert!(
+                plan["conversation_pages"]
+                    .as_array()
+                    .is_some_and(|p| !p.is_empty())
+            );
             json!({"action":"answer","text":"我查到了会话目录。请给我你想找的会话链接。"})
         }
     } else if goal.starts_with(LINK) && goal.ends_with("现在试试") {
@@ -339,4 +391,119 @@ fn planner_can_reuse_a_read_only_reference_after_a_new_owner_authorization() -> 
 #[test]
 fn owner_pasted_link_and_demonstrative_greet_and_receive_one_reply() -> Result<()> {
     replay_trace(SecondTurn::LinkWithDemonstrative)
+}
+
+#[test]
+fn consults_last_delivered_recipient_with_scoped_status_and_reviewable_other_questions()
+-> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    std::fs::write(root.join("plugin.qq"), "1")?;
+    std::fs::write(root.join("consultation-test"), "")?;
+    let _worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let target = Uuid::new_v4().to_string();
+    let sender = Uuid::new_v4().to_string();
+    let profile = Uuid::new_v4().to_string();
+    let seed = submit(root, &target, &profile, TARGET, None, false, false)?;
+    wait(&mut kernel, &seed, "completed")?;
+    let hello = submit(
+        root,
+        &sender,
+        &profile,
+        &format!("{LINK}{target}打个招呼"),
+        None,
+        false,
+        true,
+    )?;
+    wait(&mut kernel, &hello, "completed")?;
+    let interrupted = submit(root, &sender, &profile, ONWARD, Some(&hello), false, false)?;
+    let failed = wait(&mut kernel, &interrupted, "failed")?;
+    assert!(failed.delegates.is_empty());
+    let request = json!({"Chat":{"command_id":Uuid::new_v4().to_string(),"conversation":sender,"profile":profile,
+        "model":"api-fixture","anchor":interrupted,"text":ONWARD,"workspace_actions":true,"allow_conversation_messages":true}});
+    let onward = call(root, request.clone())?["task"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let done = wait(&mut kernel, &onward, "completed")?;
+    assert_eq!(done.artifact.as_deref(), Some(EVIDENCE));
+    assert_eq!(done.delegates.len(), 1);
+    assert_eq!(call(root, request)?["task"], onward);
+    assert!(!done.grants.iter().any(|g| g.tool.starts_with("plugin.")));
+    let child = kernel.snapshot(&done.delegates[0].task)?;
+    assert_eq!(child.context.unwrap().conversation, target);
+    let reads: Vec<_> = child
+        .observations
+        .iter()
+        .filter(|o| o.action.tool == "plugin.read")
+        .collect();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&reads[0].action.input)?["operation"],
+        "gateway.status"
+    );
+    let dynamic = submit(root, &sender, &profile, DYNAMIC, Some(&onward), false, true)?;
+    let waiting = wait(&mut kernel, &dynamic, "waiting")?;
+    assert!(waiting.delegates.is_empty());
+    let ask = &waiting.input_requests[0];
+    assert!(ask.question.contains(TARGET) && ask.question.contains("展览几点开始？"));
+    let view = call(root, json!({"Show":{"task":dynamic}}))?;
+    assert_eq!(
+        view["input_requests"][0]["choices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    call(
+        root,
+        json!({"Reply":{"target":{"task":dynamic,"version":waiting.version,"command_id":Uuid::new_v4().to_string()},
+        "request":ask.id,"text":"确认询问"}}),
+    )?;
+    let done = wait(&mut kernel, &dynamic, "completed")?;
+    assert_eq!(done.artifact.as_deref(), Some("开幕时间尚待确认。"));
+    let changed = submit(
+        root,
+        &sender,
+        &profile,
+        "只讨论其他事，不要向他询问",
+        Some(&dynamic),
+        false,
+        true,
+    )?;
+    let changed_turn = wait(&mut kernel, &changed, "completed")?;
+    assert!(changed_turn.delegates.is_empty());
+    let choose = submit(root, &sender, &profile, ONWARD, Some(&changed), false, true)?;
+    let waiting = wait(&mut kernel, &choose, "waiting")?;
+    assert!(waiting.delegates.is_empty());
+    let view = call(root, json!({"Show":{"task":choose}}))?;
+    assert!(
+        view["input_requests"][0]["choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"label":TARGET,"value":target}))
+    );
+    call(
+        root,
+        json!({"Reply":{"target":{"task":choose,"version":waiting.version,"command_id":Uuid::new_v4().to_string()},
+        "request":waiting.input_requests[0].id,"text":format!("{LINK}{target}")}}),
+    )?;
+    let chosen = wait(&mut kernel, &choose, "completed")?;
+    assert_eq!(chosen.artifact.as_deref(), Some(EVIDENCE));
+    let pending = submit(root, &sender, &profile, DYNAMIC, Some(&choose), false, true)?;
+    let waiting = wait(&mut kernel, &pending, "waiting")?;
+    call(
+        root,
+        json!({"ManageConversation":{"task":seed,"action":"archive"}}),
+    )?;
+    call(
+        root,
+        json!({"Reply":{"target":{"task":pending,"version":waiting.version,"command_id":Uuid::new_v4().to_string()},
+        "request":waiting.input_requests[0].id,"text":"确认询问"}}),
+    )?;
+    let rejected =
+        wait(&mut kernel, &pending, "failed").map_err(|e| format!("archived recipient: {e}"))?;
+    assert!(rejected.delegates.is_empty());
+    Ok(())
 }

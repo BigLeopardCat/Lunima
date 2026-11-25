@@ -60,6 +60,14 @@ enum Reference {
     Notice(String),
 }
 
+pub(crate) fn is_unsent_notice(action: &Action) -> bool {
+    action.tool == LOOKUP
+        && matches!(
+            serde_json::from_str(&action.input),
+            Ok(Reference::Notice(_))
+        )
+}
+
 fn reference(value: Reference) -> Result<Decision> {
     Ok(Decision::Act(Action {
         tool: LOOKUP.into(),
@@ -185,8 +193,10 @@ pub(crate) fn describe_links(
 
 pub(crate) fn initial_or_finished(task: &Snapshot) -> Result<Option<Decision>> {
     if let Some(last) = task.observations.last() {
-        return Ok(matches!(last.action.tool.as_str(), SEND | LOOKUP)
-            .then(|| Decision::Complete(last.output.clone())));
+        return Ok(
+            (task.plan.is_none() && matches!(last.action.tool.as_str(), SEND | LOOKUP))
+                .then(|| Decision::Complete(last.output.clone())),
+        );
     }
     let goal = task.goal.trim();
     if links(goal).first() == Some(&goal) {

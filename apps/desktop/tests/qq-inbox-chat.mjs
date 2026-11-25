@@ -121,6 +121,10 @@ try {
     await page.getByRole('button', { name: '发送消息' }).click()
     const expected = index === 2 ? noGroups : new RegExp((index ? '核对结果' : '最近收到') + '.*F3B6')
     await page.locator('.model-reply').getByText(expected).waitFor()
+    const summary = page.locator('.exchange').filter({ has: page.getByText(question, { exact: true }) })
+      .locator('.chat-actions summary')
+    await summary.filter({ hasText: index === 2 ? '已查看本地 QQ 群列表' : '已读取 QQ 收件箱' }).waitFor()
+    assert.ok(!(await summary.textContent()).includes('authorized-sender'))
     const snapshot = await callTestExecutor(workspace, { Refresh: { after: null, task: null } })
     const id = snapshot.tasks.find(t => t.goal === question).id
     const turn = await callTestExecutor(workspace, { Show: { task: id } })

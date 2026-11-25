@@ -38,8 +38,88 @@ pub(crate) struct TurnActivity {
 struct TranscriptAction {
     tool: String,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exit_code: Option<u32>,
     count: usize,
 }
+
+// Use fixed descriptions from the action kind and never return its arguments or provider data.
+fn action_label(tool: &str, binding: Option<&str>, input: Option<&str>) -> Option<&'static str> {
+    use serde::de::IgnoredAny;
+
+    if tool == crate::chat_memory::TOOL {
+        #[derive(serde::Deserialize)]
+        enum Operation {
+            Change { value: Option<IgnoredAny> },
+            Report(IgnoredAny),
+        }
+        return Some(match serde_json::from_str(input?).ok()? {
+            Operation::Change { value: Some(_) } => "保存记忆",
+            Operation::Change { value: None } => "删除记忆",
+            Operation::Report(_) => "整理记忆操作结果",
+        });
+    }
+    if tool == crate::chat_send::LOOKUP {
+        #[derive(serde::Deserialize)]
+        enum Reference {
+            Locate(IgnoredAny),
+            Notice(IgnoredAny),
+        }
+        return Some(match serde_json::from_str(input?).ok()? {
+            Reference::Locate(_) => "查找引用的会话",
+            Reference::Notice(_) => "整理跨会话消息状态",
+        });
+    }
+    #[derive(serde::Deserialize)]
+    struct Binding<'a> {
+        plugin: &'a str,
+    }
+    #[derive(serde::Deserialize)]
+    struct Invocation<'a> {
+        operation: &'a str,
+        arguments: Option<IgnoredAny>,
+    }
+    let binding: Binding<'_> = serde_json::from_str(binding?).ok()?;
+    let input: Invocation<'_> = serde_json::from_str(input?).ok()?;
+    if input.arguments.is_none() {
+        return Some("查看工具用法");
+    }
+    Some(match (binding.plugin, input.operation) {
+        ("workspace_files", "list") => "查看工作目录",
+        ("workspace_files", "read") => "读取工作区文件",
+        ("workspace_files", "create_document") => "创建工作区文档",
+        ("workspace_files", "run_command") => POWERSHELL,
+        ("browser", "navigate") => "在浏览器中读取网页",
+        ("browser", "prepare_form") => "准备网页表单",
+        ("browser", "submit_form") => "提交网页表单",
+        ("deepseek_web", "search") => "搜索公开网页",
+        ("deepseek_web", "fetch") => "读取公开网页",
+        ("qq", "inbox.recent") => "读取 QQ 收件箱",
+        ("qq", "inbox.status") => "查看 QQ 收件状态",
+        ("qq", "groups.observed") => "查看本地 QQ 群列表",
+        ("qq", "message.compose") => "起草 QQ 消息",
+        ("qq", "c2c.send") => "发送 QQ 私聊消息",
+        ("qq", "group.send") => "发送 QQ 群消息",
+        ("qq", "channel.send") => "发送 QQ 频道消息",
+        ("qq", "guild_dm.send") => "发送 QQ 频道私信",
+        ("qq", "channel.edit_message") => "编辑 QQ 频道消息",
+        ("qq", "channel.delete_message") => "删除 QQ 频道消息",
+        ("qq", "group.members" | "group.member" | "guild.members" | "guild.member") => {
+            "查看 QQ 成员资料"
+        }
+        ("qq", "channel.messages" | "channel.message") => "读取 QQ 频道消息",
+        ("qq", "media.staged") => "查看待发送的 QQ 附件",
+        ("qq", "media.upload_file" | "media.upload_markdown_image") => "上传 QQ 附件",
+        ("qq", "media.send_channel_image") => "发送 QQ 频道图片",
+        ("qq", _) if tool == crate::plugins::READ => "读取 QQ 数据",
+        ("qq", _) => "执行 QQ 操作",
+        _ => return None,
+    })
+}
+
+const POWERSHELL: &str = "运行 PowerShell 命令";
 
 #[derive(Serialize)]
 struct SentMessage {
@@ -95,29 +175,70 @@ impl Transcript {
             }
         }
         let mut actions = self.0.prepare_cached(
-            "SELECT a.task,json_extract(a.action,'$.tool'),
-               CASE WHEN a.output IS NOT NULL THEN 'observed'
-                    WHEN EXISTS(SELECT 1 FROM receipt_reviews r WHERE r.operation=a.operation) THEN 'unconfirmed'
-                    WHEN t.state='failed' THEN 'failed'
-                    WHEN a.version<>t.version OR t.state IN ('cancelled','completed') THEN 'ended'
-                    ELSE 'running' END
-             FROM actions a JOIN tasks t ON t.id=a.task
-             WHERE a.task IN (SELECT value FROM json_each(?1)) ORDER BY a.task,a.rowid",
+            "WITH selected AS (
+                SELECT a.task,a.rowid,a.output,json_extract(a.action,'$.tool') AS tool,
+                       a.action,
+                       CASE WHEN a.output IS NOT NULL THEN 'observed'
+                            WHEN EXISTS(SELECT 1 FROM receipt_reviews r WHERE r.operation=a.operation) THEN 'unconfirmed'
+                            WHEN t.state='waiting' AND EXISTS(SELECT 1 FROM steering_barriers s WHERE s.operation=a.operation) THEN 'recovering'
+                            WHEN a.version<>t.version OR t.state IN ('cancelled','completed') THEN 'ended'
+                            WHEN t.state='failed' THEN 'failed'
+                            ELSE 'running' END AS status
+                FROM actions a JOIN tasks t ON t.id=a.task
+                WHERE a.task IN (SELECT value FROM json_each(?1))
+             )
+             SELECT task,tool,status,
+                    CASE WHEN tool IN (?2,?3,?4) THEN json_extract(action,'$.resource') END,
+                    CASE WHEN tool IN (?2,?3,?4,?5,?6) THEN json_extract(action,'$.input') END,
+                    CASE WHEN tool=?3 THEN output END
+             FROM selected ORDER BY task,rowid",
         )?;
-        let mut rows = actions.query([&ids])?;
+        let mut rows = actions.query(params![
+            ids,
+            crate::plugins::READ,
+            crate::plugins::WRITE,
+            crate::plugins::PREAUTHORIZED_WRITE,
+            crate::chat_memory::TOOL,
+            crate::chat_send::LOOKUP,
+        ])?;
         while let Some(r) = rows.next()? {
             let turn = result.entry(r.get(0)?).or_default();
             let tool: String = r.get(1)?;
-            let status: String = r.get(2)?;
+            let label = action_label(
+                &tool,
+                r.get_ref(3)?.as_str_or_null()?,
+                r.get_ref(4)?.as_str_or_null()?,
+            );
+            let mut status: String = r.get(2)?;
+            let mut exit_code = None;
+            if label == Some(POWERSHELL) {
+                #[derive(serde::Deserialize)]
+                struct ProcessReceipt {
+                    exit_code: Option<u32>,
+                    timed_out: bool,
+                }
+                if let Some(output) = r.get_ref(5)?.as_str_or_null()?
+                    && let Ok(receipt) = serde_json::from_str::<ProcessReceipt>(output)
+                {
+                    exit_code = receipt.exit_code;
+                    if receipt.timed_out {
+                        status = "timed_out".into();
+                    }
+                }
+            }
             if let Some(last) = turn.activity.last_mut()
                 && last.tool == tool
                 && last.status == status
+                && last.label == label
+                && last.exit_code == exit_code
             {
                 last.count += 1;
             } else {
                 turn.activity.push(TranscriptAction {
                     tool,
                     status,
+                    label,
+                    exit_code,
                     count: 1,
                 });
             }
@@ -399,6 +520,117 @@ mod tests {
             },
             output: value.into(),
         }
+    }
+
+    #[test]
+    fn transcript_reports_operations_and_process_outcomes_without_their_inputs() -> Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let path = workspace.path().join("state.sqlite");
+        let mut kernel = Kernel::open(&path)?;
+        let ctx = crate::chat::context(&uuid::Uuid::new_v4().to_string())?;
+        let task = kernel.submit_in_context(&ctx, "fixture", "fixture message", &[])?;
+        let db = Connection::open(path)?;
+        let transcript = Transcript::open(workspace.path())?;
+        let add = |id: &str,
+                   version: i64,
+                   tool: &str,
+                   plugin: &str,
+                   operation: &str,
+                   output: Option<&str>|
+         -> Result<()> {
+            let action = Action {
+                tool: tool.into(),
+                resource: serde_json::json!({"plugin": plugin, "revision": "private-revision"})
+                    .to_string(),
+                input: serde_json::json!({"operation": operation, "arguments": {"private": "private-input"}})
+                    .to_string(),
+            };
+            db.execute(
+                "INSERT INTO actions(operation,task,version,action,output) VALUES(?1,?2,?3,?4,?5)",
+                params![id, task, version, serde_json::to_string(&action)?, output],
+            )?;
+            Ok(())
+        };
+        let read = crate::plugins::READ;
+        let write = crate::plugins::WRITE;
+        add("directory", 1, read, "workspace_files", "list", Some("{}"))?;
+        add("file", 1, read, "workspace_files", "read", Some("{}"))?;
+        add("qq", 1, read, "qq", "inbox.recent", Some("{}"))?;
+        add("legacy", 1, read, "unknown", "private-input", Some("{}"))?;
+        add("ended", 0, read, "workspace_files", "read", None)?;
+        add(
+            "timeout",
+            1,
+            write,
+            "workspace_files",
+            "run_command",
+            Some(r#"{"exit_code":null,"timed_out":true,"stdout":"private-output"}"#),
+        )?;
+        add(
+            "nonzero",
+            1,
+            write,
+            "workspace_files",
+            "run_command",
+            Some(r#"{"exit_code":7,"timed_out":false}"#),
+        )?;
+        add("running", 1, write, "workspace_files", "run_command", None)?;
+        db.execute("UPDATE tasks SET state='running' WHERE id=?1", [&task])?;
+        let view = turns(&mut kernel, &ctx, &task, 32)?;
+        let read_activity = || -> Result<serde_json::Value> {
+            let mut activity = transcript.activity(&ctx, &view)?;
+            let activity = serde_json::to_value(activity.remove(&task).unwrap())?;
+            assert!(!activity.to_string().contains("private-"));
+            Ok(activity["activity"].clone())
+        };
+        let activity = read_activity()?;
+        assert_eq!(activity[0]["label"], "查看工作目录");
+        assert_eq!(activity[1]["label"], "读取工作区文件");
+        assert_eq!(activity[2]["label"], "读取 QQ 收件箱");
+        assert!(activity[3].get("label").is_none());
+        assert_eq!(activity[4]["status"], "ended");
+        assert_eq!(activity[5]["status"], "timed_out");
+        assert_eq!(activity[6]["exit_code"], 7);
+        assert_eq!(activity[7]["status"], "running");
+        db.execute("UPDATE tasks SET state='failed' WHERE id=?1", [&task])?;
+        let activity = read_activity()?;
+        assert_eq!(activity[4]["status"], "ended");
+        assert_eq!(activity[7]["status"], "failed");
+        db.execute(
+            "INSERT INTO steering_barriers(operation,task) VALUES('ended',?1)",
+            [&task],
+        )?;
+        assert_eq!(read_activity()?[4]["status"], "ended");
+        db.execute("UPDATE tasks SET state='waiting' WHERE id=?1", [&task])?;
+        assert_eq!(read_activity()?[4]["status"], "recovering");
+        db.execute(
+            "INSERT INTO receipt_reviews(operation,evidence) VALUES('ended','private-evidence')",
+            [],
+        )?;
+        assert_eq!(read_activity()?[4]["status"], "unconfirmed");
+        Ok(())
+    }
+
+    #[test]
+    fn status_only_actions_have_labels_that_do_not_claim_a_write() {
+        let memory = crate::chat_memory::TOOL;
+        let reference = crate::chat_send::LOOKUP;
+        assert_eq!(
+            action_label(memory, None, Some(r#"{"Change":{"value":"private"}}"#)),
+            Some("保存记忆")
+        );
+        assert_eq!(
+            action_label(memory, None, Some(r#"{"Change":{"value":null}}"#)),
+            Some("删除记忆")
+        );
+        assert_eq!(
+            action_label(memory, None, Some(r#"{"Report":"未更改记忆"}"#)),
+            Some("整理记忆操作结果")
+        );
+        assert_eq!(
+            action_label(reference, None, Some(r#"{"Notice":"已取消发送"}"#)),
+            Some("整理跨会话消息状态")
+        );
     }
 
     #[test]

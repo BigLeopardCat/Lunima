@@ -18,6 +18,12 @@ The earlier sustained workload used 4,096 tasks per profile on each store. With 
 
 ## Release priorities for Web developers
 
+### Desktop agent acceptance
+
+Core persists tasks, dependencies, peer replies and goal versions. The desktop host supplies those facts with the owner's request. An ordinary desktop chat can start a plan using its current task, provider and grants. An attempted answer with unfinished steps returns the outstanding step IDs to the planner. It can gather evidence, revise the plan, wait for a peer or ask the owner a specific question. The model sees an explicit unqueried directory state before the first lookup and actual pages after it.
+
+Prioritize three checks across unfamiliar domains and phrasings. Verify that the model can resolve the subject from conversation receipts. Interrupt a wait or restart the host and check which goals and actions survive. At delivery, compare the result against each user requirement, including any work that is still blocked. Report model choices separately from host-enforced guarantees. Deterministic replays establish state and side-effect counts. Held-out trials with a real model measure the quality of its decisions. [Desktop end-to-end checks](../apps/desktop/tests/team.mjs)
+
 As of 2026-11-25, Core and the Python SDK are embeddable alpha software. An independently deployed Web host has exercised single-owner concurrency, restart recovery and idempotent writeback. The SDK exposes tools, resource grants, system instructions, approvals, execution limits and context policies. A wheel runs the two-conversation example. Integrators still translate provider responses into `Decision` objects, derive `Context` and grants from authenticated identities, and implement idempotency and reconciliation for their own business writes. These steps account for much of the difference between integrating an existing backend and quickly starting a new domain agent. [Deployed host](host-validation.md) · [Runnable example](../sdk/python/examples/support.py) · [Policy API](../sdk/python/docs/policies.md)
 
 | Priority | Deliverable | Acceptance |

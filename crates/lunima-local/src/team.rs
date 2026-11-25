@@ -16,6 +16,13 @@ const PLUGIN_GUIDE: &str = r#"只从 plugins 列表选择已授权的插件与�
 const MAX_PLAN_CALLS: usize = 16;
 const MAX_DECISION_REPAIRS: usize = 2;
 
+pub(crate) fn is_planning(task: &Snapshot) -> bool {
+    task.grants.iter().any(|g| g.tool == PUBLISH)
+        && (task.plan.is_some()
+            || task.prior_plan.is_some()
+            || !task.grants.iter().any(|g| g.tool == crate::chat::TOOL))
+}
+
 pub fn publish_grant() -> Grant {
     Grant {
         tool: PUBLISH.into(),
@@ -47,18 +54,23 @@ pub fn grants(
         }
         return Ok(grants);
     }
-    for (slug, agent) in [("research", "资料研究"), ("review", "独立复核")] {
-        grants.push(
+    grants.extend(isolated_grants(&ctx.conversation, model)?);
+    Ok(grants)
+}
+
+pub(crate) fn isolated_grants(namespace: &str, model: &Selection) -> Result<Vec<Grant>> {
+    [("research", "资料研究"), ("review", "独立复核")]
+        .into_iter()
+        .map(|(slug, agent)| {
             AgentRoute {
-                conversation: format!("{}/{}", ctx.conversation, slug),
+                conversation: format!("{namespace}/{slug}"),
                 agent: agent.into(),
                 label: None,
                 grants: vec![model.grant()?],
             }
-            .grant()?,
-        );
-    }
-    Ok(grants)
+            .grant()
+        })
+        .collect()
 }
 
 fn publish(text: &str) -> Decision {
@@ -218,6 +230,40 @@ pub(crate) fn next(
         .filter(|g| g.tool == "agent.delegate")
         .map(|g| serde_json::from_str::<AgentRoute>(&g.resource))
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let recent = task
+        .grants
+        .iter()
+        .any(|grant| grant.tool == crate::chat_directory::RECENT);
+    let pick = task
+        .grants
+        .iter()
+        .any(|grant| grant.tool == crate::chat_directory::PICK);
+    if pick && task.delegates.is_empty() {
+        return choose_recipient(task, &routes);
+    }
+    if recent
+        && task.delegates.is_empty()
+        && let Some(input) = task.input_requests.last()
+        && let Some(reply) = &input.reply
+        && let Some(last) = task
+            .observations
+            .last()
+            .filter(|obs| obs.action.tool == PLAN)
+        && let Output::Decision(Plan::Delegate { questions }) = decode(&last.output)
+        && let [q] = questions.as_slice()
+        && let Some(route) = routes.iter().find(|r| r.conversation == q.conversation)
+        && input.question == confirm_question(route, &q.question)
+    {
+        return Ok(if reply.trim() == "确认询问" {
+            Decision::Delegate(vec![AgentQuestion {
+                conversation: route.conversation.clone(),
+                agent: route.agent.clone(),
+                question: q.question.clone(),
+            }])
+        } else {
+            publish("已取消询问。")
+        });
+    }
     if task.version == 1
         && task.delegates.is_empty()
         && let Some(address) = task
@@ -225,13 +271,25 @@ pub(crate) fn next(
             .iter()
             .find(|g| g.tool == crate::chat_directory::ADDRESSED)
         && let Some(route) = routes.iter().find(|r| r.conversation == address.resource)
-        && let Some((_, _, question)) = crate::chat_directory::address_parts(&task.goal)?
+        && let Some(question) = crate::chat_directory::address_parts(&task.goal)?
+            .map(|(_, _, q)| q)
+            .or_else(|| crate::chat_directory::onward_question(&task.goal))
     {
         return Ok(Decision::Delegate(vec![AgentQuestion {
             conversation: route.conversation.clone(),
             agent: route.agent.clone(),
             question: question.into(),
         }]));
+    }
+    if (pick
+        || recent
+        || task
+            .grants
+            .iter()
+            .any(|g| g.tool == crate::chat_directory::ADDRESSED))
+        && pending_peers(task)
+    {
+        return Ok(Decision::AwaitPeers);
     }
     let model = task
         .grants
@@ -243,6 +301,14 @@ pub(crate) fn next(
         "observations":task.observations.iter().enumerate().filter(|(_,o)|o.action.tool!=PLAN).map(|(index,o)|json!({"index":index,"tool":o.action.tool,"resource":o.action.resource})).collect::<Vec<_>>(),
         "routes":routes.iter().map(|r|json!({"conversation":r.conversation,"agent":r.agent,"label":r.label})).collect::<Vec<_>>(),
         "peer_replies":task.delegates,"user_replies":task.input_requests,"allow_follow_up":follow.is_none() && task.grants.iter().any(|g|g.tool==FOLLOW),"scheduled":follow.map(|o|&o.output)});
+    if pick {
+        state["routes"] = json!([]);
+    }
+    if recent {
+        state["recent_peer_guide"] = json!(
+            "routes 是本对话最近实际联系过的对端。本轮要求请对方了解情况或反馈时可用 delegate 提议具体问题，宿主会请主人确认收件人及正文。否定、仅聊天、引用和拟稿无需对外联系。"
+        );
+    }
     if task.grants.contains(&crate::chat_directory::grant()) {
         state["conversation_directory_guide"] = json!(crate::chat_directory::GUIDE);
         let pages: Vec<_> = task
@@ -299,7 +365,22 @@ pub(crate) fn next(
                 input,
             }));
         };
-        let feedback = match decode(&receipt.output) {
+        let decision = decode(&receipt.output);
+        let unfinished = task
+            .plan
+            .iter()
+            .flat_map(|plan| &plan.steps)
+            .filter(|step| step.evidence.is_none())
+            .map(|step| &step.id)
+            .collect::<Vec<_>>();
+        let feedback = match decision {
+            Output::Decision(Plan::Answer { .. }) | Output::Text(_) if !unfinished.is_empty() => {
+                if pending_peers(task) {
+                    return Ok(Decision::AwaitPeers);
+                }
+                json!({"code":"unfinished_plan","steps":unfinished,
+                    "next":"核实未完成步骤并用真实回执更新计划；如果依赖用户决定，用 ask 保留任务。"})
+            }
             Output::Text(text) => {
                 if pending_peers(task) {
                     return Ok(Decision::AwaitPeers);
@@ -406,13 +487,43 @@ fn decide(
             Some(Value::Object(arguments)),
         )?,
         Plan::Answer { .. } if pending_peers(task) => Decision::AwaitPeers,
-        Plan::Update { reason, steps } => Decision::UpdatePlan(TaskPlan {
-            revision: task.plan.as_ref().map_or(1, |plan| plan.revision + 1),
-            reason,
-            steps,
-        }),
+        Plan::Update { reason, steps } => Decision::UpdatePlan(updated_plan(task, reason, steps)?),
         Plan::Answer { text } if !text.trim().is_empty() => publish(&text),
         Plan::Ask { text } if !text.trim().is_empty() => Decision::RequestInput(text),
+        Plan::Delegate { .. }
+            if task
+                .grants
+                .iter()
+                .any(|g| g.tool == crate::chat_directory::PICK)
+                || (!task.delegates.is_empty()
+                    && task
+                        .grants
+                        .iter()
+                        .any(|g| g.tool == crate::chat_directory::ADDRESSED)) =>
+        {
+            return Err("此轮收件对话和问题已经确定，请使用已有协作回执。".into());
+        }
+        Plan::Delegate { questions }
+            if task
+                .grants
+                .iter()
+                .any(|grant| grant.tool == crate::chat_directory::RECENT) =>
+        {
+            let [question] = questions.as_slice() else {
+                return Err("请只提出一个要转达的问题。".into());
+            };
+            let route = routes
+                .iter()
+                .find(|r| r.conversation == question.conversation)
+                .ok_or("未经授权的协作对话")?;
+            if !task.delegates.is_empty()
+                || question.question.trim().is_empty()
+                || question.question.len() > 8192
+            {
+                return Err("请核对此轮协作的问题和已有答复。".into());
+            }
+            Decision::RequestInput(confirm_question(route, &question.question))
+        }
         Plan::Delegate { questions } if !questions.is_empty() => Decision::Delegate(
             questions
                 .into_iter()
@@ -445,10 +556,135 @@ fn decide(
     })
 }
 
+fn confirm_question(route: &AgentRoute, question: &str) -> String {
+    format!(
+        "要向「{}」询问下面的问题吗？\n\n{}",
+        route.label.as_deref().unwrap_or(&route.conversation),
+        question
+    )
+}
+
+pub(crate) fn consultation_choices(task: &Snapshot) -> Result<Option<(String, Vec<Value>)>> {
+    let Some(request) = task.input_requests.iter().find(|r| r.state == "pending") else {
+        return Ok(None);
+    };
+    let pick = task
+        .grants
+        .iter()
+        .any(|g| g.tool == crate::chat_directory::PICK);
+    let recent = task
+        .grants
+        .iter()
+        .any(|g| g.tool == crate::chat_directory::RECENT);
+    if !pick && !recent {
+        return Ok(None);
+    }
+    let routes = task
+        .grants
+        .iter()
+        .filter(|g| g.tool == "agent.delegate")
+        .map(|g| serde_json::from_str::<AgentRoute>(&g.resource))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let mut choices = Vec::new();
+    if pick && task.delegates.is_empty() {
+        for route in &routes {
+            let label = route.label.as_deref().unwrap_or(&route.conversation);
+            let label = if routes
+                .iter()
+                .any(|r| r.conversation != route.conversation && r.label == route.label)
+            {
+                format!("{}（{}）", label, route.conversation)
+            } else {
+                label.into()
+            };
+            choices.push(json!({"label":label,"value":route.conversation}));
+        }
+    } else if recent
+        && let Some(last) = task.observations.last().filter(|o| o.action.tool == PLAN)
+        && let Output::Decision(Plan::Delegate { questions }) = decode(&last.output)
+        && let [q] = questions.as_slice()
+        && let Some(route) = routes.iter().find(|r| r.conversation == q.conversation)
+        && confirm_question(route, &q.question) == request.question
+    {
+        choices.push(json!({"label":"确认询问","value":"确认询问"}));
+    } else {
+        return Ok(None);
+    }
+    choices.push(json!({"label":"取消询问","value":"取消询问"}));
+    Ok(Some((request.question.clone(), choices)))
+}
+
+fn choose_recipient(task: &Snapshot, routes: &[AgentRoute]) -> Result<Decision> {
+    let question = crate::chat_directory::onward_question(&task.goal)
+        .ok_or("原协作问题已变更，请重新指定收件会话。")?;
+    let reply = task
+        .input_requests
+        .last()
+        .and_then(|r| r.reply.as_deref())
+        .map(str::trim);
+    if reply == Some("取消询问") {
+        return Ok(publish("已取消询问。"));
+    }
+    if let Some(answer) = reply {
+        let id = answer
+            .strip_prefix("lunima://conversation/")
+            .unwrap_or(answer);
+        let mut matches = routes
+            .iter()
+            .filter(|r| r.conversation == id || r.label.as_deref() == Some(answer));
+        if let Some(route) = matches.next()
+            && matches.next().is_none()
+        {
+            return Ok(Decision::Delegate(vec![AgentQuestion {
+                conversation: route.conversation.clone(),
+                agent: route.agent.clone(),
+                question: question.into(),
+            }]));
+        }
+    }
+    let prompt = if routes.is_empty() {
+        format!(
+            "目前没有其他可接收问询且已配置模型的会话。配置收件会话后可以重新提交。\n\n{question}"
+        )
+    } else {
+        format!(
+            "要向哪个会话询问下面的问题？请选择收件会话，也可以粘贴链接或回复唯一标题。\n\n{question}"
+        )
+    };
+    Ok(Decision::RequestInput(prompt))
+}
+
 fn pending_peers(task: &Snapshot) -> bool {
     task.delegates
         .iter()
         .any(|peer| matches!(peer.state.as_str(), "accepted" | "running" | "waiting"))
+}
+
+fn is_work_observation(action: &Action) -> bool {
+    !matches!(action.tool.as_str(), PLAN | crate::chat::TOOL | PUBLISH)
+        && !crate::chat_send::is_unsent_notice(action)
+}
+
+pub(crate) fn updated_plan(
+    task: &Snapshot,
+    reason: String,
+    steps: Vec<PlanStep>,
+) -> Result<TaskPlan> {
+    for step in &steps {
+        if let Some(lunima_core::StepEvidence::Observation { index }) = step.evidence
+            && !task
+                .observations
+                .get(index)
+                .is_some_and(|o| is_work_observation(&o.action))
+        {
+            return Err("计划步骤需要本轮实际动作的回执。".into());
+        }
+    }
+    Ok(TaskPlan {
+        revision: task.plan.as_ref().map_or(1, |plan| plan.revision + 1),
+        reason,
+        steps,
+    })
 }
 
 #[cfg(test)]

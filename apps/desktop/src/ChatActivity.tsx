@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { chatRoom, request, type Snapshot, type Summary, type Turn } from './client'
+import { chatRoom, request, type Snapshot, type Summary, type Turn, type TurnActivity } from './client'
 
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
 const day = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
@@ -28,12 +28,44 @@ export function LinkedText({text, rooms, open}: { text: string; rooms: Summary[]
 }
 
 const tools: Record<string, string> = {
-  'model.plan': '规划下一步', 'model.reply': '生成回复', 'conversation.list': '查找会话',
-  'conversation.send': '发送会话消息', 'conversation.reply': '回复来源会话', 'conversation.reference': '定位引用会话', 'conversation.publish': '交付回复', 'desktop.memory.change': '更新记忆',
-  'plugin.read': '读取插件数据', 'plugin.write': '执行插件操作',
+  'model.plan': '规划下一步', 'model.reply': '生成回复', 'conversation.list': '查看会话列表',
+  'conversation.send': '发送会话消息', 'conversation.reply': '回复来源会话', 'conversation.reference': '查找引用的会话',
+  'conversation.publish': '整理回复', 'desktop.memory.change': '处理记忆请求', 'chat.attachment': '读取聊天附件',
+  'followup.schedule': '安排跟进', 'plugin.read': '读取插件数据', 'plugin.write': '执行插件操作',
+  'plugin.write.preauthorized': '执行插件操作',
 }
 const statuses: Record<string, string> = {
-  observed: '已收到结果', running: '进行中', failed: '失败', unconfirmed: '待核实', ended: '已结束',
+  observed: '已收到回执', running: '进行中', failed: '失败', unconfirmed: '结果待核实',
+  ended: '未取得结果', recovering: '等待原操作回执', timed_out: '已超时',
+}
+const replySteps = new Set(['model.plan', 'model.reply', 'conversation.publish'])
+const labelFor = (activity: TurnActivity) => activity.label ?? tools[activity.tool] ?? '调用工具'
+
+function activityText(activity: TurnActivity) {
+  const label = labelFor(activity)
+  switch (activity.status) {
+    case 'running': return '正在' + label
+    case 'recovering': return `正在等待「${label}」的回执`
+    case 'observed': return activity.exit_code ? `PowerShell 命令退出码 ${activity.exit_code}` : '已' + label
+    case 'timed_out': return 'PowerShell 命令已超时'
+    default: return `${label}${statuses[activity.status] ?? '结果未知'}`
+  }
+}
+
+function activitySummary(activity: TurnActivity[]) {
+  const groups = new Map<string, number>()
+  // Surface in-flight work and missing or failed receipts before successful actions.
+  const priority = (a: TurnActivity) => a.status === 'running' ? 0 : a.status !== 'observed' || a.exit_code ? 1 : 2
+  const visible = activity.filter(a => a.status !== 'observed' || !replySteps.has(a.tool))
+    .sort((a, b) => priority(a) - priority(b))
+  for (const step of visible) {
+    const text = activityText(step)
+    groups.set(text, (groups.get(text) ?? 0) + step.count)
+  }
+  const items = [...groups]
+  const descriptions = items.slice(0, 3).map(([text, count]) => count === 1 ? text : `${text} × ${count}`)
+  const more = items.slice(3).reduce((total, [, count]) => total + count, 0)
+  return descriptions.join(' · ') + (more ? ` · 另 ${more} 项` : '')
 }
 
 function commandReceipt({action, output}: Snapshot['observations'][number]) {
@@ -79,18 +111,15 @@ function CommandOutput({taskId, snapshot}: {taskId: string; snapshot?: Snapshot}
 export function ChatActions({turn, snapshot}: {turn: Turn; snapshot?: Snapshot}) {
   const [expanded, setExpanded] = useState(false)
   const {activity} = turn
-  if (!activity?.length || activity.every(a => a.tool === 'model.reply' && a.status === 'observed')) return null
-  const count = activity.reduce((total, a) => total + a.count, 0)
-  const hasWorkspaceWrite = activity.some(a => a.tool === 'plugin.write' && a.status === 'observed') &&
-    turn.grants.some(g => {
-      if (g.tool !== 'plugin.write') return false
-      try { return JSON.parse(g.resource).plugin === 'workspace_files' } catch { return false }
-    })
-  return <details className="chat-actions" aria-label="执行记录" onToggle={e => setExpanded(e.currentTarget.open)}>
-    <summary><ChevronRight size={13} aria-hidden="true"/>执行记录 · {count}</summary>
-    <ol>{activity.map((a, i) => <li key={i}><span>{tools[a.tool] ?? a.tool}{a.count > 1 && ' × ' + a.count}</span>
-      <small>{statuses[a.status] ?? a.status}</small></li>)}</ol>
-    {expanded && hasWorkspaceWrite && <CommandOutput taskId={turn.id} snapshot={snapshot}/>}
+  if (!activity?.length) return null
+  const description = activitySummary(activity)
+  if (!description) return null
+  const hasCommandReceipt = activity.some(a => a.exit_code !== undefined || a.status === 'timed_out')
+  return <details className="chat-actions" onToggle={e => setExpanded(e.currentTarget.open)}>
+    <summary><ChevronRight size={13} aria-hidden="true"/><span>{description}</span></summary>
+    <ol>{activity.map((a, i) => <li key={i}><span>{labelFor(a)}{a.count > 1 && ' × ' + a.count}</span>
+      <small>{a.exit_code !== undefined ? `退出码 ${a.exit_code}` : statuses[a.status] ?? '结果未知'}</small></li>)}</ol>
+    {expanded && hasCommandReceipt && <CommandOutput taskId={turn.id} snapshot={snapshot}/>}
   </details>
 }
 

@@ -50,9 +50,19 @@ impl WorkspacePlugin for FixturePlugin {
     }
     fn operations(&self) -> Vec<&'static str> {
         if self.id == "qq" {
+            if self.root.join("consultation-test").is_file() {
+                return vec!["inbox.recent", "gateway.status"];
+            }
             return vec!["inbox.recent"];
         }
         vec!["read", "send"]
+    }
+    fn consultation_reads(&self) -> &'static [&'static str] {
+        if self.id == "qq" {
+            &["gateway.status"]
+        } else {
+            &[]
+        }
     }
     fn preloaded_reads(&self) -> &'static [&'static str] {
         if self.id == "qq" {
@@ -66,7 +76,7 @@ impl WorkspacePlugin for FixturePlugin {
     }
     fn is_write(&self, operation: &str, _arguments: &Value) -> Result<bool> {
         match operation {
-            "inbox.recent" if self.id == "qq" => Ok(false),
+            "inbox.recent" | "gateway.status" if self.id == "qq" => Ok(false),
             "read" => Ok(false),
             "send" => Ok(true),
             _ => Err("unregistered fixture action".into()),
@@ -80,6 +90,9 @@ impl WorkspacePlugin for FixturePlugin {
         args: Value,
     ) -> Result<String> {
         use std::io::Write;
+        if operation == "gateway.status" {
+            return Ok("fixture gateway connected at 17:41".into());
+        }
         if operation == "inbox.recent" {
             let mut calls = fs::OpenOptions::new()
                 .append(true)
@@ -152,6 +165,35 @@ impl ChatProvider for EchoApi {
         tools: chat::WorkspaceTools,
     ) -> Result<chat::WorkspaceReply> {
         let input = &turn.messages.last().ok_or("missing model input")?.content;
+        if !planner && input == INVENTORY_GOAL {
+            assert!(tools.planning);
+            return Ok(chat::WorkspaceReply::Decision(json!({
+                "action":"update_plan","reason":"Check the directory before preparing a handoff.",
+                "steps":[{"id":"read","title":"Find the current conversations"}]
+            }).to_string()));
+        }
+        if planner
+            && let Ok(state) = serde_json::from_str::<Value>(input)
+            && state["goal"] == INVENTORY_GOAL
+        {
+            let decision = if state["plan"]["steps"][0]["evidence"].is_object() {
+                json!({"action":"answer","text":"Verified the inventory."})
+            } else if let Some(receipt) = state["observations"]
+                .as_array()
+                .and_then(|items| items.iter().find(|o| o["tool"] == "conversation.list"))
+            {
+                if state["user_replies"].as_array().is_some_and(Vec::is_empty) {
+                    json!({"action":"ask","text":"Which inventory view do you need?"})
+                } else {
+                    json!({"action":"update_plan","reason":"The directory returned and the owner clarified the view.","steps":[{"id":"read","title":"Verify inventory","evidence":{"kind":"observation","index":receipt["index"]}}]})
+                }
+            } else if state["decision_feedback"]["message"]["code"] == "unfinished_plan" {
+                json!({"action":"list_conversations","limit":3})
+            } else {
+                json!({"action":"answer","text":"Premature answer."})
+            };
+            return Ok(chat::WorkspaceReply::Decision(decision.to_string()));
+        }
         if !planner && tools.directory {
             if input == CLARIFICATION_GOAL {
                 return Ok(chat::WorkspaceReply::Decision(
@@ -243,6 +285,19 @@ impl ChatProvider for EchoApi {
         }
         if let Ok(state) = serde_json::from_str::<Value>(&messages.last().unwrap().content) {
             let goal = state["goal"].as_str().unwrap_or_default();
+            if goal == conversation_greetings::ONWARD
+                && state["plugins"].get("qq").is_some()
+                && state["peer_replies"] == json!([])
+            {
+                return Err(chat::ModelUndelivered(
+                    "fixture TLS connection failed before delivery".into(),
+                )
+                .into());
+            }
+            if let Some(decision) = conversation_greetings::consultation_response(messages, &state)
+            {
+                return Ok(decision.to_string());
+            }
             match goal {
                 "check mailbox" | "check empty mailbox" => return mailbox_plan(goal, &state),
                 "repeat a malformed operation" => return Ok(BAD_NESTED_DESCRIBE.into()),
@@ -438,6 +493,54 @@ fn submit_chat(root: &Path, text: &str) -> Result<String> {
 }
 
 const CLARIFICATION_GOAL: &str = "帮我按优先级整理这些会话";
+const INVENTORY_GOAL: &str = "Prepare a current inventory and confirm the handoff with me.";
+
+#[test]
+fn ordinary_chat_replans_from_missing_evidence_and_resumes_after_restart() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let submission = call(
+        root,
+        json!({"Chat":{"command_id":Uuid::new_v4().to_string(),
+        "conversation":Uuid::new_v4().to_string(),"profile":Uuid::new_v4().to_string(),
+        "model":"api-fixture","text":INVENTORY_GOAL,"workspace_actions":true}}),
+    )?;
+    let id = submission["task"].as_str().unwrap();
+    let pending = wait(&mut kernel, id, "waiting")?;
+    assert_eq!(pending.plan.as_ref().unwrap().revision, 1);
+    assert!(pending.artifact.is_none());
+    assert_eq!(
+        pending.input_requests[0].question,
+        "Which inventory view do you need?"
+    );
+    drop(worker);
+    let _restarted = Worker::start(root, true)?;
+    call(
+        root,
+        json!({"Reply":{"target":{"task":id,"version":pending.version,
+        "command_id":Uuid::new_v4().to_string()},"request":pending.input_requests[0].id,"text":"The public view."}}),
+    )?;
+    let done = wait(&mut kernel, id, "completed")?;
+    assert_eq!(done.artifact.as_deref(), Some("Verified the inventory."));
+    assert_eq!(done.plan.unwrap().revision, 2);
+    assert_eq!(
+        done.observations
+            .iter()
+            .filter(|o| o.action.tool == "conversation.list")
+            .count(),
+        1
+    );
+    assert_eq!(
+        done.observations
+            .iter()
+            .filter(|o| o.action.tool == team::PUBLISH)
+            .count(),
+        1
+    );
+    Ok(())
+}
 const CLARIFICATION_QUESTION: &str = "我查到了可见会话。建议先整理进行中的，要包含已完成的吗？";
 
 #[test]

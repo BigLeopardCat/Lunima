@@ -532,14 +532,40 @@ const DECISION_TOOL: &str = "lunima_decide";
 const INVALID_DECISION: &str = r#"{"action":null}"#;
 const MAX_REPLY_BYTES: usize = 64_000;
 
-fn decision_tool() -> Value {
+fn decision_tool(state: &Value) -> Value {
+    let mut actions = vec!["answer", "ask", "update_plan"];
+    if state["plugins"]
+        .as_object()
+        .is_some_and(|plugins| !plugins.is_empty())
+    {
+        actions.extend(["describe_plugin", "use_plugin"]);
+    }
+    if state["routes"]
+        .as_array()
+        .is_some_and(|routes| !routes.is_empty())
+    {
+        actions.push("delegate");
+    }
+    if state["peer_replies"].as_array().is_some_and(|peers| {
+        peers.iter().any(|p| {
+            matches!(
+                p["state"].as_str(),
+                Some("accepted" | "running" | "waiting")
+            )
+        })
+    }) {
+        actions.push("wait");
+    }
+    if state["allow_follow_up"].as_bool() == Some(true) {
+        actions.push("follow_up");
+    }
     json!({"type":"function","function":{
         "name":DECISION_TOOL,
         "description":"Submit exactly one Lunima planning decision in the documented format. Only include fields for the selected action. Put a user-facing answer or JSON example in the text of the answer action. The local executor validates authorization and executes the decision.",
         "parameters":{
             "type":"object", "required":["action"], "additionalProperties":false,
             "properties":{
-                "action":{"type":"string","enum":["describe_plugin","use_plugin","answer","ask","delegate","wait","follow_up","update_plan"]},
+                "action":{"type":"string","enum":actions},
                 "plugin":{"type":"string"}, "operation":{"type":"string"}, "arguments":{"type":"object"},
                 "text":{"type":"string"}, "reason":{"type":"string"}, "minutes":{"type":"integer"},
                 "questions":{"type":"array","items":{"type":"object"}},
@@ -549,7 +575,7 @@ fn decision_tool() -> Value {
     }})
 }
 
-fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
+fn workspace_decision_tool(planner: bool, tools: WorkspaceTools, state: &Value) -> Value {
     if tools.choice {
         return json!({"type":"function","function":{"name":DECISION_TOOL,
             "description":"Select a previously offered memory option only if the user's latest reply unambiguously confirms that choice. Otherwise answer in plain text.",
@@ -559,12 +585,20 @@ fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
             }}
         }});
     }
-    let mut tool = decision_tool();
+    let mut tool = decision_tool(state);
     let function = &mut tool["function"];
     let properties = &mut function["parameters"]["properties"];
     if !planner {
         *properties = json!({"action":{"type":"string","enum":["ask"]},
             "text":{"type":"string","description":"For ask, include your recommendation if helpful, then the specific question that blocks further work."}});
+        if tools.planning {
+            properties["action"]["enum"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("update_plan"));
+            properties["reason"] = json!({"type":"string","description":"Why this request needs multiple actions or evidence."});
+            properties["steps"] = json!({"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["id","title"],"properties":{"id":{"type":"string"},"title":{"type":"string"},"after":{"type":"array","items":{"type":"string"}}}}});
+        }
     }
     if tools.memory {
         properties["action"]["enum"]
@@ -604,7 +638,7 @@ fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
     }
     if !planner {
         function["description"] = json!(
-            "Use authorized workspace reads to resolve missing facts. If an essential fact or decision still depends on the user, call ask with text and resume after their reply. Answer ordinary questions directly in content."
+            "Use the available actions to resolve missing facts. For multi-step work, use update_plan if offered, with steps and their dependencies. Ask only for a decision you cannot resolve. Answer ordinary questions directly in content."
         );
     }
     tool
@@ -666,7 +700,18 @@ impl Provider {
                 })
                 .collect(),
             stream: progress.is_some(),
-            tools: (planner || tools.enabled()).then(|| [workspace_decision_tool(planner, tools)]),
+            tools: (planner || tools.enabled()).then(|| {
+                // Only a host-produced planning envelope describes available routes and tools.
+                let state = if planner {
+                    messages
+                        .last()
+                        .and_then(|m| serde_json::from_str(&m.content).ok())
+                        .unwrap_or_default()
+                } else {
+                    Value::Null
+                };
+                [workspace_decision_tool(planner, tools, &state)]
+            }),
         };
         if attached.next().is_some() {
             return Err(Rejected("附件与当前模型消息不匹配。".into()).into());
@@ -1293,6 +1338,30 @@ fn read_stream(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planner_schema_discloses_only_admitted_actions() {
+        let offered = |state: Value| {
+            decision_tool(&state)["function"]["parameters"]["properties"]["action"]["enum"].clone()
+        };
+        assert_eq!(
+            offered(json!({"routes":[],"plugins":{},"allow_follow_up":false})),
+            json!(["answer", "ask", "update_plan"])
+        );
+        let actions = offered(
+            json!({"routes":[{"conversation":"review"}],"plugins":{"catalog":["lookup"]},
+            "allow_follow_up":true,"peer_replies":[{"state":"running"}]}),
+        );
+        for action in [
+            "describe_plugin",
+            "use_plugin",
+            "delegate",
+            "wait",
+            "follow_up",
+        ] {
+            assert!(actions.as_array().unwrap().contains(&json!(action)));
+        }
+    }
 
     #[test]
     fn context_usage_is_read_from_a_streams_final_usage_frame() -> Result<()> {

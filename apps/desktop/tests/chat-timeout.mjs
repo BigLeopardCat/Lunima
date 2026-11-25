@@ -82,7 +82,7 @@ export async function testChatTimeout(page, reopen, shot) {
   }
 
   try {
-    await page.evaluate(({ base, model }) => window.__TAURI_INTERNALS__.invoke('integration', { command: {
+    const status = await page.evaluate(({ base, model }) => window.__TAURI_INTERNALS__.invoke('integration', { command: {
       action: 'save_model', id: null, name: '超时会话测试', base_url: base, api_key: null, models: [model],
     } }), { base: `http://127.0.0.1:${server.address().port}/v1`, model })
     await button('设置').click()
@@ -93,14 +93,14 @@ export async function testChatTimeout(page, reopen, shot) {
     await page.getByRole('option', { name: model, exact: true }).click()
     await send(other)
     await thread().getByText(otherAnswer, { exact: true }).waitFor()
-    await button('新对话').click()
-    await button('设置').click()
-    await button('本轮协作').click()
-    await page.getByLabel('允许委派给协作者').check()
-    await button('关闭设置').click()
-    await send(original)
+    const profile = status.models.find(item => item.models.includes(model)).id
+    const {task} = await page.evaluate(({ profile, model, original }) => window.__TAURI_INTERNALS__.invoke('request', {
+      command: { Chat: { command_id: crypto.randomUUID(), conversation: crypto.randomUUID(),
+        profile, model, text: original, coordinated: true } },
+    }), { profile, model, original })
+    await roomRow(original).click()
     await thread().getByText(firstQuestion, { exact: true }).waitFor()
-    const task = await selected()
+    assert.equal(await selected(), task)
     const resumed = once(arrivals, 'resumed', { signal: AbortSignal.timeout(15000) })
     await send(firstReply)
     await resumed

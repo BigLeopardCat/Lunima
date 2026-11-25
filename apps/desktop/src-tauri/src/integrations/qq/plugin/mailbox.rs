@@ -22,7 +22,12 @@ const PAGE_CONTENT_BUDGET: usize = 2_900;
 const MAX_ENTRY_TEXT: usize = 1_400;
 const MAX_REPLY_TEXT: usize = 900;
 
-pub(crate) const OPERATIONS: [&str; 3] = ["inbox.recent", "inbox.status", "groups.observed"];
+pub(crate) const OPERATIONS: [&str; 4] = [
+    "inbox.recent",
+    "inbox.status",
+    "groups.observed",
+    "gateway.status",
+];
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -179,6 +184,9 @@ impl Recent {
 }
 
 pub(crate) fn describe(name: &str) -> Value {
+    if name == "gateway.status" {
+        return json!({"operation":name,"arguments":{},"description":"Read the local QQ gateway connection state and its last update time from this workspace. No QQ network call."});
+    }
     if name == "groups.observed" {
         return json!({"operation":name,"arguments":{"after":"optional: next_after from the previous page"},
             "description":"List ordinary QQ groups observed by this workspace through group joins and mentions; observed removals are excluded. Only local evidence, without a complete or current QQ roster. No network call. For group mentions use inbox.recent with kind=group. bot.guilds lists QQ guilds."});
@@ -269,6 +277,9 @@ fn query(root: &Path, expected: &str, name: &str, arguments: &Value) -> Result<V
             groups::Page::parse(arguments)?,
             config.subscriptions.contains(&Kind::Group),
         )?
+    } else if name == "gateway.status" {
+        validate(name, arguments)?;
+        status(&store, &config, received)?
     } else {
         validate(name, arguments)?;
         let private_event = store.last_private_event(&config.app_id, config.epoch)?;

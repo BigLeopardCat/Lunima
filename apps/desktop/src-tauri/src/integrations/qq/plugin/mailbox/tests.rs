@@ -552,6 +552,18 @@ fn group_directory_and_inbox_follow_local_events_and_current_consent() -> Result
     )?;
     let filtered = lookup(&config, "inbox.status", json!({}))?["last_group_mention"].clone();
     assert_eq!(filtered["state"], "subscription_disabled");
+    let shared = lookup(&config, "gateway.status", json!({}))?;
+    assert_eq!(shared["gateway"]["state"], "awaiting_local_gateway");
+    assert!(
+        shared["gateway"]
+            .as_object()
+            .unwrap()
+            .contains_key("updated_at")
+    );
+    assert_eq!(shared, status(&store, &config, now())?);
+    assert!(shared.get("last_group_mention").is_none());
+    assert!(shared.get("last_private_event").is_none());
+    assert!(lookup(&config, "gateway.status", json!({"source_id":"group_1"})).is_err());
     assert_eq!(filtered.as_object().unwrap().len(), 2);
     assert!(store.events(&config.app_id)?.is_empty());
     assert!(store.targets(&config.app_id)?.is_empty());

@@ -23,6 +23,7 @@ export async function checkSettingsLayout(page) {
   for (const name of ['记忆', '本轮协作', 'QQ 机器人', 'Gmail', '诊断日志', '关于 Lunima', '模型服务']) {
     await panel.getByRole('button', { name, exact: true }).click()
     await panel.getByRole('heading', { name, exact: true }).waitFor()
+    if (name === '本轮协作') assert.equal(await panel.getByLabel('允许委派给协作者').count(), 0)
     assert.deepEqual(await geometry(), before)
     assert.ok(await original.evaluate(el => el === document.querySelector('dialog[open]')))
   }
@@ -369,7 +370,7 @@ export async function testConnections(initialPage, workspace, reopen, shot, desk
     assert.equal(workspaceTools.length, 1)
     assert.equal(workspaceTools[0].function.name, 'lunima_decide')
     assert.deepEqual(workspaceTools[0].function.parameters.properties.action.enum.toSorted(),
-      ['ask', 'forget_memory', 'list_conversations', 'remember', 'send_to_conversation', 'suggest_memory'])
+      ['ask', 'forget_memory', 'list_conversations', 'remember', 'send_to_conversation', 'suggest_memory', 'update_plan'])
     assert.deepEqual(calls[1].messages, [...calls[0].messages, {role:'assistant',content:firstAnswer}, {role:'user',content:'先练跨时区协作。'}])
     assert.equal(calls[1].model, models[1])
     assert.equal(calls[1].max_tokens, 1024)

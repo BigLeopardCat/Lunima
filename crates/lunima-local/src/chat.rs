@@ -174,6 +174,7 @@ pub type Progress<'a> = &'a mut dyn FnMut(&str) -> Result<()>;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkspaceTools {
+    pub planning: bool,
     pub memory: bool,
     pub directory: bool,
     pub choice: bool,
@@ -186,6 +187,7 @@ impl WorkspaceTools {
             return Self::default();
         }
         Self {
+            planning: turn.grants.iter().any(|grant| grant.tool == team::PLAN),
             memory: turn.grants.contains(&crate::chat_memory::grant()),
             directory: turn.grants.contains(&crate::chat_directory::grant()),
             choice: false,
@@ -376,8 +378,30 @@ impl Model for LocalTools {
         {
             return Ok(decision);
         }
-        if task.grants.iter().any(|g| g.tool == team::PUBLISH) {
-            return team::next(task, &self.plugins, &self.root);
+        if team::is_planning(task) {
+            let next = team::next(task, &self.plugins, &self.root)?;
+            if let Decision::Delegate(questions) = &next
+                && task.grants.iter().any(|g| {
+                    matches!(
+                        g.tool.as_str(),
+                        crate::chat_directory::ADDRESSED
+                            | crate::chat_directory::RECENT
+                            | crate::chat_directory::PICK
+                    )
+                })
+            {
+                let db = Kernel::session(&self.database)?;
+                let ctx = task.context.as_ref().ok_or(LEGACY_TASK)?;
+                for question in questions {
+                    crate::chat_send::check_reply_rooms(
+                        &db,
+                        &self.root,
+                        ctx,
+                        &question.conversation,
+                    )?;
+                }
+            }
+            return Ok(next);
         }
         if let Some(answer) = task.observations.last() {
             return Ok(Decision::Complete(answer.output.clone()));
@@ -473,6 +497,29 @@ impl LocalTools {
             ], Vec::new(), 0..0));
         }
         let delegated = current.origin == "agent";
+        if delegated && action.tool == team::PLAN {
+            // The answer leaves this room. Only the delegated question and this child's
+            // explicitly shareable receipts enter the model context.
+            let input = crate::plugins::planner_input(
+                action.input.clone(),
+                &current.grants,
+                &self.plugins,
+            )?;
+            return Ok((
+                vec![
+                    Message::new(
+                        "system",
+                        format!(
+                            "{}\n你收到另一会话的询问，答复自动回到发起会话。涉及运行状态时先用本轮获准的只读操作核实，提供来源与时间。缺少依据时说明实际可见的范围。",
+                            team::PLANNER
+                        ),
+                    ),
+                    Message::new("user", input),
+                ],
+                Vec::new(),
+                0..0,
+            ));
+        }
         let ordinary = action.tool == TOOL && current.origin == "user";
         let transcript = (is_chat(ctx) && current.origin == "user")
             .then(|| crate::chat_history::Transcript::open(&self.root))
@@ -594,6 +641,8 @@ impl LocalTools {
             ));
         } else if delegated {
             messages.push(Message::new("system", format!("你以「{}」的身份收到另一个对话的协作请求。只回答当前问题，区分依据和未知项。回答会回到发起对话，只分享问题所需的信息。", ctx.agent)));
+        } else if ordinary && current.grants.iter().any(|g| g.tool == team::PLAN) {
+            messages.push(Message::new("system", "可直接回答普通问题。需要多步核实或行动时，可调用 update_plan 记录目标、步骤与依赖，再根据工具回执修订。先用已有上下文和获准的能力核实，只有影响下一步的必要信息确实缺失时才向用户追问。".into()));
         }
         if current.origin == "user"
             && is_chat(ctx)
@@ -681,6 +730,11 @@ impl LocalTools {
             action.input.clone()
         };
         let input = if action.tool == team::PLAN {
+            let input = if current.grants.contains(&crate::chat_directory::grant()) {
+                crate::chat_directory::model_input(input)?
+            } else {
+                input
+            };
             crate::plugins::planner_input(input, &current.grants, &self.plugins)?
         } else {
             input
@@ -767,13 +821,40 @@ impl LocalTools {
 
     fn planner_selection(&self, call: &ToolCall<'_>) -> Result<Selection> {
         let ctx = call.context.filter(|c| is_chat(c)).ok_or(LEGACY_TASK)?;
-        let task = Kernel::session(&self.database)?.snapshot_in_context(ctx, call.task)?;
+        let mut db = Kernel::session(&self.database)?;
+        let task = db.snapshot_in_context(ctx, call.task)?;
+        if let Some(parent) = &task.requested_by {
+            self.check_consultation(&mut db, ctx, call.task, parent)?;
+        }
         let grant = task
             .grants
             .iter()
             .find(|g| g.tool == team::PLAN)
             .ok_or(LEGACY_TASK)?;
         Ok(serde_json::from_str(&grant.resource)?)
+    }
+
+    fn check_consultation(
+        &self,
+        db: &mut Kernel,
+        ctx: &TaskContext,
+        child: &str,
+        parent: &str,
+    ) -> Result<()> {
+        let source = db.snapshot(parent)?;
+        let source_ctx = source
+            .context
+            .as_ref()
+            .filter(|c| c.tenant == ctx.tenant && c.subject == ctx.subject)
+            .ok_or_else(|| Rejected("原协作请求已不可用。".into()))?;
+        if !matches!(source.state.as_str(), "accepted" | "running" | "waiting")
+            || !source.delegates.iter().any(|d| {
+                d.task == child && d.conversation == ctx.conversation && d.agent == ctx.agent
+            })
+        {
+            return Err(Rejected("原协作请求已结束或变更。".into()).into());
+        }
+        crate::chat_send::check_reply_rooms(db, &self.root, ctx, &source_ctx.conversation)
     }
     fn receipts(&self) -> Result<Connection> {
         let db = Connection::open(&self.receipts)?;
@@ -1016,6 +1097,12 @@ impl Host for LocalTools {
                 .find(|g| g.tool == crate::chat_send::REPLY)
                 .map(|g| g.resource.clone())
         });
+        let consult_parent =
+            if action.tool == team::PLAN && turns.last().is_some_and(|t| t.origin == "agent") {
+                kernel.snapshot_in_context(ctx, call.task)?.requested_by
+            } else {
+                None
+            };
         let revision = turns.last().and_then(|current| {
             current
                 .grants
@@ -1087,6 +1174,14 @@ impl Host for LocalTools {
             )?;
             let before_retry = || {
                 self.check_model_retry(ctx, call, action)?;
+                if let Some(parent) = &consult_parent {
+                    self.check_consultation(
+                        &mut Kernel::session(&self.database)?,
+                        ctx,
+                        call.task,
+                        parent,
+                    )?;
+                }
                 if let Some(destination) = &return_to {
                     let db = Kernel::session(&self.database)?;
                     crate::chat_send::check_reply_rooms(&db, &self.root, ctx, destination)?;
@@ -1096,7 +1191,7 @@ impl Host for LocalTools {
                 }
                 Ok(())
             };
-            if return_to.is_some() {
+            if return_to.is_some() || consult_parent.is_some() {
                 before_retry()?;
             }
             let turn = ModelTurn {

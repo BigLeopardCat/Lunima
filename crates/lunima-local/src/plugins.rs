@@ -62,6 +62,11 @@ pub trait WorkspacePlugin: Send + Sync {
     fn preloaded_reads(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Reads whose results the host permits a delegated task to share with its
+    /// requesting conversation. Ordinary account and conversation reads stay private.
+    fn consultation_reads(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// A host-rendered public draft uses the owner's selected model and returns text without sending.
     fn public_draft_operation(&self) -> Option<&'static str> {
         None
@@ -128,6 +133,48 @@ impl WorkspacePlugins {
 struct Binding {
     plugin: String,
     revision: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    consultation: bool,
+}
+
+impl Binding {
+    fn access(&self, plugin: &dyn WorkspacePlugin) -> Result<OperationAccess> {
+        let mut access = plugin.access_for_revision(&self.revision)?;
+        if self.consultation {
+            access
+                .operations
+                .retain(|op| plugin.consultation_reads().contains(op));
+            access.read_only = true;
+        }
+        Ok(access)
+    }
+}
+
+pub(crate) fn consultation_grants(
+    ctx: &TaskContext,
+    plugins: &WorkspacePlugins,
+) -> Result<Vec<Grant>> {
+    let mut grants = Vec::new();
+    for plugin in plugins
+        .0
+        .values()
+        .filter(|p| !p.consultation_reads().is_empty())
+    {
+        if let Some(revision) = plugin.revision_for_context(ctx)? {
+            let binding = Binding {
+                plugin: plugin.id().into(),
+                revision,
+                consultation: true,
+            };
+            if !binding.access(plugin.as_ref())?.operations.is_empty() {
+                grants.push(Grant {
+                    tool: READ.into(),
+                    resource: serde_json::to_string(&binding)?,
+                });
+            }
+        }
+    }
+    Ok(grants)
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -177,6 +224,7 @@ pub(crate) fn grant_enabled(
             let resource = serde_json::to_string(&Binding {
                 plugin: plugin.id().into(),
                 revision,
+                consultation: false,
             })?;
             let tools: &[&str] = if access.read_only {
                 &[READ]
@@ -211,7 +259,7 @@ pub(crate) fn catalog(task: &Snapshot, plugins: &WorkspacePlugins) -> Result<Val
     for grant in task.grants.iter().filter(|g| g.tool == READ) {
         let binding: Binding = serde_json::from_str(&grant.resource)?;
         if let Some(plugin) = plugins.installed(&binding.plugin) {
-            let access = plugin.access_for_revision(&binding.revision)?;
+            let access = binding.access(plugin)?;
             if !access.operations.is_empty() {
                 catalog.insert(binding.plugin, json!(access.operations));
             }
@@ -233,11 +281,15 @@ pub(crate) fn planner_input(
         let Some(plugin) = plugins.installed(&binding.plugin) else {
             continue;
         };
-        let names = plugin.preloaded_reads();
+        let names = if binding.consultation {
+            plugin.consultation_reads()
+        } else {
+            plugin.preloaded_reads()
+        };
         if names.is_empty() {
             continue;
         }
-        let registered = plugin.access_for_revision(&binding.revision)?.operations;
+        let registered = binding.access(plugin)?.operations;
         let mut reads = serde_json::Map::new();
         for &name in names.iter().filter(|name| registered.contains(name)) {
             let Ok(description) = plugin.describe(name) else {
@@ -287,7 +339,7 @@ pub(crate) fn propose(
         .installed(id)
         .ok_or_else(|| Rejected("工作区未安装此插件。".into()))?;
     let binding: Binding = serde_json::from_str(&read.resource)?;
-    let access = plugin.access_for_revision(&binding.revision)?;
+    let access = binding.access(plugin)?;
     if !access.operations.contains(&operation.as_str()) {
         return Err("此操作不在本轮插件授权范围内。".into());
     }
@@ -360,7 +412,7 @@ pub(crate) fn execute(
     if plugin.revision_for_context(context)?.as_deref() != Some(&binding.revision) {
         return Err(Rejected("插件配置或授权已变更，请重新发起操作。".into()).into());
     }
-    let access = plugin.access_for_revision(&binding.revision)?;
+    let access = binding.access(plugin)?;
     if !access.operations.contains(&input.operation.as_str()) {
         return Err(Rejected("此操作不在本轮插件授权范围内。".into()).into());
     }

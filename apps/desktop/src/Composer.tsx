@@ -39,7 +39,7 @@ export default function Composer({ contextRoom, contextRevision, busy, loading, 
   const { text, attachments, attachmentProblem, pendingFiles } = draft
   const attachmentBlock = !attachments.length || controlsTask ? '' :
     !supportsAttachments ? '当前后台执行器无法接收附件。' :
-    draft.collaboration ? '发送附件前，请在设置的「本轮协作」中关闭委派。' : ''
+    draft.collaboration ? '带附件的消息需要在「本轮协作」清除已选授权。' : ''
   const ready = !busy && !loading && (controlsTask || Boolean(selectedModel)) && (expired || !attachmentBlock) &&
     (controlsTask ? Boolean(text.trim()) : !pendingFiles && Boolean(text.trim() || attachments.length))
   const showStop = stop && !text.trim()

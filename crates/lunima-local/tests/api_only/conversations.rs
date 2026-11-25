@@ -244,6 +244,76 @@ fn chat_command(room: &str, text: &str) -> Value {
     json!({"Chat":{"command_id":Uuid::new_v4().to_string(),"conversation":room,"profile":Uuid::new_v4().to_string(),"model":"api-fixture","text":text}})
 }
 
+#[test]
+fn workspace_chat_replays_0615_submission_without_new_planner_or_delegates() -> Result<()> {
+    use lunima_core::Grant;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let room = Uuid::new_v4().to_string();
+    let goal = "summarize my request";
+    let mut command = chat_command(&room, goal);
+    command["Chat"]["workspace_actions"] = json!(true);
+    command["Chat"]["allow_conversation_messages"] = json!(true);
+    let chat = &command["Chat"];
+    let selected = Selection {
+        profile: chat["profile"].as_str().unwrap().into(),
+        model: "api-fixture".into(),
+    };
+    // Exact ordinary workspace grants emitted by Desktop 0.6.15, in submission order.
+    let original = vec![
+        selected.grant()?,
+        Grant {
+            tool: "conversation.list".into(),
+            resource: "workspace".into(),
+        },
+        Grant {
+            tool: "conversation.send".into(),
+            resource: "owner-directed".into(),
+        },
+        Grant {
+            tool: "conversation.reference".into(),
+            resource: "owner-directed".into(),
+        },
+    ];
+    let mut kernel = Kernel::open(&root.join("state.sqlite"))?;
+    let task = kernel.submit_in_context(
+        &chat::context(&room)?,
+        chat["command_id"].as_str().unwrap(),
+        goal,
+        &original,
+    )?;
+    let _worker = Worker::start(root, true)?;
+    let completed = wait(&mut kernel, &task, "completed")?;
+    assert_eq!(submit(root, command.clone())?, task);
+    for (field, changed) in [
+        ("text", json!("a different goal")),
+        ("model", json!("another-model")),
+        ("allow_conversation_messages", json!(false)),
+    ] {
+        let mut reused = command.clone();
+        reused["Chat"][field] = changed;
+        let error = submit(root, reused).unwrap_err().to_string();
+        assert!(error.contains("command ID conflict"), "{error}");
+    }
+    let replayed = kernel.snapshot(&task)?;
+    assert_eq!(replayed.grants, original);
+    assert_eq!(replayed.cursor, completed.cursor);
+    assert_eq!(kernel.list()?.len(), 1);
+    command["Chat"]["command_id"] = json!(Uuid::new_v4().to_string());
+    let fresh = submit(root, command.clone())?;
+    let fresh_grants = kernel.snapshot(&fresh)?.grants;
+    assert!(fresh_grants.iter().any(|g| g.tool == "model.plan"));
+    assert_eq!(
+        fresh_grants
+            .iter()
+            .filter(|g| g.tool == "agent.delegate")
+            .count(),
+        2
+    );
+    assert_eq!(submit(root, command)?, fresh);
+    Ok(())
+}
+
 fn submit(root: &Path, command: Value) -> Result<String> {
     Ok(call(root, command)?["task"].as_str().unwrap().to_owned())
 }

@@ -237,6 +237,9 @@ impl WorkspacePlugin for QqOperations {
     fn preloaded_reads(&self) -> &'static [&'static str] {
         &["inbox.recent", "groups.observed"]
     }
+    fn consultation_reads(&self) -> &'static [&'static str] {
+        &["gateway.status"]
+    }
 
     fn public_draft_operation(&self) -> Option<&'static str> {
         Some(COMPOSE)
