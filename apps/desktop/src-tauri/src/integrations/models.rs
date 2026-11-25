@@ -563,7 +563,8 @@ fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
     let function = &mut tool["function"];
     let properties = &mut function["parameters"]["properties"];
     if !planner {
-        *properties = json!({"action":{"type":"string","enum":[]}});
+        *properties = json!({"action":{"type":"string","enum":["ask"]},
+            "text":{"type":"string","description":"For ask, include your recommendation if helpful, then the specific question that blocks further work."}});
     }
     if tools.memory {
         properties["action"]["enum"]
@@ -581,7 +582,7 @@ fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
         properties["recent"] = json!({"type":"boolean","description":"The user explicitly refers to the last memory saved in this conversation."});
         properties["reference"] = json!({"type":"string","description":"Verbatim words naming the entry in the user's request to forget. Omit when ambiguous."});
         if !planner {
-            properties["text"] = json!({"type":"string","description":"Answer the user's main question before proposing a useful memory."});
+            properties["text"] = json!({"type":"string","description":"For ask, the question needed to continue the current task. For suggest_memory, answer the user's main question before proposing a memory."});
         }
     }
     if tools.send {
@@ -603,7 +604,7 @@ fn workspace_decision_tool(planner: bool, tools: WorkspaceTools) -> Value {
     }
     if !planner {
         function["description"] = json!(
-            "Call when a workspace action is appropriate. For ordinary conversation respond directly in the content field."
+            "Use authorized workspace reads to resolve missing facts. If an essential fact or decision still depends on the user, call ask with text and resume after their reply. Answer ordinary questions directly in content."
         );
     }
     tool

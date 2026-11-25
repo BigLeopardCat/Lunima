@@ -353,7 +353,9 @@ export async function testTeam(page, shot) {
     assert.equal((await deliveries(ledgerRoom, duplicateGreeting)).length, 0)
 
     await send(sendToAbsent)
-    await reply.getByText(/没有找到/).waitFor()
+    await thread.getByText(/请粘贴收件会话的链接/).waitFor()
+    await options.getByRole('button', {name:'取消发送', exact:true}).click()
+    await reply.getByText('已取消发送。', {exact:true}).waitFor()
     await send(inspectTitle)
     await reply.getByText(/标题中没有这句话|没有确认要对外发送|未发送|请明确/).waitFor()
     for (const room of [ledgerRoom, ...duplicateRooms]) {

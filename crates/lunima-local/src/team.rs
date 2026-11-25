@@ -336,7 +336,7 @@ pub(crate) fn next(
                             json!({"code":"invalid_arguments","issues":invalid.0})
                         } else {
                             json!(
-                                "该动作不在本轮授权范围内、参数有误，或已有回执。按 plugins 与 plugin_results 修正，或用 answer 说明情况。"
+                                "结合授权、已有回执和字段反馈调整下一步。可以用获准的只读操作核实，或用 ask 请用户决定。目标已经达成或确实无法推进时，在 answer 中说明结果和依据。"
                             )
                         }
                     }

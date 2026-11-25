@@ -333,7 +333,7 @@ export async function testConnections(initialPage, workspace, reopen, shot, desk
     assert.equal(workspaceTools.length, 1)
     assert.equal(workspaceTools[0].function.name, 'lunima_decide')
     assert.deepEqual(workspaceTools[0].function.parameters.properties.action.enum.toSorted(),
-      ['forget_memory', 'list_conversations', 'remember', 'send_to_conversation', 'suggest_memory'])
+      ['ask', 'forget_memory', 'list_conversations', 'remember', 'send_to_conversation', 'suggest_memory'])
     assert.deepEqual(calls[1].messages, [...calls[0].messages, {role:'assistant',content:firstAnswer}, {role:'user',content:'先练跨时区协作。'}])
     assert.equal(calls[1].model, models[1])
     assert.equal(calls[1].max_tokens, 1024)

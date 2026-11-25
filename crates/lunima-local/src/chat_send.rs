@@ -590,7 +590,7 @@ pub(crate) fn prepare(
     {
         return Ok(Prepared::Notice("本轮没有确认要对外发送的消息。".into()));
     }
-    let targets = if who.starts_with(LINK) {
+    let mut targets = if who.starts_with(LINK) {
         find_link(kernel, root, ctx, who)?
             .into_iter()
             .filter(|r| r.id != ctx.conversation)
@@ -617,15 +617,8 @@ pub(crate) fn prepare(
             exact
         }
     };
-    if targets.is_empty() {
-        return Ok(Prepared::Notice(
-            "没有找到可用的收件会话，本次没有发送。".into(),
-        ));
-    }
     if targets.len() > 48 {
-        return Ok(Prepared::Notice(
-            "可能的收件会话过多。请补充更具体的名称或会话链接，再发送消息。".into(),
-        ));
+        targets.clear();
     }
     Ok(Prepared::Recipients {
         targets,

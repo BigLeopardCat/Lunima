@@ -34,6 +34,8 @@ impl ChatProvider for Fixture {
         };
         let recipient = if request.contains("同名") {
             "同名"
+        } else if request.contains("财务") {
+            "财务"
         } else {
             "预算"
         };
@@ -210,6 +212,28 @@ fn sender_freezes_the_body_and_candidates_and_rechecks_archive_at_dispatch() -> 
     until(&mut k, &host, &duplicate, "failed")?;
     assert_eq!(body_count(&mut k, &room("duplicate1"), "上午好")?, 0);
     assert_eq!(body_count(&mut k, &room("duplicate2"), "上午好")?, 0);
+
+    let missing = submit(&mut k, "missing", "给财务会话说上午好")?;
+    let pending = until(&mut k, &host, &missing, "waiting")?;
+    assert!(
+        pending.input_requests[0]
+            .question
+            .contains("收件会话的链接")
+    );
+    assert_eq!(body_count(&mut k, &dest, "上午好")?, 0);
+    k.control_in_context(
+        &origin,
+        &missing,
+        "supply-link",
+        1,
+        Control::Reply {
+            request: pending.input_requests[0].id.clone(),
+            text: "lunima://conversation/budget".into(),
+        },
+    )?;
+    let done = until(&mut k, &host, &missing, "completed")?;
+    assert_eq!(done.artifact.as_deref(), Some("已送达「预算」：上午好"));
+    assert_eq!(body_count(&mut k, &dest, "上午好")?, 1);
 
     let read = submit(&mut k, "reference", "lunima://conversation/duplicate1")?;
     let done = until(&mut k, &host, &read, "completed")?;

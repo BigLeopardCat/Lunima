@@ -151,6 +151,30 @@ impl ChatProvider for EchoApi {
         planner: bool,
         tools: chat::WorkspaceTools,
     ) -> Result<chat::WorkspaceReply> {
+        let input = &turn.messages.last().ok_or("missing model input")?.content;
+        if !planner && tools.directory {
+            if input == CLARIFICATION_GOAL {
+                return Ok(chat::WorkspaceReply::Decision(
+                    json!({"action":"list_conversations","limit":3}).to_string(),
+                ));
+            }
+            if input.starts_with(CLARIFICATION_GOAL) && input.contains("next_before") {
+                return Ok(chat::WorkspaceReply::Decision(
+                    json!({"action":"ask","text":CLARIFICATION_QUESTION}).to_string(),
+                ));
+            }
+            if let Ok(state) = serde_json::from_str::<Value>(input)
+                && state["goal"] == CLARIFICATION_GOAL
+                && state["user_replies"][0]["reply"] == "只整理进行中的"
+                && state["conversation_pages"]
+                    .as_array()
+                    .is_some_and(|pages| pages.len() == 1)
+            {
+                return Ok(chat::WorkspaceReply::Text(
+                    "将进行中的对话列为第一组。".into(),
+                ));
+            }
+        }
         if let Some(reply) = conversation_greetings::model_response(turn.messages, planner, tools)?
         {
             return Ok(reply);
@@ -403,6 +427,52 @@ fn submit_chat(root: &Path, text: &str) -> Result<String> {
         json!({"Chat":{"command_id":Uuid::new_v4().to_string(),"conversation":Uuid::new_v4().to_string(),"profile":Uuid::new_v4().to_string(),"model":"api-fixture","text":text}}),
     )?;
     Ok(reply["task"].as_str().unwrap().into())
+}
+
+const CLARIFICATION_GOAL: &str = "帮我按优先级整理这些会话";
+const CLARIFICATION_QUESTION: &str = "我查到了可见会话。建议先整理进行中的，要包含已完成的吗？";
+
+#[test]
+fn ordinary_workspace_clarification_resumes_with_evidence_after_restart() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    let worker = Worker::start(root, true)?;
+    let mut kernel = Kernel::session(&Database::sqlite(root.join("state.sqlite")))?;
+    let submitted = call(
+        root,
+        json!({"Chat":{
+            "command_id":Uuid::new_v4().to_string(),"conversation":Uuid::new_v4().to_string(),
+            "profile":Uuid::new_v4().to_string(),"model":"api-fixture","text":CLARIFICATION_GOAL,
+            "workspace_actions":true
+        }}),
+    )?;
+    let id = submitted["task"].as_str().ok_or("missing task ID")?;
+    let waiting = wait(&mut kernel, id, "waiting")?;
+    assert!(waiting.artifact.is_none());
+    assert_eq!(waiting.input_requests.len(), 1);
+    assert_eq!(waiting.input_requests[0].question, CLARIFICATION_QUESTION);
+    let independent = submit_chat(root, "a separate request")?;
+    wait(&mut kernel, &independent, "completed")?;
+    drop(worker);
+    let _restarted = Worker::start(root, true)?;
+    call(
+        root,
+        json!({"Reply":{
+            "target":{"task":id,"version":waiting.version,"command_id":Uuid::new_v4().to_string()},
+            "request":waiting.input_requests[0].id, "text":"只整理进行中的"
+        }}),
+    )?;
+    let done = wait(&mut kernel, id, "completed")?;
+    assert_eq!(done.version, waiting.version);
+    assert_eq!(done.artifact.as_deref(), Some("将进行中的对话列为第一组。"));
+    assert_eq!(
+        done.observations
+            .iter()
+            .filter(|o| o.action.tool == "conversation.list")
+            .count(),
+        1
+    );
+    Ok(())
 }
 
 fn wait(kernel: &mut Kernel, task: &str, state: &str) -> Result<lunima_core::Snapshot> {

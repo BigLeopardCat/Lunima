@@ -23,6 +23,9 @@ pub(crate) fn grant() -> Grant {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Intent {
+    Ask {
+        text: String,
+    },
     Remember {
         request: String,
         value: String,
@@ -47,6 +50,10 @@ enum Intent {
 
 #[derive(Serialize, Deserialize)]
 enum Prepared {
+    Clarify {
+        question: String,
+        request_index: usize,
+    },
     Write(Change),
     Offer {
         value: String,
@@ -210,6 +217,17 @@ pub(crate) fn prepare(
     let valid_value =
         |value: &str| !value.trim().is_empty() && value.len() <= 2048 && !value.contains('\0');
     let prepared = match intent {
+        Intent::Ask { text }
+            if tools.enabled()
+                && !text.trim().is_empty()
+                && text.len() <= 8192
+                && !text.contains('\0') =>
+        {
+            Prepared::Clarify {
+                question: text.trim().to_owned(),
+                request_index: task.input_requests.len(),
+            }
+        }
         Intent::Remember {
             request,
             value,
@@ -504,6 +522,9 @@ pub(crate) fn next(task: &Snapshot) -> Result<Option<Decision>> {
             .iter()
             .find(|g| g.tool == chat::TOOL)
             .ok_or("本轮缺少模型授权。")?;
+        if !task.input_requests.is_empty() {
+            return Ok(Some(continue_after_reply(task, &model.resource)));
+        }
         return Ok(Some(Decision::Act(Action {
             tool: chat::TOOL.into(),
             resource: model.resource.clone(),
@@ -521,6 +542,21 @@ pub(crate) fn next(task: &Snapshot) -> Result<Option<Decision>> {
         return Ok(None);
     };
     let prepared: Prepared = serde_json::from_str(raw)?;
+    if let Prepared::Clarify {
+        question,
+        request_index,
+    } = prepared
+    {
+        let answered = task
+            .input_requests
+            .get(request_index)
+            .is_some_and(|r| r.question == question && r.reply.is_some());
+        return Ok(Some(if answered {
+            continue_after_reply(task, &last.action.resource)
+        } else {
+            Decision::RequestInput(question)
+        }));
+    }
     if let Prepared::Message(send) = prepared {
         return crate::chat_send::next(task, send).map(Some);
     }
@@ -549,6 +585,24 @@ pub(crate) fn next(task: &Snapshot) -> Result<Option<Decision>> {
         }
     };
     Ok(Some(decision))
+}
+
+fn continue_after_reply(task: &Snapshot, resource: &str) -> Decision {
+    let conversation_pages: Vec<_> = task
+        .observations
+        .iter()
+        .filter(|o| o.action.tool == chat_directory::TOOL)
+        .map(|o| &o.output)
+        .collect();
+    Decision::Act(Action {
+        tool: chat::TOOL.into(),
+        resource: resource.to_owned(),
+        input: serde_json::json!({
+            "goal": task.goal, "user_replies": task.input_requests,
+            "conversation_pages": conversation_pages,
+        })
+        .to_string(),
+    })
 }
 
 pub(crate) fn apply(
