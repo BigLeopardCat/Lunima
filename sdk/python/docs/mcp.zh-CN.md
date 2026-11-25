@@ -58,11 +58,14 @@ asyncio.run(main())
 
 ## 工具与资源范围
 
-- `bind_mcp_tools` 接收已打开的官方 `ClientSession`，对 `tools/list` 分页。绑定的远端名称缺失或重复会使本次注册失败。服务重新提供工具列表时，宿主可以重新建立这份绑定。
+- `bind_mcp_tools` 在同一个已连接的 `ClientSession` 上逐页读取 `tools/list`。即使已经找到要绑定的工具，也会读到最后一页，以便发现后续重名项。绑定的远端名称缺失或重复、游标重复，或第 256 页仍有下一页时，注册失败。服务更新工具列表后，宿主可以重新建立绑定。
+- 默认参数映射会把远端描述和输入 Schema 登记到 Core。SDK 0.4.4 对缺失或纯空白的描述使用远端工具名，`MCPTools.definitions` 仍保留远端原始定义。
 - `MCPTools.registry` 可直接传给 `Runtime`，或由现有 `ToolRegistry.include` 合并。`definitions[本地工具名]` 提供远端描述、输入与输出 JSON Schema，供宿主构造模型工具清单。展示给用户或模型的远端描述来自该服务。
 - 每项绑定向 Core 登记一个远端工具和一个精确的 Lunima 资源名。Core 在派发前同时检查调用任务的 `Grant(本地工具名, 资源名)` 和工具绑定的资源。即使任务误获其他资源的授权，动作也会在产生 `dispatched` 事件及发出远端请求之前失败。
 - 默认参数映射将 `ToolCall.input` 解析为 JSON 对象，并按原样传给服务。若参数里的路径、租户、集合或账户决定实际操作范围，宿主必须通过 `arguments(call)` 把这些选择固定到可信上下文或获准资源，并校验允许用户输入的字段。上例只从输入中读取 `text`，测试即使提供了 `collection="another"`，服务器实际收到的集合仍是 `public`。绑定 Lunima 的资源名本身不会改写远端 JSON 参数。
 - 工具的 `readOnlyHint` 和 `idempotentHint` 由远端声明。跨目标版本重叠需要宿主在 `MCPToolBinding` 上显式指定 `overlap_revisions=True`。一个远端响应若要求新一轮输入，本适配器会进入原调用的错误处理，接下来的授权或询问由宿主决定。
+
+安装带 `mcp` extra 的候选 wheel 后，从仓库根目录运行 `python -I -m unittest discover -s sdk/python/tests -p test_mcp.py -v`。终端打印逐项结果。第二页工具的验收使用独立 stdio 进程、临时 SQLite 和确定性模型，核对分页请求、授权后的实际调用与操作编号，并检查不符合远端输出 Schema 的响应进入待核实状态。
 
 ## 回执和恢复
 

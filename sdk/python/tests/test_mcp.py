@@ -9,6 +9,7 @@ import unittest
 from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from lunima import Context, Decision, Grant, Reconciliation, Runtime
@@ -44,10 +45,10 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
         url = os.getenv("LUNIMA_TEST_DATABASE_URL")
         self.database = {"postgres": url} if url else {"sqlite": self.directory / "state.db"}
 
-    def stdio(self):
+    def stdio(self, server=SERVER, *args):
         return Client(
             StdioServerParameters(
-                command=sys.executable, args=["-I", str(SERVER), str(self.ledger)]
+                command=sys.executable, args=["-I", str(server), str(self.ledger), *args]
             )
         )
 
@@ -112,6 +113,69 @@ class MCPTransportTest(unittest.IsolatedAsyncioTestCase):
     async def test_stdio_discovery_resource_grants_and_structured_result(self):
         async with self.stdio() as client:
             await self.check_lookup(client)
+
+    async def test_second_page_tool_schema_grant_and_dispatch(self):
+        server = SERVER.with_name("paged_mcp_server.py")
+        binding = MCPToolBinding("lookup", "public")
+        async with self.stdio(server, "normal") as client:
+            tools = await bind_mcp_tools(client.session, {"catalog.find": binding})
+            self.assertEqual(set(tools.registry), {"catalog.find"})
+            self.assertEqual(set(tools.definitions), {"catalog.find"})
+            self.assertEqual(tools.definitions["catalog.find"].description, " \t ")
+            self.assertEqual(tools.registry["catalog.find"].definition.description, "lookup")
+            async with Runtime(model=model, tools=tools.registry, **self.database) as runtime:
+                request = goal("catalog.find", "public", {})
+                denied = await runtime.submit(self.ctx, request)
+                self.assertEqual((await denied.wait(timeout=10))["state"], "failed")
+                grant = Grant("catalog.find", "public")
+                allowed = await runtime.submit(self.ctx, request, grants=[grant])
+                result = await allowed.wait(timeout=10)
+                self.assertEqual(
+                    json.loads(result["artifact"])["structuredContent"], {"found": True}
+                )
+                invalid = await runtime.submit(
+                    self.ctx, goal("catalog.find", "public", {"found": "bad"}), grants=[grant]
+                )
+                waiting = await invalid.wait(states=["waiting"], timeout=10)
+                receipt = waiting["pending_receipts"][0]
+                self.assertIn("Invalid structured content", receipt["evidence"])
+                operations = [
+                    json.loads(e["detail"])[0]
+                    for e in await allowed.events()
+                    if e["kind"] == "dispatched"
+                ]
+                self.assertEqual(len(operations), 1)
+                self.assertEqual(
+                    self.calls(),
+                    [
+                        {"cursor": None},
+                        {"cursor": "page/2?opaque=+"},
+                        {"tool": "lookup", "operation": operations[0]},
+                        {"tool": "lookup", "operation": receipt["operation"]},
+                    ],
+                )
+
+    async def test_invalid_tool_pagination_stops_before_dispatch(self):
+        server = SERVER.with_name("paged_mcp_server.py")
+        for mode, message, requests in (
+            ("duplicate", "ambiguous MCP tool name: lookup", 2),
+            ("cycle", "repeated a cursor", 2),
+            ("endless", "exceeds 3 pages", 3),
+        ):
+            with self.subTest(mode=mode):
+                self.ledger.unlink(missing_ok=True)
+                async with self.stdio(server, mode) as client:
+                    # Exercise the cutoff over real stdio without 256 round trips per CI run.
+                    with (
+                        patch("lunima.mcp._MAX_DISCOVERY_PAGES", 3),
+                        self.assertRaisesRegex(ValueError, message),
+                    ):
+                        await bind_mcp_tools(
+                            client.session, {"catalog.find": MCPToolBinding("lookup", "public")}
+                        )
+                entries = self.calls()
+                self.assertEqual(len(entries), requests)
+                self.assertTrue(all("cursor" in entry for entry in entries))
 
     async def test_mcp_schema_repairs_both_read_and_write_before_contact(self):
         async with self.stdio() as client:

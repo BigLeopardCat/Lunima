@@ -15,6 +15,7 @@ from .contracts import Reconciliation, Tool, ToolCall, ToolDefinition
 from .registry import ToolRegistry
 
 OPERATION_META_KEY = "io.github.bigleopardcat.lunima/operation-id"
+_MAX_DISCOVERY_PAGES = 256
 
 
 def _reject_constant(value: str) -> None:
@@ -131,8 +132,12 @@ async def bind_mcp_tools(
                 cursor = page.next_cursor
                 if cursor is None:
                     break
-                if cursor in seen_cursors or len(seen_cursors) >= 255:
-                    raise ValueError("invalid or excessive MCP tools/list pagination")
+                if cursor in seen_cursors:
+                    raise ValueError("MCP tools/list pagination repeated a cursor")
+                if len(seen_cursors) + 1 >= _MAX_DISCOVERY_PAGES:
+                    raise ValueError(
+                        f"MCP tools/list pagination exceeds {_MAX_DISCOVERY_PAGES} pages"
+                    )
                 seen_cursors.add(cursor)
     missing = wanted - listed.keys()
     if missing:
@@ -145,7 +150,9 @@ async def bind_mcp_tools(
         # A custom mapper may accept plain text or a completely different local schema.
         if local is None and binding.arguments is _json_arguments:
             local = ToolDefinition(
-                description=remote.description or remote.name,
+                description=remote.description
+                if remote.description and remote.description.strip()
+                else remote.name,
                 input_schema=remote.input_schema,
                 effect="unknown",
                 receipt="A successful MCP call returns the server's content and optional structured result.",

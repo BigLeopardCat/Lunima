@@ -82,6 +82,7 @@ class StructuredTools(unittest.IsolatedAsyncioTestCase):
                 "properties": {
                     "body": {
                         "type": "object",
+                        "additionalProperties": False,
                         "properties": {"label": {"type": "string"}},
                         "required": ["label"],
                     }
@@ -91,20 +92,26 @@ class StructuredTools(unittest.IsolatedAsyncioTestCase):
             "write",
             "Returns the label confirmed in the provider ledger.",
         )
-        case = ToolContractCase(
-            "label.set",
-            "fixture",
-            {"body": {}},
-            "/body/label",
-            {"body": {"label": "green"}},
-            lambda value: value == "green",
-        )
-        operation = await check_tool_contract(
-            Tool(write, definition=definition),
-            case,
-            postgres=os.environ.get("LUNIMA_TEST_DATABASE_URL"),
-        )
-        self.assertEqual(ledger, {operation: "green"})
+        for invalid, pointer in [
+            ({"body": {}}, "/body/label"),
+            ({"body": {"label": "green", "a/b": "extra"}}, "/body/a~1b"),
+        ]:
+            with self.subTest(pointer=pointer):
+                ledger.clear()
+                case = ToolContractCase(
+                    "label.set",
+                    "fixture",
+                    invalid,
+                    pointer,
+                    {"body": {"label": "green"}},
+                    lambda value: value == "green",
+                )
+                operation = await check_tool_contract(
+                    Tool(write, definition=definition),
+                    case,
+                    postgres=os.environ.get("LUNIMA_TEST_DATABASE_URL"),
+                )
+                self.assertEqual(ledger, {operation: "green"})
 
     async def test_read_coverage_and_repair_before_write_approval(self):
         ctx = Context("fixture", str(uuid4()), "main", "agent")

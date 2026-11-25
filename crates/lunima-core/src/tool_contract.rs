@@ -63,31 +63,45 @@ impl CompiledTool {
     }
 
     pub fn validate(&self, input: &str) -> Vec<FieldIssue> {
+        use jsonschema::error::ValidationErrorKind;
+        const LIMIT: usize = 8;
         let Ok(value) = serde_json::from_str::<Value>(input) else {
             return vec![FieldIssue {
                 path: String::new(),
                 expected: "valid JSON".into(),
             }];
         };
-        self.validator
-            .iter_errors(&value)
-            .take(8)
-            .map(|error| {
-                let mut path = error.instance_path().to_string();
-                let expected =
-                    if let jsonschema::error::ValidationErrorKind::Required { property } =
-                        error.kind()
-                    {
-                        if let Some(name) = property.as_str() {
-                            path.push('/');
-                            path.push_str(&name.replace('~', "~0").replace('/', "~1"));
-                        }
-                        "required field".into()
-                    } else {
-                        error.masked().to_string()
-                    };
-                FieldIssue { path, expected }
-            })
-            .collect()
+        let mut issues = Vec::new();
+        for error in self.validator.iter_errors(&value) {
+            let path = error.instance_path().to_string();
+            let member = |name: &str, expected: &str| FieldIssue {
+                path: format!("{path}/{}", name.replace('~', "~0").replace('/', "~1")),
+                expected: expected.into(),
+            };
+            match error.kind() {
+                ValidationErrorKind::Required {
+                    property: Value::String(name),
+                } => {
+                    issues.push(member(name, "required field"));
+                }
+                ValidationErrorKind::AdditionalProperties { unexpected }
+                | ValidationErrorKind::UnevaluatedProperties { unexpected } => {
+                    issues.extend(
+                        unexpected
+                            .iter()
+                            .take(LIMIT - issues.len())
+                            .map(|name| member(name, "field is not allowed")),
+                    );
+                }
+                _ => issues.push(FieldIssue {
+                    path,
+                    expected: error.masked().to_string(),
+                }),
+            }
+            if issues.len() == LIMIT {
+                break;
+            }
+        }
+        issues
     }
 }

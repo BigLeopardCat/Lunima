@@ -15,6 +15,35 @@ impl Host for Provider {
 }
 
 #[test]
+fn unknown_fields_point_to_the_exact_members_for_repair() -> Result<()> {
+    let validator = lunima_core::CompiledTool::new(ToolDefinition {
+        description: "Open an approved page".into(),
+        input_schema: json!({"type":"array","items":{
+            "type":"object","properties":{"url":{"type":"string"}},"additionalProperties":false
+        }}),
+        effect: ToolEffect::Read,
+        receipt: "The final page URL and text".into(),
+    })?;
+    let mut issues = validator.validate(r#"[{"url":"ok","view/mode":1,"~style":"private"}]"#);
+    issues.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(
+        issues.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(),
+        ["/0/view~1mode", "/0/~0style"]
+    );
+    assert!(
+        issues
+            .iter()
+            .all(|issue| !issue.expected.contains("private"))
+    );
+    assert!(validator.validate(r#"[{"url":"ok"}]"#).is_empty());
+    let many = (0..20)
+        .map(|i| (i.to_string(), json!(i)))
+        .collect::<serde_json::Map<_, _>>();
+    assert_eq!(validator.validate(&json!([many]).to_string()).len(), 8);
+    Ok(())
+}
+
+#[test]
 fn unrelated_providers_publish_and_validate_the_model_visible_shape() -> Result<()> {
     let mut tools = ToolRegistry::new();
     for (name, member, leaf, effect) in [
