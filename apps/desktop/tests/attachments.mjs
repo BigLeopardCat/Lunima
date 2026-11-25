@@ -196,7 +196,8 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     await page.getByText('已生成项目摘录。', {exact:true}).waitFor()
     assert.ok((await readFile(path.join(project,'摘录.md'), 'utf8')).includes('从文件夹选中的代码'))
 
-    await allowCommands.check()
+    // The controlled checkbox reflects the committed native grant after IPC returns.
+    await allowCommands.click()
     await page.getByRole('checkbox', { name: '允许提议 PowerShell 命令', checked: true }).waitFor()
     await composer.fill(approveGoal)
     await button('发送消息').click()
@@ -234,7 +235,7 @@ export async function testAttachments(page, shot, desktopPid, directory) {
     assert.equal(await script.textContent(), declinedScript)
     const declinedFile = path.join(project, 'declined-cli.txt')
     await assert.rejects(access(declinedFile), { code: 'ENOENT' })
-    await allowCommands.uncheck()
+    await allowCommands.click()
     await page.getByRole('checkbox', { name: '允许提议 PowerShell 命令', checked: false }).waitFor()
     await commandReview.getByText('工作目录授权已变更或 PowerShell 已关闭。', { exact: true }).waitFor()
     assert.ok(await commandReview.getByRole('button', { name: '确认运行命令' }).isDisabled())
